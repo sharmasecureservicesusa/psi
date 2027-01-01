@@ -23,7 +23,7 @@
 
 #include <QApplication>
 #include <QDebug>
-#include <QDesktopWidget>
+#include <QIODevice>
 #include <QScreen>
 #include <QTimer>
 #include <QWidget>
@@ -110,7 +110,7 @@ GAdvancedWidget::Private::Private(QWidget *parent) : QObject(parent), parentWidg
 
 void GAdvancedWidget::Private::posChanging(int *x, int *y, int *width, int *height)
 {
-    if (stickAt <= 0 || !stickEnabled || !parentWidget_->isTopLevel() || parentWidget_->isMaximized()
+    if (stickAt <= 0 || !stickEnabled || !parentWidget_->isWindow() || parentWidget_->isMaximized()
         || !parentWidget_->updatesEnabled()) {
         return;
     }
@@ -121,20 +121,25 @@ void GAdvancedWidget::Private::posChanging(int *x, int *y, int *width, int *heig
 
     bool resizing = p->frameSize() != QSize(*width, *height);
 
-    QDesktopWidget *desktop = qApp->desktop();
-    QWidgetList     list;
+    auto        parentScreen = p->screen();
+    QWidgetList list;
 
     if (stickToWindows)
         list = QApplication::topLevelWidgets();
 
-    for (QWidget *w : list) {
+    for (QWidget *w : std::as_const(list)) {
         QRect rect;
         bool  dockWidget = false;
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         if (w->windowType() == Qt::Desktop)
-            rect = (static_cast<QDesktopWidget *>(w))->availableGeometry(static_cast<QWidget *>(parent()));
+            rect = w->frameGeometry();
+#else
+        if (w->windowType() == Qt::ForeignWindow || w->windowType() == Qt::CoverWindow)
+            rect = w->screen()->availableGeometry();
+#endif
         else {
-            if (w == p || desktop->screenNumber(p) != desktop->screenNumber(w))
+            if (w == p || parentScreen != w->screen())
                 continue;
 
             if (!w->isVisible())
@@ -223,10 +228,14 @@ void GAdvancedWidget::Private::doFlash(bool yes)
 
 void GAdvancedWidget::Private::moveEvent(QMoveEvent *)
 {
-    if (!parentWidget_->isTopLevel())
+    if (!parentWidget_->isWindow())
         return;
-#ifdef Q_OS_MAC
-    QRect r = qApp->desktop()->availableGeometry(parentWidget_);
+#ifdef Q_OS_MACOS
+    QScreen *screen = parentWidget_->screen();
+    if (!screen)
+        return;
+
+    QRect r = screen->availableGeometry();
     QRect g = parentWidget_->frameGeometry();
 
     int margin = 5;
@@ -262,7 +271,7 @@ void GAdvancedWidget::Private::saveGeometry()
                                       isMaximized ? normalGeometry_ : parentWidget_->normalGeometry());
     PsiOptions::instance()->setOption(geometryOptionPath_ + "-frame", parentWidget_->frameGeometry());
     PsiOptions::instance()->setOption(geometryOptionPath_ + "-screen",
-                                      QApplication::desktop()->screenNumber(parentWidget_));
+                                      QGuiApplication::screens().indexOf(parentWidget_->screen()));
     PsiOptions::instance()->setOption(geometryOptionPath_ + "-maximized", isMaximized);
     PsiOptions::instance()->setOption(geometryOptionPath_ + "-fullscreen",
                                       bool(parentWidget_->windowState() & Qt::WindowFullScreen));
@@ -273,7 +282,11 @@ void GAdvancedWidget::Private::restoreGeometry()
     PsiOptions *o = PsiOptions::instance();
     QVariant    v(o->getOption(geometryOptionPath_));
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     if (v.type() == QVariant::ByteArray) {
+#else
+    if (v.typeId() == QMetaType::QByteArray) {
+#endif
         // migrate options back from format used for a short time before
         // 0.12-RC2. This can be removed later.
         parentWidget_->restoreGeometry(v.toByteArray());
@@ -288,6 +301,9 @@ void GAdvancedWidget::Private::restoreGeometry()
         QByteArray  array;
         QDataStream stream(&array, QIODevice::WriteOnly);
         stream.setVersion(QDataStream::Qt_4_0);
+        // see https://github.com/qt/qtbase/blob/6.7/src/widgets/kernel/qwidget.cpp
+        // TODO 2024. update to version 3 or get rid of text form at all since the format
+        // looks pretty much forward and backward compatible
         const quint32 magicNumber           = 0x1D9D0CB;
         quint16       majorVersion          = 1;
         quint16       minorVersion          = 0;
@@ -314,18 +330,12 @@ void GAdvancedWidget::Private::restoreGeometry()
 void GAdvancedWidget::Private::restoreGeometry(QRect savedGeometry)
 {
     QRect geom = savedGeometry;
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
     QScreen *screen;
     if (!(screen = QApplication::screenAt(geom.topLeft()))) {
         qWarning("Failed to find screen for coords %dx%d", geom.topLeft().x(), geom.topLeft().y());
         return;
     }
     QRect r = screen->geometry();
-#else
-    QDesktopWidget *pdesktop = QApplication::desktop();
-    int             nscreen  = pdesktop->screenNumber(geom.topLeft());
-    QRect           r        = pdesktop->screenGeometry(nscreen);
-#endif
     // if the coordinates are out of the desktop bounds, reset to the top left
     int pad = 10;
     if (geom.left() < r.left())
@@ -369,7 +379,11 @@ bool GAdvancedWidget::Private::eventFilter(QObject *obj, QEvent *e)
 GAdvancedWidget::GAdvancedWidget(QWidget *parent) : QObject(parent) { d = new Private(parent); }
 
 #ifdef Q_OS_WIN
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 bool GAdvancedWidget::nativeEvent(const QByteArray &eventType, MSG *msg, long *result)
+#else
+bool GAdvancedWidget::nativeEvent(const QByteArray &eventType, MSG *msg, qintptr *result)
+#endif
 {
     Q_UNUSED(eventType);
     if (msg->message == WM_WINDOWPOSCHANGING) {
@@ -477,27 +491,10 @@ void GAdvancedWidget::showWithoutActivation()
     if (d->parentWidget_->isVisible())
         return;
 
-    // TODO: look at Qt::WA_ShowWithoutActivating that was introduced
-    // in Qt 4.4.0, maybe it'll provide a simpler alternative to this
-    // windows-specific code
-
-    /*#ifdef Q_OS_WIN
-        HWND foregroundWindow = GetForegroundWindow();
-    #endif*/
-
     bool showWithoutActivating = d->parentWidget_->testAttribute(Qt::WA_ShowWithoutActivating);
     d->parentWidget_->setAttribute(Qt::WA_ShowWithoutActivating, true);
     d->parentWidget_->show();
     d->parentWidget_->setAttribute(Qt::WA_ShowWithoutActivating, showWithoutActivating);
-
-    /*#ifdef Q_OS_WIN
-        if (foregroundWindow) {
-            // the first step is to make sure we're the topmost window
-            // otherwise step two doesn't seem to have any effect at all
-            ForceForegroundWindow((HWND)d->parentWidget_->winId());
-            ForceForegroundWindow(foregroundWindow);
-        }
-    #endif*/
 }
 
 void GAdvancedWidget::changeEvent(QEvent *event)

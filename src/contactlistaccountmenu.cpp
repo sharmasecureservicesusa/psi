@@ -24,45 +24,55 @@
 #include "common.h"
 #include "contactmanager/contactmanagerdlg.h"
 #include "iconaction.h"
+#include "iris/xmpp_serverinfomanager.h"
 #include "mucjoindlg.h"
 #include "pluginmanager.h"
 #include "privacy/privacydlg.h"
+#include "privacy/psiprivacymanager.h"
 #include "psiaccount.h"
 #include "psiiconset.h"
 #include "psioptions.h"
-#include "xmpp_serverinfomanager.h"
 
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QPointer>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <ranges>
 
 class ContactListAccountMenu::Private : public QObject {
     Q_OBJECT
 
-    PsiAccount *       account;
+    PsiAccount        *account;
     AccountStatusMenu *statusMenu_;
-    QAction *          moodAction_;
-    QAction *          activityAction_;
-    QAction *          geolocationAction_;
-    QAction *          setAvatarAction_;
-    QMenu *            avatarMenu_;
-    QAction *          unsetAvatarAction_;
-    QAction *          contactManagerAction_;
-    QMenu *            bookmarksMenu_;
-    QAction *          bookmarksManageAction_;
+    QAction           *moodAction_;
+    QAction           *activityAction_;
+    QAction           *geolocationAction_;
+    QAction           *setAvatarAction_;
+    QMenu             *avatarMenu_;
+    QAction           *unsetAvatarAction_;
+    QAction           *contactManagerAction_;
+    QMenu             *bookmarksMenu_;
+    QAction           *bookmarksManageAction_;
     QList<QAction *>   bookmarksJoinActions_;
-    QAction *          addContactAction_;
-    QAction *          serviceDiscoveryAction_;
-    QAction *          newMessageAction_;
-    QAction *          xmlConsoleAction_;
-    QAction *          privacyListsAction_;
-    QAction *          modifyAccountAction_;
-    QMenu *            adminMenu_;
-    QAction *          adminOnlineUsersAction_;
-    QAction *          adminSendServerMessageAction_;
-    QAction *          adminSetMotdAction_;
-    QAction *          adminUpdateMotdAction_;
-    QAction *          adminDeleteMotdAction_;
-    QAction *          doGroupChatAction_;
-    QMenu *            pluginsMenu_;
+    QAction           *addContactAction_;
+    QAction           *serviceDiscoveryAction_;
+    QAction           *newMessageAction_;
+    QAction           *xmlConsoleAction_;
+    QAction           *privacyListsAction_;
+    QAction           *modifyAccountAction_;
+    QMenu             *adminMenu_;
+    QAction           *adminOnlineUsersAction_;
+    QAction           *adminSendServerMessageAction_;
+    QAction           *adminSetMotdAction_;
+    QAction           *adminUpdateMotdAction_;
+    QAction           *adminDeleteMotdAction_;
+    QAction           *doGroupChatAction_;
+    QMenu             *pluginsMenu_;
 
 public:
     Private(ContactListAccountMenu *menu, PsiAccount *_account) : QObject(nullptr), account(_account)
@@ -121,7 +131,7 @@ public:
         privacyListsAction_ = new IconAction(tr("Privacy Lists"), this, "psi/eye");
         connect(privacyListsAction_, SIGNAL(triggered()), SLOT(privacyLists()));
 
-        xmlConsoleAction_ = new IconAction(tr("&XML Console"), this, "psi/xml");
+        xmlConsoleAction_ = new IconAction(tr("&XMPP Console"), this, "psi/xml");
         connect(xmlConsoleAction_, SIGNAL(triggered()), SLOT(xmlConsole()));
 
         modifyAccountAction_ = new IconAction(tr("&Modify Account..."), this, "psi/account");
@@ -192,27 +202,36 @@ private slots:
         moodAction_->setVisible(false);
         activityAction_->setVisible(false);
         geolocationAction_->setVisible(false);
-        avatarMenu_->setVisible(false);
 #else
         moodAction_->setEnabled(account->serverInfoManager()->hasPEP());
         activityAction_->setEnabled(account->serverInfoManager()->hasPEP());
         geolocationAction_->setEnabled(account->serverInfoManager()->hasPEP());
-        avatarMenu_->setEnabled(account->serverInfoManager()->hasPEP());
 #endif
+        // Older services may only offer vcard-temp, even without disco.
+        avatarMenu_->setEnabled(account->isAvailable() && !account->isServerless());
         bookmarksMenu_->clear();
         qDeleteAll(bookmarksJoinActions_);
         bookmarksJoinActions_.clear();
         bookmarksMenu_->addAction(doGroupChatAction_);
         bookmarksMenu_->addSeparator();
         bookmarksMenu_->addAction(bookmarksManageAction_);
-        bookmarksMenu_->setEnabled(true);
+        bookmarksMenu_->setEnabled(account->isAvailable());
         if (account->bookmarkManager()->isAvailable()) {
             bookmarksManageAction_->setEnabled(true);
             bookmarksMenu_->addSeparator();
-            for (ConferenceBookmark c : account->bookmarkManager()->conferences()) {
-                QAction *joinAction = new QAction(c.name(), this);
-                joinAction->setProperty("bookmark", bookmarksJoinActions_.count());
-                connect(joinAction, SIGNAL(triggered()), SLOT(bookmarksJoin()));
+            using SortableItem      = std::pair<QString, const ConferenceBookmark *>;
+            auto const &conferences = account->bookmarkManager()->conferences();
+
+            std::vector<SortableItem> sorted;
+            sorted.reserve(conferences.size());
+            for (auto const &c : conferences) {
+                sorted.emplace_back((c.name().isEmpty() ? c.jid().bare() : c.name()).toLower(), &c);
+            }
+            std::ranges::sort(sorted);
+            for (const auto &cp : sorted) {
+                auto     c          = *std::get<1>(cp);
+                QAction *joinAction = new QAction(c.name().isEmpty() ? c.jid().bare() : c.name(), this);
+                connect(joinAction, &QAction::triggered, account, [this, c]() { account->actionJoin(c, true); });
                 bookmarksMenu_->addAction(joinAction);
                 bookmarksJoinActions_ << joinAction;
             }
@@ -220,12 +239,15 @@ private slots:
             bookmarksManageAction_->setEnabled(false);
         }
 
-        newMessageAction_->setVisible(true);
+        newMessageAction_->setVisible(PsiOptions::singleMessagesEnabled());
         newMessageAction_->setEnabled(account->isAvailable());
         addContactAction_->setEnabled(account->isAvailable());
         serviceDiscoveryAction_->setEnabled(account->isAvailable());
         contactManagerAction_->setEnabled(account->isAvailable());
         privacyListsAction_->setEnabled(account->isAvailable());
+        auto *privacy = dynamic_cast<PsiPrivacyManager *>(account->privacyManager());
+        privacyListsAction_->setText(privacy && privacy->usesBlockingCommand() ? tr("Blocked Contacts...")
+                                                                               : tr("Privacy Lists"));
         if (!PsiOptions::instance()->getOption("options.ui.menu.account.admin").toBool()) {
             adminMenu_->menuAction()->setVisible(false);
         }
@@ -234,6 +256,18 @@ private slots:
         adminSetMotdAction_->setVisible(newMessageAction_->isVisible());
         adminUpdateMotdAction_->setVisible(newMessageAction_->isVisible());
         adminDeleteMotdAction_->setVisible(newMessageAction_->isVisible());
+        if (account->isServerless()) {
+            moodAction_->setVisible(false);
+            activityAction_->setVisible(false);
+            geolocationAction_->setVisible(false);
+            avatarMenu_->menuAction()->setVisible(false);
+            bookmarksMenu_->menuAction()->setVisible(false);
+            addContactAction_->setVisible(false);
+            serviceDiscoveryAction_->setVisible(false);
+            contactManagerAction_->setVisible(false);
+            privacyListsAction_->setVisible(false);
+            adminMenu_->menuAction()->setVisible(false);
+        }
 
 #ifdef PSI_PLUGINS
         if (pluginsMenu_->isEmpty())
@@ -300,21 +334,11 @@ private slots:
 
     void doGroupChat()
     {
-        if (!account)
+        if (!account || !account->isAvailable())
             return;
 
         MUCJoinDlg *w = new MUCJoinDlg(account->psi(), account);
         w->show();
-    }
-
-    void bookmarksJoin()
-    {
-        if (!account)
-            return;
-
-        QAction *          joinAction = static_cast<QAction *>(sender());
-        ConferenceBookmark c = account->bookmarkManager()->conferences()[joinAction->property("bookmark").toInt()];
-        account->actionJoin(c, true);
     }
 
     void addContact()
@@ -336,7 +360,7 @@ private slots:
 
     void newMessage()
     {
-        if (!account)
+        if (!account || !account->isAvailable())
             return;
 
         account->actionSendMessage("");
@@ -346,6 +370,61 @@ private slots:
     {
         if (!account)
             return;
+
+        auto *privacy = dynamic_cast<PsiPrivacyManager *>(account->privacyManager());
+        if (privacy && privacy->usesBlockingCommand()) {
+            auto *dialog = new QDialog();
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->setWindowTitle(tr("Blocked Contacts"));
+            auto *layout = new QVBoxLayout(dialog);
+            layout->addWidget(new QLabel(tr("Server blocklist (XEP-0191)"), dialog));
+            auto *list = new QListWidget(dialog);
+            layout->addWidget(list);
+            auto *controls = new QHBoxLayout();
+            auto *add      = new QPushButton(tr("Block JID..."), dialog);
+            auto *remove   = new QPushButton(tr("Unblock"), dialog);
+            controls->addWidget(add);
+            controls->addWidget(remove);
+            layout->addLayout(controls);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+            layout->addWidget(buttons);
+            connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
+            const QPointer<PsiPrivacyManager> manager(privacy);
+            const auto                        refresh = [manager, list, remove] {
+                if (!manager)
+                    return;
+                const QString selected = list->currentItem() ? list->currentItem()->text() : QString();
+                list->clear();
+                auto jids = manager->blockedJids();
+                jids.sort(Qt::CaseInsensitive);
+                list->addItems(jids);
+                auto matches = list->findItems(selected, Qt::MatchExactly);
+                if (!matches.isEmpty())
+                    list->setCurrentItem(matches.first());
+                remove->setEnabled(list->currentItem() != nullptr);
+            };
+            connect(list, &QListWidget::currentItemChanged, dialog,
+                    [remove](QListWidgetItem *current) { remove->setEnabled(current != nullptr); });
+            connect(privacy, &PsiPrivacyManager::listChanged, dialog, [refresh](const QStringList &) { refresh(); });
+            connect(add, &QPushButton::clicked, dialog, [manager, dialog] {
+                if (!manager)
+                    return;
+                bool            ok    = false;
+                const QString   value = QInputDialog::getText(dialog, tr("Block JID"), tr("XMPP address:"),
+                                                              QLineEdit::Normal, QString(), &ok);
+                const XMPP::Jid jid(value.trimmed());
+                if (ok && jid.isValid() && !jid.isEmpty())
+                    manager->setContactBlocked(jid, true);
+            });
+            connect(remove, &QPushButton::clicked, dialog, [manager, list] {
+                if (manager && list->currentItem())
+                    manager->setContactBlocked(XMPP::Jid(list->currentItem()->text()), false);
+            });
+            refresh();
+            dialog->resize(440, 340);
+            dialog->show();
+            return;
+        }
 
         PrivacyDlg *dlg = account->findDialog<PrivacyDlg *>();
         if (!dlg) {

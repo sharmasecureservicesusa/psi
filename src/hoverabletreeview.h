@@ -39,7 +39,7 @@ public:
         *this = other;
     }
     HoverableStyleOptionViewItem(const QStyleOptionViewItem &other);
-    HoverableStyleOptionViewItem &       operator=(const QStyleOptionViewItem &other);
+    HoverableStyleOptionViewItem        &operator=(const QStyleOptionViewItem &other);
     inline HoverableStyleOptionViewItem &operator=(const HoverableStyleOptionViewItem &other)
     {
         return *this = static_cast<QStyleOptionViewItem>(other);
@@ -56,8 +56,6 @@ public:
     HoverableTreeView(QWidget *parent = nullptr);
 
     enum HoverableItemFeature { Hovered = 0x8000 };
-
-    void repairMouseTracking();
 
 protected:
     // reimplemented

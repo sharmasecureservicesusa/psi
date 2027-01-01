@@ -20,12 +20,9 @@
 #include "activitydlg.h"
 
 #include "activitycatalog.h"
-#include "pepmanager.h"
+#include "iconset.h"
+#include "iris/xmpp_client.h"
 #include "psiaccount.h"
-#include "psiiconset.h"
-#include "xmpp_client.h"
-#include "xmpp_pubsubitem.h"
-#include "xmpp_task.h"
 
 ActivityDlg::ActivityDlg(QList<PsiAccount *> list) : QDialog(nullptr), pa_(list)
 {
@@ -36,16 +33,15 @@ ActivityDlg::ActivityDlg(QList<PsiAccount *> list) : QDialog(nullptr), pa_(list)
     setWindowIcon(IconsetFactory::icon("activities/other").icon());
     setModal(false);
 
-    connect(ui_.cb_general_type, SIGNAL(currentIndexChanged(const QString &)),
-            SLOT(loadSpecificActivities(const QString &)));
-    connect(ui_.pb_cancel, SIGNAL(clicked()), SLOT(close()));
-    connect(ui_.pb_ok, SIGNAL(clicked()), SLOT(setActivity()));
+    connect(ui_.cb_general_type, &QComboBox::currentTextChanged, this, &ActivityDlg::loadSpecificActivities);
+    connect(ui_.pb_cancel, &QPushButton::clicked, this, &ActivityDlg::close);
+    connect(ui_.pb_ok, &QPushButton::clicked, this, &ActivityDlg::setActivity);
 
     ui_.cb_general_type->addItem(tr("<unset>"));
-    PsiAccount *   pa = pa_.first();
+    PsiAccount    *pa = pa_.first();
     Activity::Type at = pa->activity().type();
     int            i  = 1;
-    for (ActivityCatalog::Entry e : ActivityCatalog::instance()->entries()) {
+    for (const ActivityCatalog::Entry &e : ActivityCatalog::instance()->entries()) {
         if (e.specificType() == Activity::UnknownSpecific) {
             // The entry e is for a 'general' type.
             ui_.cb_general_type->addItem(IconsetFactory::icon("activities/" + e.value()).icon(), e.text());
@@ -67,11 +63,11 @@ void ActivityDlg::loadSpecificActivities(const QString &generalActivityStr)
         return;
     } else {
         ui_.cb_specific_type->addItem(tr("<unset>"));
-        PsiAccount *           pa = pa_.first();
+        PsiAccount            *pa = pa_.first();
         Activity::SpecificType at = pa->activity().specificType();
         int                    i  = 1;
-        ActivityCatalog *      ac = ActivityCatalog::instance();
-        for (ActivityCatalog::Entry e : ac->entries()) {
+        ActivityCatalog       *ac = ActivityCatalog::instance();
+        for (const ActivityCatalog::Entry &e : ac->entries()) {
             if (e.specificType() != Activity::UnknownSpecific) {
                 // The entry e is for a 'specific' type.
                 ActivityCatalog::Entry ge = ac->findEntryByText(generalActivityStr);
@@ -95,22 +91,15 @@ void ActivityDlg::setActivity()
     QString generalActivityStr  = ui_.cb_general_type->currentText();
     QString specificActivityStr = ui_.cb_specific_type->currentText();
 
-    for (PsiAccount *pa : pa_) {
-        if (generalActivityStr == tr("<unset>")) {
-            pa->pepManager()->disable(PEP_ACTIVITY_TN, PEP_ACTIVITY_NS, "current");
-        } else {
-            ActivityCatalog *ac          = ActivityCatalog::instance();
-            Activity::Type   generalType = ac->findEntryByText(generalActivityStr).type();
-
-            Activity::SpecificType specificType = Activity::UnknownSpecific;
-            if (specificActivityStr != tr("<unset>")) {
-                specificType = ac->findEntryByText(specificActivityStr).specificType();
-            }
-            pa->pepManager()->publish(PEP_ACTIVITY_NS,
-                                      PubSubItem("current",
-                                                 Activity(generalType, specificType, ui_.le_description->text())
-                                                     .toXml(*pa->client()->rootTask()->doc())));
-        }
+    Activity activity;
+    if (generalActivityStr != tr("<unset>")) {
+        auto *ac = ActivityCatalog::instance();
+        const auto general = ac->findEntryByText(generalActivityStr).type();
+        const auto specific = specificActivityStr == tr("<unset>") ? Activity::UnknownSpecific
+                                                                   : ac->findEntryByText(specificActivityStr).specificType();
+        activity = Activity(general, specific, ui_.le_description->text());
     }
+    for (PsiAccount *pa : std::as_const(pa_))
+        pa->publishPep(activity.toXml(*pa->client()->doc()));
     close();
 }

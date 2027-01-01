@@ -20,14 +20,18 @@
 #ifndef FILESHAREDLG_H
 #define FILESHAREDLG_H
 
-#include "xmpp/jid/jid.h"
-#include "xmpp_reference.h"
+#include "iris/jid/jid.h"
+#include "iris/xmpp_reference.h"
+#include "iris/xmpp_message.h"
 
 #include <QDialog>
+#include <QPointer>
 
+class ChatEditProxy;
 class FileSharingItem;
 class MultiFileTransferModel;
 class PsiAccount;
+class QLabel;
 class QMimeData;
 
 namespace Ui {
@@ -42,28 +46,59 @@ class FileShareDlg : public QDialog {
     Q_OBJECT
 
 public:
-    using Callback = std::function<void(const QList<XMPP::Reference> &&, const QString &)>;
+    // Publication builds ordinary messages. An encrypted result requires
+    // end-to-end message encryption even if the chat selection has changed.
+    using Callback = std::function<void(const QList<XMPP::Message> &, bool encrypted)>;
+    struct EncryptionOptions {
+        bool available;
+        bool selected;
+        bool standaloneEncryptedUrls;
+        bool legacyFileExtension = false;
+        bool omemoJingle = false;
+        bool omemoRoom = false;
+        constexpr EncryptionOptions(bool available = false, bool selected = false, bool standaloneEncryptedUrls = false) :
+            available(available), selected(selected), standaloneEncryptedUrls(standaloneEncryptedUrls) { }
+    };
 
-    explicit FileShareDlg(PsiAccount *acc, const XMPP::Jid &myJid, const QList<FileSharingItem *> &items,
-                          const Callback &callback, QWidget *parent = nullptr);
+    explicit FileShareDlg(PsiAccount *acc, const XMPP::Jid &myJid, const XMPP::Jid &recipient, const QList<FileSharingItem *> &items,
+                          const Callback &callback, QWidget *parent = nullptr,
+                          EncryptionOptions encryption = {}, ChatEditProxy *composer = nullptr);
     ~FileShareDlg();
 
-    static void shareFiles(PsiAccount *acc, const XMPP::Jid &myJid, const Callback &callback, QWidget *parent);
-    static void shareFiles(PsiAccount *acc, const XMPP::Jid &myJid, const QMimeData *data, const Callback &callback,
-                           QWidget *parent);
+    static void shareFiles(PsiAccount *acc, const XMPP::Jid &myJid, const XMPP::Jid &recipient, const Callback &callback, QWidget *parent,
+                           EncryptionOptions encryption = {}, ChatEditProxy *composer = nullptr);
+    static void shareFiles(PsiAccount *acc, const XMPP::Jid &myJid, const XMPP::Jid &recipient, const QMimeData *data, const Callback &callback,
+                           QWidget *parent, EncryptionOptions encryption = {}, ChatEditProxy *composer = nullptr);
+protected:
+    void done(int result) override;
+
 private slots:
     void publish();
 
 private:
     void showImage(const QImage &img);
-    void finish();
+    void finish(bool confirmed = false);
+    bool needsConfirmation() const;
+    void updateSources(bool failed);
 
-    Ui::FileShareDlg *       ui;
-    PsiAccount *             account;
+    QLabel *httpLabel_ = nullptr;
+    QLabel *httpIcon_;
+    QLabel *jingleIcon_;
+    QLabel *jingleLabel_;
+    QLabel *failure_;
+    int attempts_ = 0;
+
+    QPointer<ChatEditProxy> originComposer_;
+    Ui::FileShareDlg        *ui;
+    QPointer<PsiAccount>     account;
     XMPP::Jid                myJid;
+    XMPP::Jid                recipient_;
     QImage                   image;
-    MultiFileTransferModel * filesModel;
-    QList<FileSharingItem *> readyPublishers;
+    MultiFileTransferModel  *filesModel;
+    QList<XMPP::Reference> readyReferences;
+    EncryptionOptions encryptionOptions_;
+    bool encryptedUpload_ = false;
+    bool closed_ = false;
     Callback                 publishedCallback;
     int                      inProgressCount = 0;
     bool                     hasFailures     = false;

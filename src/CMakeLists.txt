@@ -1,69 +1,63 @@
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 
-set( CMAKE_MODULE_PATH
-    "${CMAKE_MODULE_PATH}"
+list(APPEND CMAKE_MODULE_PATH
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/cmake/modules" )
+set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTOMOC ON)
 
 if(LINUX)
     set(LIB_SUFFIX "" CACHE STRING "Define suffix of directory name (32/64)")
-    if(NOT DEV_MODE)
-        set(PSI_LIBDIR "${CMAKE_INSTALL_PREFIX}/lib${LIB_SUFFIX}/${PROJECT_NAME}" CACHE STRING "Path to Psi/Psi+ libraries directory")
-        set(PSI_DATADIR "${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}" CACHE STRING "Path to Psi/Psi+ data directory")
-    else()
+    if(DEV_MODE)
         set(PSI_LIBDIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
         set(PSI_DATADIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    else()
+        set(PSI_LIBDIR "${CMAKE_INSTALL_PREFIX}/lib${LIB_SUFFIX}/${PROJECT_NAME}" CACHE STRING "Path to Psi/Psi+ libraries directory")
+        set(PSI_DATADIR "${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}" CACHE STRING "Path to Psi/Psi+ data directory")
     endif()
 endif()
 
 if(APPLE AND NOT PSI_LIBDIR)
-    if(NOT DEV_MODE)
-        set(PSI_LIBDIR "/Applications/${CLIENT_NAME}.app/Contents/Resources/plugins")
-    else()
+    if(DEV_MODE)
         set(PSI_LIBDIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/plugins")
+    else()
+        set(PSI_LIBDIR "/Applications/${CLIENT_NAME}.app/Contents/Resources/plugins")
     endif()
 endif()
 
-set(TRANSLATIONS_DIR "${PROJECT_SOURCE_DIR}/translations")
+set(default_translations "${PROJECT_SOURCE_DIR}/translations")
+if(NOT EXISTS "${default_translations}" AND EXISTS "${PROJECT_SOURCE_DIR}/external/psi-l10n/translations")
+    set(default_translations "${PROJECT_SOURCE_DIR}/external/psi-l10n/translations")
+endif()
+set(TRANSLATIONS_DIR "${default_translations}" CACHE STRING "Path to Psi/Psi+ translations directory")
 
 #Work with external packages
-find_package(Qt5 COMPONENTS Widgets Core Gui Xml Network Concurrent Multimedia Svg Sql REQUIRED)
-if(IS_WEBKIT)
-    find_package(Qt5 COMPONENTS WebKit WebKitWidgets REQUIRED)
-    set(WEBKIT_LIBS Qt5::WebKit Qt5::WebKitWidgets)
-elseif(IS_WEBENGINE)
-    find_package(Qt5 COMPONENTS WebEngine WebEngineWidgets WebChannel REQUIRED)
-    set(WEBKIT_LIBS Qt5::WebEngine Qt5::WebEngineWidgets Qt5::WebChannel)
-endif()
-
-if(USE_KEYCHAIN)
-    find_package( Qt5 COMPONENTS Keychain QUIET )
-    if( Qt5Keychain_FOUND )
-        message(STATUS "Found Qt5Keychain: ${QTKEYCHAIN_LIBRARIES}")
-        set(KEYCHAIN_LIBS ${QTKEYCHAIN_LIBRARIES})
-        include_directories(${QTKEYCHAIN_INCLUDE_DIRS})
-        add_definitions(-DHAVE_KEYCHAIN)
-    else()
-        message(STATUS "Qt5Keychain - not found")
-    endif()
+set(REQUIRED_QT_COMPONENTS Widgets Core Gui Xml Network Concurrent Multimedia Svg Sql)
+if(QT_DEFAULT_MAJOR_VERSION GREATER_EQUAL 6)
+    list(APPEND REQUIRED_QT_COMPONENTS SvgWidgets)
 endif()
 
 if(LINUX)
-    find_package(Qt5 COMPONENTS X11Extras REQUIRED)
     if(USE_DBUS)
-        find_package(Qt5 COMPONENTS DBus REQUIRED)
+        list(APPEND REQUIRED_QT_COMPONENTS DBus)
     endif()
-    find_package(XCB REQUIRED)
-    set(EXTRA_LIBS
-        ${XCB_LIBRARY}
-    )
-    include_directories(${LIBXCB_INCLUDE_DIR})
-    add_definitions(${LIBXCB_DEFINITIONS})
+    if(USE_X11 OR LIMIT_X11_USAGE)
+        if(QT_DEFAULT_MAJOR_VERSION LESS 6)
+            list(APPEND REQUIRED_QT_COMPONENTS X11Extras)
+        endif()
+        find_package(XCB REQUIRED)
+        set(EXTRA_LIBS
+            ${XCB_LIBRARY}
+        )
+        include_directories(${LIBXCB_INCLUDE_DIR})
+        add_definitions(${LIBXCB_DEFINITIONS})
+    endif()
 endif()
 
 if(APPLE)
-    find_package(Qt5MacExtras REQUIRED)
+    if(QT_DEFAULT_MAJOR_VERSION LESS 6)
+        message(FATAL_ERROR "macOS requires Qt6; Qt5 is supported only for Windows 7")
+    endif()
     if(USE_SPARKLE)
         find_package(Sparkle REQUIRED)
         include_directories(${SPARKLE_INCLUDE_DIR})
@@ -74,43 +68,83 @@ endif()
 if(NOT ONLY_BINARY AND (EXISTS "${TRANSLATIONS_DIR}"))
     set(LANGS_EXISTS ON)
     message(STATUS "${PROJECT_NAME} translations found at ${TRANSLATIONS_DIR}")
-    find_package(Qt5 COMPONENTS LinguistTools REQUIRED)
-    set(QT_LUPDATE_EXECUTABLE ${Qt5_LUPDATE_EXECUTABLE})
+    list(APPEND REQUIRED_QT_COMPONENTS LinguistTools)
+    set(QT_LUPDATE_EXECUTABLE ${Qt${QT_DEFAULT_MAJOR_VERSION}_LUPDATE_EXECUTABLE})
 endif()
 
-set(QT_LIBRARIES Qt5::Widgets Qt5::Core Qt5::Network Qt5::Xml ${WEBKIT_LIBS} Qt5::Concurrent Qt5::Multimedia Qt5::Svg Qt5::Sql ${KEYCHAIN_LIBS})
+if(QT_DEFAULT_MAJOR_VERSION LESS "6")
+    find_package(Qt${QT_DEFAULT_MAJOR_VERSION} 5.15 REQUIRED COMPONENTS ${REQUIRED_QT_COMPONENTS})
+else()
+    find_package(Qt${QT_DEFAULT_MAJOR_VERSION} 6.4 REQUIRED COMPONENTS ${REQUIRED_QT_COMPONENTS})
+endif()
+if(USE_KEYCHAIN)
+    if(NOT BUNDLED_KEYCHAIN)
+        find_package(Qt${QT_DEFAULT_MAJOR_VERSION}Keychain REQUIRED)
+    else()
+        include(qtkeychain-bundled)
+    endif()
+    set(KEYCHAIN_LIBS ${QTKEYCHAIN_LIBRARIES})
+    include_directories(${QTKEYCHAIN_INCLUDE_DIRS})
+    add_definitions(-DHAVE_KEYCHAIN)
+endif()
+set(QT_LIBRARIES
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Widgets
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Core
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Network
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Xml
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Concurrent
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Multimedia
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Svg
+    Qt${QT_DEFAULT_MAJOR_VERSION}::Sql
+    ${KEYCHAIN_LIBS}
+)
+if(QT_DEFAULT_MAJOR_VERSION GREATER_EQUAL 6)
+    list(APPEND QT_LIBRARIES Qt${QT_DEFAULT_MAJOR_VERSION}::SvgWidgets)
+endif()
+
 
 if(LINUX)
-    list(APPEND QT_LIBRARIES Qt5::X11Extras ${LIBXCB_LIBRARIES})
     if(USE_DBUS)
-        list(APPEND QT_LIBRARIES Qt5::DBus)
+        list(APPEND QT_LIBRARIES Qt${QT_DEFAULT_MAJOR_VERSION}::DBus)
+    endif()
+    if(USE_X11 OR LIMIT_X11_USAGE)
+        if(QT_DEFAULT_MAJOR_VERSION LESS 6)
+            list(APPEND QT_LIBRARIES Qt${QT_DEFAULT_MAJOR_VERSION}::X11Extras)
+        endif()
+        list(APPEND QT_LIBRARIES ${LIBXCB_LIBRARIES})
     endif()
 endif()
-if(UNIX OR IS_WEBENGINE)
-    list(APPEND EXTRA_LIBS qhttp)
-endif()
+list(APPEND EXTRA_LIBS qhttp)
 if(APPLE)
-    list(APPEND QT_LIBRARIES Qt5::MacExtras)
     if(USE_SPARKLE)
         list(APPEND EXTRA_LDFLAGS ${SPARKLE_LIBRARY})
     endif()
     list(APPEND EXTRA_LDFLAGS "-framework Carbon" "-framework AppKit" "-framework IOKit" "-framework CoreAudio" "-framework AudioToolbox")
 endif()
 
-if (NOT BUNDLED_QCA)
-    find_package( Qca REQUIRED )
-    include_directories(${Qca_INCLUDE_DIR})
+# Iris selects the QCA implementation before Psi's src directory is
+# configured. Reuse that target so Psi and Iris always link the same QCA.
+if(TARGET Qca3::Qca)
+    set(PSI_QCA_TARGET Qca3::Qca)
+elseif(TARGET Qca::Qca)
+    set(PSI_QCA_TARGET Qca::Qca)
+elseif(IRIS_BUNDLED_QCA)
+    message(FATAL_ERROR "Bundled Iris QCA did not expose a QCA CMake target")
 else()
-    find_package(OpenSSL REQUIRED)
-    include_directories(${Qca_INCLUDE_DIR_EXPORT})
-    set(Qca_LIBRARY ${Qca_LIBRARY_EXPORT} OpenSSL::SSL OpenSSL::Crypto)
-    #Additional win32 link dependencies
-    if(WIN32 OR USE_MXE)
-        list(APPEND Qca_LIBRARY crypt32 ws2_32)
+    # Compatibility fallback for older Iris/system QCA2 setups.
+    find_package(Qca REQUIRED)
+    set(PSI_QCA_TARGET Qca::Qca)
+endif()
+include(PsiQCA)
+
+if(IRIS_ENABLE_JINGLE_SCTP)
+    if(NOT IRIS_BUNDLED_USRSCTP)
+        find_package(UsrSCTP REQUIRED)
     endif()
+    list(APPEND EXTRA_LIBS SctpLab::UsrSCTP)
 endif()
 
-if(LINUX)
+if(LINUX AND (USE_X11 OR LIMIT_X11_USAGE))
     find_package(X11 REQUIRED)
     include_directories(${X11_INCLUDE_DIR})
 endif()
@@ -143,40 +177,31 @@ include_directories(
 )
 
 if(BUNDLED_IRIS)
-    include_directories(
-        ${PROJECT_SOURCE_DIR}/iris/src
-        ${PROJECT_SOURCE_DIR}/iris/include
-        ${PROJECT_SOURCE_DIR}/iris/include/iris
+    # SDK dependencies can expose a common include directory containing an
+    # installed Iris. Prefer the bundled headers in Psi and its subdirectories.
+    include_directories(BEFORE
+        "${PROJECT_SOURCE_DIR}/iris/include"
+        "${PROJECT_SOURCE_DIR}/iris/include/iris"
+        "${PROJECT_SOURCE_DIR}/iris/include/iris/jid"
     )
 else()
     include_directories(${Iris_INCLUDE_DIR})
 endif()
 
 #Prepare and generate config.h file
-string(TIMESTAMP PSI_COMPILATION_DATE "%Y-%m-%d")
-string(TIMESTAMP PSI_COMPILATION_TIME "%H:%M:%S")
+string(TIMESTAMP PSI_COMPILATION_DATE "%Y-%m-%d" UTC)
+string(TIMESTAMP PSI_COMPILATION_TIME "%H:%M:%S" UTC)
 
-if(IS_WEBKIT)
-    set(PSI_VER_SUFFIX ", webkit")
-elseif(IS_WEBENGINE)
-    set(PSI_VER_SUFFIX ", webengine")
-endif()
-
+set(CLIENT_CAPS_NODE "https://psi-im.org")
 if( NOT PSI_PLUS )
     set(CLIENT_NAME "Psi")
     set(CLIENT_SNAME "psi")
-    set(CLIENT_CAPS_NODE "https://psi-im.org")
-    set(PSILOGO_PREFIX "")
-    set(MAIN_ICON "psimain.png")
 else()
     set(CLIENT_NAME "Psi+")
     set(CLIENT_SNAME "psi+")
-    set(CLIENT_CAPS_NODE "https://psi-plus.com")
-    set(PSILOGO_PREFIX "psiplus/")
-    set(MAIN_ICON "psiplus_icon.png")
 endif()
 
-include(${PROJECT_SOURCE_DIR}/cmake/modules/get-version.cmake)
+include(get-version)
 
 if(LINUX)
     if(PSI_PLUS)
@@ -199,56 +224,55 @@ elseif(APPLE)
     message(STATUS "${CLIENT_NAME} libraries directory: ${PSI_LIBDIR}")
 endif()
 
-set(CONFIG_OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/config.h")
-configure_file(${CMAKE_CURRENT_SOURCE_DIR}/config.h.in ${CONFIG_OUTPUT_FILE} @ONLY)
-
-#Copy default iconsets to build directory and add jisp files to prepare-bin target
-function(prepare_iconsets ACTION)
-    file(GLOB_RECURSE all_iconsets "${PROJECT_SOURCE_DIR}/iconsets/*")
-    message(STATUS "Processing iconsets for ${ACTION}")
-    foreach(_ITEM ${all_iconsets})
-        get_filename_component(FNAME ${_ITEM} NAME)
-        file(RELATIVE_PATH FREL ${PROJECT_SOURCE_DIR} ${_ITEM})
-        get_filename_component(FDIR ${FREL} DIRECTORY)
-        if(NOT ${ACTION} STREQUAL "prepare-bin")
-            if("${_ITEM}" MATCHES ".*/default/.*" AND (NOT "${_ITEM}" MATCHES ".*/system/default/icondef.xml"))
-                configure_file(${_ITEM} "${CMAKE_CURRENT_BINARY_DIR}/${FDIR}/${FNAME}" COPYONLY)
-            endif()
-        else()
-            if(NOT "${_ITEM}" MATCHES ".*/default/.*|.*README")
-                copy(${_ITEM} "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${FDIR}/${FNAME}" ${ACTION})
-            endif()
-        endif()
-        unset(_ITEM)
-        unset(FNAME)
-        unset(FREL)
-        unset(FDIR)
-    endforeach()
-endfunction()
-
-prepare_iconsets(prepare-src)
-#Generate iconsets.qrc and icondef.xml
-set(ICONDEFXML_OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/iconsets/system/default/icondef.xml")
-set(ICONSETSQRC_OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/iconsets.qrc")
-configure_file(${PROJECT_SOURCE_DIR}/icondef.xml.in ${ICONDEFXML_OUTPUT_FILE} @ONLY)
-configure_file(${PROJECT_SOURCE_DIR}/iconsets.qrc.in ${ICONSETSQRC_OUTPUT_FILE} @ONLY)
+set(CONFIG_OUTPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/psi_config.h")
+# Escape display metadata only for the generated C++ string literal.
+string(REPLACE "\\" "\\\\" PSI_VERSION_CXX "${PSI_VERSION}")
+string(REPLACE "\"" "\\\"" PSI_VERSION_CXX "${PSI_VERSION_CXX}")
+string(REPLACE "\t" "\\t" PSI_VERSION_CXX "${PSI_VERSION_CXX}")
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/psi_config.h.in ${CONFIG_OUTPUT_FILE} @ONLY)
 
 #Include SOURCES HEADERS FORMS
 include(src.cmake)
 
-#Append config.h to HEADERS list
+# Application-level bridge between Psi UI/plugin API and Iris encryption.
+list(APPEND SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/contactsettings.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/contactsettings.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/psiencryptioncontroller.cpp
+)
+list(APPEND HEADERS
+    ${CMAKE_CURRENT_SOURCE_DIR}/omemodevicedecision.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/psiencryptioncontroller.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/pluginmethodadapter.h
+)
+
+if(ENABLE_OMEMO)
+    list(APPEND SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/omemodevicedecision.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/psiomemostorage.cpp
+    )
+    list(APPEND HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/psiomemostorage.h
+    )
+endif()
+
+#Append psi_config.h to HEADERS list
 if(EXISTS "${CONFIG_OUTPUT_FILE}")
     message(STATUS "${CONFIG_OUTPUT_FILE} file generated")
     list(APPEND HEADERS ${CONFIG_OUTPUT_FILE})
 endif()
 
 # Only headers or very small sources
+include(BasicXMLSyntaxHighlighter/BasicXMLSyntaxHighlighter.cmake)
 include(irisprotocol/irisprotocol.cmake)
 include(protocol/protocol.cmake)
 include(${PROJECT_SOURCE_DIR}/plugins/plugins.cmake)
 
 #Static libs
-add_subdirectory(AutoUpdater)
+if(APPLE AND USE_SPARKLE)
+    add_subdirectory(AutoUpdater)
+endif()
+add_subdirectory(qrcode)
 add_subdirectory(options)
 add_subdirectory(tabs)
 add_subdirectory(privacy)
@@ -256,18 +280,39 @@ add_subdirectory(Certificates)
 add_subdirectory(avcall)
 add_subdirectory(psimedia)
 add_subdirectory(contactmanager)
+if(WIN32 AND USE_CRASH AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles([=[
+        #include <windows.h>
+        int main() {
+            CONTEXT context {};
+            DWORD64 base = 0;
+            auto entry = RtlLookupFunctionEntry(context.Rip, &base, nullptr);
+            void *data = nullptr;
+            DWORD64 frame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, context.Rip, entry, &context, &data, &frame, nullptr);
+            return 0;
+        }
+    ]=] PSI_HAVE_WIN64_UNWIND)
+    if(PSI_HAVE_WIN64_UNWIND)
+        set(PSI_WINDOWS_CRASH_REPORTS ON)
+        add_executable(PsiCrashReporter WIN32 tools/crash/reporter.cpp)
+        target_link_libraries(PsiCrashReporter PRIVATE Qt${QT_DEFAULT_MAJOR_VERSION}::Widgets Qt${QT_DEFAULT_MAJOR_VERSION}::Network)
+        install(TARGETS PsiCrashReporter RUNTIME DESTINATION .)
+        add_executable(PsiCrashProbe EXCLUDE_FROM_ALL
+            ${PROJECT_SOURCE_DIR}/packaging/windows/test_crash_trace.cpp tools/crash/crash_win.cpp)
+        target_link_libraries(PsiCrashProbe PRIVATE Qt${QT_DEFAULT_MAJOR_VERSION}::Core)
+    endif()
+endif()
 add_subdirectory(tools)
-add_subdirectory(libpsi/dialogs)
-add_subdirectory(libpsi/tools)
 add_subdirectory(widgets)
-add_subdirectory(sxe)
 add_subdirectory(whiteboarding)
 if(APPLE)
     add_subdirectory(CocoaUtilities)
 endif()
 
-#Adds qhttp if needed
-if(UNIX OR IS_WEBENGINE)
+# Both native and web chat media use the loopback HTTP proxy.
+if(TARGET qhttp)
     add_definitions(-DHAVE_WEBSERVER)
     find_package(HttpParser 2.2 QUIET)
     if(NOT HttpParser_FOUND)
@@ -295,25 +340,41 @@ if(LANGS_EXISTS)
         )
 
     #update translations with: make lupdate
-    add_custom_target(lupdate)
-    foreach(_LANG ${PSI_TRANSLATIONS})
-        get_filename_component(_SHORT_LANG ${_LANG} NAME_WE)
-        string(REPLACE "@" "_" _SHORT_LANG ${_SHORT_LANG})
-        add_custom_command(TARGET lupdate
-            PRE_BUILD
-            COMMAND ${QT_LUPDATE_EXECUTABLE}
-            ARGS -no-obsolete -recursive ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/iris -ts ${_LANG}
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            VERBATIM
+    if(${QT_DEFAULT_MAJOR_VERSION} LESS 6)
+        add_custom_target(lupdate)
+        foreach(_LANG ${PSI_TRANSLATIONS})
+            get_filename_component(_SHORT_LANG ${_LANG} NAME_WE)
+            string(REPLACE "@" "_" _SHORT_LANG ${_SHORT_LANG})
+            add_custom_command(TARGET lupdate
+                PRE_BUILD
+                COMMAND ${QT_LUPDATE_EXECUTABLE}
+                ARGS -no-obsolete -recursive ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/iris ${PROJECT_SOURCE_DIR}/plugins -ts ${_LANG}
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                VERBATIM
+            )
+        endforeach()
+    else()
+        qt_add_lupdate(
+            TS_FILES ${PSI_TRANSLATIONS}
+            SOURCES
+            ${SOURCES}
+            ${HEADERS}
+            ${UI_FORMS}
+            INCLUDE_DIRECTORIES
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/iris
+            ${PROJECT_SOURCE_DIR}/plugins
+            LUPDATE_TARGET lupdate
+            OPTIONS  -no-obsolete -recursive
         )
-    endforeach()
+    endif()
 
     # Psi translations
-    qt5_add_translation(QM ${PSI_TRANSLATIONS})
+    Qt_add_translation(QM ${PSI_TRANSLATIONS})
 
     if(WIN32 OR APPLE)
         # Qt translations
-        get_target_property(QtCore_location Qt5::Core LOCATION)
+        get_target_property(QtCore_location Qt${QT_DEFAULT_MAJOR_VERSION}::Core LOCATION)
         get_filename_component(QtCore_DIR "${QtCore_location}" DIRECTORY)
         if(APPLE)
             get_filename_component(QT_TRANSLATIONS_DIR "${QtCore_DIR}/../../translations" ABSOLUTE)
@@ -331,68 +392,49 @@ endif()
 
 set(RESOURCES
     ${PROJECT_SOURCE_DIR}/psi.qrc
-    ${ICONSETSQRC_OUTPUT_FILE}
+    ${PROJECT_SOURCE_DIR}/iconsets.qrc
 )
-if(IS_WEBKIT OR IS_WEBENGINE)
-    list(APPEND RESOURCES ${PROJECT_SOURCE_DIR}/themes/chatview.qrc)
-endif()
 
-qt5_add_resources(QRC_SOURCES ${RESOURCES})
-qt5_wrap_ui(UI_FORMS ${FORMS})
+Qt_add_resources(QRC_SOURCES ${RESOURCES})
+qt_wrap_ui(UI_FORMS ${FORMS})
 #Small hack to compile ui files before some *.cpp files
 add_custom_target(build_ui_files DEPENDS "${UI_FORMS}")
 
 #Prepare and comiple win rc file
 if(WIN32)
-    if(PSI_PLUS)
-        set(APP_NAME "Psi+")
-    else()
-        set(APP_NAME "Psi")
-    endif()
+    set(APP_NAME "${CLIENT_NAME}")
     set(APP_COPYRIGHT "GNU GPL v2")
-    set(APP_DESCRIPTION "${APP_NAME} : A cross-platform XMPP client aimed at experienced users.")
+    set(APP_COMMENTS "${APP_NAME} : A cross-platform XMPP client designed for experienced users.")
+    set(COMPANY_NAME "psi-im.org")
     if(PSI_PLUS)
-        set(COMPANY_NAME "Psi+ project")
         set(APP_ICON "app-plus.ico")
     else()
-        set(COMPANY_NAME "psi-im.org")
         set(APP_ICON "app.ico")
     endif()
-    string(REPLACE "\." "," FILE_VERSION ${APP_VERSION})
-    if(NOT IS_WIN64)
-        set(RC_SUFFIX "win32")
+    if(PSI_PLUS)
+        normalize_version("${APP_VERSION}" FILE_VERSION)
     else()
-        set(RC_SUFFIX "win64")
+        include(psi-release-version)
+        set(windowsVersion "${APP_VERSION}")
+        # git describe appends a commit count to a two-component stable tag.
+        # Put that count in the build component rather than the patch field.
+        if(PSIVER MATCHES "^[0-9]+\\.[0-9]+$" AND NOT APP_VERSION STREQUAL PSIVER)
+            string(REGEX REPLACE "^([0-9]+\\.[0-9]+)\\.([0-9]+)$" "\\1.0.\\2"
+                windowsVersion "${windowsVersion}")
+        endif()
+        psi_windows_version("${windowsVersion}" FILE_VERSION)
+        string(REPLACE "." "," FILE_VERSION "${FILE_VERSION}")
+    endif()
+    message(STATUS "Normalized version string: ${FILE_VERSION}")
+    if(NOT IS_WIN64)
+        set(MANIFEST_ARCH "X86")
+    else()
+        set(MANIFEST_ARCH "amd64")
     endif()
     # win resource creation
     configure_file(${PROJECT_SOURCE_DIR}/win32/psi_win.rc.in ${CMAKE_CURRENT_BINARY_DIR}/psi_win.rc @ONLY)
+    #configure_file(${PROJECT_SOURCE_DIR}/win32/psi.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/psi.manifest @ONLY)
     # win resource compilation
-    function(compile_rc_file RC_FILE_NAME RC_OUTPUT_NAME)
-        set(_RC_FILE_NAME ${RC_FILE_NAME})
-        set(_RC_OUTPUT_NAME ${RC_OUTPUT_NAME})
-        if(NOT MSVC)
-            set(CMD_ARG
-                --include=${CMAKE_CURRENT_SOURCE_DIR}
-                --input=${_RC_FILE_NAME}
-                --output=${_RC_OUTPUT_NAME}
-        )
-        else()
-            set(CMD_ARG
-                /fo
-                ${_RC_OUTPUT_NAME}
-                ${_RC_FILE_NAME}
-            )
-        endif()
-        add_custom_command(OUTPUT ${_RC_OUTPUT_NAME}
-            COMMAND ${CMAKE_RC_COMPILER}
-            ARGS ${CMD_ARG}
-            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/win32
-            VERBATIM
-        )
-        set(_RC_FILE_NAME "")
-        set(_RC_OUTPUT_NAME "")
-    endfunction()
-
     set(DECS_RC_NAME ${CMAKE_CURRENT_BINARY_DIR}/psi_win.rc)
     set(RC_FILE ${CMAKE_CURRENT_BINARY_DIR}/psi_win.o)
     compile_rc_file(${DECS_RC_NAME} ${RC_FILE})
@@ -409,27 +451,24 @@ add_executable(${PROJECT_NAME}
     ${RC_FILE}
 )
 
-include(${PROJECT_SOURCE_DIR}/cmake/modules/fix-codestyle.cmake)
-
-#Add webkit/webengine suffix to output binary name
-if(VERBOSE_PROGRAM_NAME)
-    if(IS_WEBKIT)
-        set(VERBOSE_SUFFIX "-webkit")
-    elseif(IS_WEBENGINE)
-        set(VERBOSE_SUFFIX "-webengine")
-    endif()
+if(PSI_WINDOWS_CRASH_REPORTS AND MSVC)
+    foreach(target IN ITEMS ${PROJECT_NAME} PsiCrashProbe)
+        set_property(TARGET ${target} APPEND_STRING PROPERTY LINK_FLAGS_RELEASE " /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%")
+        set_target_properties(${target} PROPERTIES PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/symbols")
+    endforeach()
 endif()
+psi_link_qca(${PROJECT_NAME})
+
+include(fix-codestyle)
 
 #Add portable suffix to output binary name
-if(ENABLE_PORTABLE OR VERBOSE_PROGRAM_NAME)
-    if(ENABLE_PORTABLE)
-        set(PORTABLE_SUFFIX "-portable")
-    endif()
-    set(VERBOSED_NAME "${PROJECT_NAME}${VERBOSE_SUFFIX}${PORTABLE_SUFFIX}")
+if(ENABLE_PORTABLE)
+    set(PORTABLE_SUFFIX "-portable")
+    set(VERBOSED_NAME "${PROJECT_NAME}${PORTABLE_SUFFIX}")
     set_target_properties(${PROJECT_NAME}
-                PROPERTIES
-                OUTPUT_NAME
-                ${VERBOSED_NAME}
+        PROPERTIES
+        OUTPUT_NAME
+        ${VERBOSED_NAME}
     )
 endif()
 
@@ -438,25 +477,22 @@ if(LANGS_EXISTS)
     add_dependencies(${PROJECT_NAME} build_translations)
 endif()
 add_dependencies(${PROJECT_NAME} iris)
-if(UNIX OR IS_WEBENGINE)
-    add_dependencies(${PROJECT_NAME} qhttp)
-endif()
+add_dependencies(${PROJECT_NAME} qhttp)
 add_dependencies(${PROJECT_NAME} build_ui_files)
 
+if(BUNDLED_KEYCHAIN)
+    add_dependencies(${PROJECT_NAME} QtkeychainProject)
+endif()
+
 #Add win32 additional dependencies
+if(WIN32)
+    list(APPEND EXTRA_LIBS user32 shell32 gdi32)
+endif()
 if(WIN32 AND MSVC)
     list(APPEND EXTRA_LIBS
         wsock32
-        user32
-        shell32
-        gdi32
         advapi32
     )
-    if(IS_WEBENGINE)
-        list(APPEND EXTRA_LIBS
-            imm32
-        )
-    endif()
 endif()
 
 target_link_libraries(${PROJECT_NAME}
@@ -464,29 +500,65 @@ target_link_libraries(${PROJECT_NAME}
     ${EXTRA_LDFLAGS}
     ${X11_LIBRARIES}
     ${EXTRA_LIBS}
-    iris
-    ${Qca_LIBRARY}
+    Iris::Iris
 )
 
 target_link_libraries(${PROJECT_NAME}
-    options
     Certificates
     psimedia
     contactmanager
     avcall
     whiteboarding
-    sxe
     tools
-    libpsi_dialogs
-    libpsi_tools
     widgets
     privacy
     tabs
-    AutoUpdater
+    options
 )
+if(APPLE AND USE_SPARKLE)
+    target_link_libraries(${PROJECT_NAME} AutoUpdater)
+endif()
+
+if(WIN32)
+    include(psi-windows-update)
+endif()
 
 if(APPLE)
     target_link_libraries(${PROJECT_NAME} CocoaUtilities)
+endif()
+
+#Privare Psi project defenitions
+if(LINUX)
+    if(NOT VERBOSED_NAME)
+        set(VERBOSED_NAME ${PROJECT_NAME})
+    endif()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+        HAVE_FREEDESKTOP
+        APP_PREFIX=${CMAKE_INSTALL_PREFIX}
+        APP_BIN_NAME=${VERBOSED_NAME}
+    )
+    #Set compile definions for options static library
+    target_compile_definitions(options PRIVATE
+        HAVE_FREEDESKTOP
+        APP_BIN_NAME=${VERBOSED_NAME}
+    )
+endif()
+
+#TaskbarNotifier definition
+if(USE_TASKBARNOTIFIER)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE USE_TASKBARNOTIFIER)
+endif()
+if(USE_CRASH)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE USE_CRASH)
+endif()
+if(LINUX AND USE_X11)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_X11)
+    if(LIMIT_X11_USAGE)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE LIMIT_X11_USAGE)
+    endif()
+endif()
+if(ISDEBUG AND CHATVIEW_CORRECTION_DEBUG)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE CORRECTION_DEBUG)
 endif()
 
 #Pre-install section
@@ -503,10 +575,15 @@ set(DOC_FILES
     "${PROJECT_SOURCE_DIR}/COPYING"
     "${PROJECT_SOURCE_DIR}/README.html"
 )
-
+#APP DATA FILE
+set(APP_DATA_ID "org.psi_im.Psi")
+if(PSI_PLUS)
+    set(APP_DATA_ID "com.psi_plus")
+endif()
 set(APP_DATA_FILE
-    "${PROJECT_SOURCE_DIR}/linux/${PROJECT_NAME}.appdata.xml"
+    "${CMAKE_CURRENT_BINARY_DIR}/${APP_DATA_ID}.appdata.xml"
 )
+configure_file("${PROJECT_SOURCE_DIR}/linux/${PROJECT_NAME}.appdata.xml" "${APP_DATA_FILE}" COPYONLY)
 
 #PREPARE SECTION
 copy("${PROJECT_SOURCE_DIR}/certs/" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/certs/" prepare-bin)
@@ -524,54 +601,55 @@ if((WIN32 OR APPLE) AND LANGS_EXISTS)
         endif()
     endforeach()
 endif()
-prepare_iconsets(prepare-bin)
+# Built-in sets are embedded in iconsets.qrc. Only stage external roster packs.
+file(GLOB ROSTER_ICONSETS LIST_DIRECTORIES false CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/iconsets/roster/*.jisp")
+foreach(iconset IN LISTS ROSTER_ICONSETS)
+    copy("${iconset}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/iconsets/roster/" prepare-bin)
+endforeach()
 #PREPARE SECTION END
 
-if(INSTALL_EXTRA_FILES)
-    set(EXCLUDE_REGEXP "activities|affiliations|clients|emoticons|moods|system|default")
-endif()
-
 #INSTALL SECTION
+if(LINUX OR HAIKU)
+    set(PSI_DESKTOP_ICON "${PROJECT_SOURCE_DIR}/iconsets/clients/default/psi.svg")
+    if(PSI_PLUS)
+        set(PSI_DESKTOP_ICON "${PROJECT_SOURCE_DIR}/iconsets/clients/default/psiplus.svg")
+    endif()
+endif()
 if(LINUX)
     set(BIN_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/bin")
     set(DATA_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/share")
     set(APPS_INSTALL_DIR "${DATA_INSTALL_DIR}/applications")
     set(PIXMAPS_INSTALL_DIR "${DATA_INSTALL_DIR}/pixmaps")
     set(ICONS_INSTALL_PREFIX "${DATA_INSTALL_DIR}/icons/hicolor")
-    set(RESOLUTIONS 16 32 48 64 128)
-    install(TARGETS ${PROJECT_NAME} DESTINATION ${BIN_INSTALL_DIR})
+    set(MAIN_COMPONENT im)
+    install(TARGETS ${PROJECT_NAME} DESTINATION ${BIN_INSTALL_DIR} COMPONENT ${MAIN_COMPONENT})
     if(NOT ONLY_BINARY)
-        if(NOT VERBOSED_NAME)
-            set(VERBOSED_NAME ${PROJECT_NAME})
-        endif()
+        string(TOUPPER "${PROJECT_NAME}" MAN_TITLE)
+        string(REPLACE "-" "\\-" MAN_COMMAND "${PROJECT_NAME}")
+        configure_file("${PROJECT_SOURCE_DIR}/linux/psi.1.in" "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.1" @ONLY)
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.1" DESTINATION "${DATA_INSTALL_DIR}/man/man1" COMPONENT ${MAIN_COMPONENT})
+
         #Generate .desktop file
-        include(${PROJECT_SOURCE_DIR}/cmake/modules/generate_desktopfile.cmake)
-        install(FILES ${OUT_DESK_FILE} DESTINATION ${APPS_INSTALL_DIR})
-        if(PSI_PLUS)
-            set(PSI_LOGO_PREFIX ${PROJECT_SOURCE_DIR}/iconsets/system/default/psiplus)
-        else()
-            set(PSI_LOGO_PREFIX ${PROJECT_SOURCE_DIR}/iconsets/system/default)
-        endif()
-        #Install logo and pixmaps
-        install(FILES ${PSI_LOGO_PREFIX}/logo_128.png DESTINATION ${PIXMAPS_INSTALL_DIR} RENAME ${VERBOSED_NAME}.png)
-        install(FILES ${APP_DATA_FILE} DESTINATION "${DATA_INSTALL_DIR}/metainfo")
-        foreach(resolution ${RESOLUTIONS})
-            unset(LOGO_NAME)
-            set(LOGO_NAME "${PSI_LOGO_PREFIX}/logo_${resolution}.png")
-            install(FILES ${LOGO_NAME} DESTINATION "${ICONS_INSTALL_PREFIX}/${resolution}x${resolution}/apps" RENAME ${VERBOSED_NAME}.png)
-        endforeach()
+        include(generate_desktopfile)
+        install(FILES ${OUT_DESK_FILE} DESTINATION ${APPS_INSTALL_DIR} COMPONENT ${MAIN_COMPONENT})
+        install(FILES "${PSI_DESKTOP_ICON}" DESTINATION "${PIXMAPS_INSTALL_DIR}" RENAME "${VERBOSED_NAME}.svg" COMPONENT ${MAIN_COMPONENT})
+        install(FILES "${PSI_DESKTOP_ICON}" DESTINATION "${ICONS_INSTALL_PREFIX}/scalable/apps" RENAME "${VERBOSED_NAME}.svg" COMPONENT ${MAIN_COMPONENT})
+        install(FILES ${APP_DATA_FILE} DESTINATION "${DATA_INSTALL_DIR}/metainfo" COMPONENT ${MAIN_COMPONENT})
         if(INSTALL_EXTRA_FILES)
             set(PROJECT_OUTPUT_DATA_DIR "${DATA_INSTALL_DIR}/${SHARE_SUFF}")
-            install(FILES ${PROJECT_SOURCE_DIR}/client_icons.txt DESTINATION ${PROJECT_OUTPUT_DATA_DIR})
+            install(FILES ${PROJECT_SOURCE_DIR}/client_icons.txt DESTINATION ${PROJECT_OUTPUT_DATA_DIR} COMPONENT ${MAIN_COMPONENT})
             #iconsets
-            install(DIRECTORY ${PROJECT_SOURCE_DIR}/iconsets DESTINATION ${PROJECT_OUTPUT_DATA_DIR} REGEX ${EXCLUDE_REGEXP} EXCLUDE)
-            install(DIRECTORY ${OTHER_FILES} DESTINATION ${PROJECT_OUTPUT_DATA_DIR})
+            install(FILES ${ROSTER_ICONSETS} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}/iconsets/roster" COMPONENT ${MAIN_COMPONENT})
+            install(DIRECTORY ${OTHER_FILES} DESTINATION ${PROJECT_OUTPUT_DATA_DIR} COMPONENT ${MAIN_COMPONENT})
             if(LANGS_EXISTS)
-                install(FILES ${QM} DESTINATION ${PROJECT_OUTPUT_DATA_DIR}/translations)
+                set(LANGS_COMPONENT l10n)
+                install(FILES ${QM} DESTINATION ${PROJECT_OUTPUT_DATA_DIR}/translations COMPONENT ${LANGS_COMPONENT})
             endif()
-            install(FILES ${DOC_FILES} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}")
+            install(FILES ${DOC_FILES} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}" COMPONENT ${MAIN_COMPONENT})
         endif()
         if(INSTALL_PLUGINS_SDK)
+            set(DEV_COMPONENT dev)
             set(API_OUTPUT_DATA_DIR "${DATA_INSTALL_DIR}/${SHARE_SUFF}")
             set(API_INCLUDES_DIR "${CMAKE_INSTALL_PREFIX}/include/${SHARE_SUFF}/plugins")
             set(plugins_dir "${PSI_LIBDIR}/plugins")
@@ -581,25 +659,26 @@ if(LINUX)
             set(plugins_includes_dir "${API_INCLUDES_DIR}")
             configure_file(${PROJECT_SOURCE_DIR}/plugins/pluginsconf.pri.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/pluginsconf.pri @ONLY)
             configure_file(${PROJECT_SOURCE_DIR}/plugins/variables.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/variables.cmake @ONLY)
-            install(FILES ${PLUGINS_INCLUDES} DESTINATION ${API_INCLUDES_DIR})
-            install(FILES ${CMAKE_CURRENT_BINARY_DIR}/variables.cmake DESTINATION ${API_OUTPUT_DATA_DIR}/plugins)
-            install(FILES ${PROJECT_SOURCE_DIR}/plugins/plugins.pri DESTINATION ${API_OUTPUT_DATA_DIR}/plugins)
-            install(FILES ${PROJECT_SOURCE_DIR}/plugins/psiplugin.pri DESTINATION ${API_OUTPUT_DATA_DIR}/plugins)
-            install(FILES ${CMAKE_CURRENT_BINARY_DIR}/pluginsconf.pri DESTINATION ${API_OUTPUT_DATA_DIR}/plugins)
-            install(FILES ${PROJECT_SOURCE_DIR}/cmake/modules/FindPsiPluginsApi.cmake DESTINATION ${DATA_INSTALL_DIR}/cmake/Modules)
+            install(FILES ${PLUGINS_INCLUDES} DESTINATION ${API_INCLUDES_DIR} COMPONENT ${DEV_COMPONENT})
+            install(FILES ${CMAKE_CURRENT_BINARY_DIR}/variables.cmake DESTINATION ${API_OUTPUT_DATA_DIR}/plugins COMPONENT ${DEV_COMPONENT})
+            install(FILES ${PROJECT_SOURCE_DIR}/plugins/plugins.pri DESTINATION ${API_OUTPUT_DATA_DIR}/plugins COMPONENT ${DEV_COMPONENT})
+            install(FILES ${PROJECT_SOURCE_DIR}/plugins/psiplugin.pri DESTINATION ${API_OUTPUT_DATA_DIR}/plugins COMPONENT ${DEV_COMPONENT})
+            install(FILES ${CMAKE_CURRENT_BINARY_DIR}/pluginsconf.pri DESTINATION ${API_OUTPUT_DATA_DIR}/plugins COMPONENT ${DEV_COMPONENT})
+            install(FILES ${PROJECT_SOURCE_DIR}/cmake/modules/FindPsiPluginsApi.cmake DESTINATION ${DATA_INSTALL_DIR}/cmake/Modules COMPONENT ${DEV_COMPONENT})
         endif()
     endif()
-elseif(HAIKU)
-    if(PSI_PLUS)
-        install(FILES ${PROJECT_SOURCE_DIR}/iconsets/system/default/psiplus/logo_128.png DESTINATION ${CMAKE_INSTALL_PREFIX}/data/pixmaps RENAME psi-plus.png)
-    else()
-        install(FILES ${PROJECT_SOURCE_DIR}/iconsets/system/default/logo_128.png DESTINATION ${CMAKE_INSTALL_PREFIX}/data/pixmaps RENAME psi.png)
+    if(USE_CPACK)
+        set(CPACK_VERBOSED_NAME "${VERBOSED_NAME}" PARENT_SCOPE)
+        normalize_version("${APP_VERSION}" _CPACK_VERSION)
+        set(CPACK_PSI_VERSION ${_CPACK_VERSION} PARENT_SCOPE)
     endif()
+elseif(HAIKU)
+    install(FILES "${PSI_DESKTOP_ICON}" DESTINATION "${CMAKE_INSTALL_PREFIX}/data/pixmaps" RENAME "${PROJECT_NAME}.svg")
     install(TARGETS ${PROJECT_NAME} DESTINATION ${CMAKE_INSTALL_PREFIX})
     install(FILES ${PROJECT_SOURCE_DIR}/client_icons.txt DESTINATION ${CMAKE_INSTALL_PREFIX}/${SHARE_SUFF})
 
     install(DIRECTORY ${OTHER_FILES} DESTINATION ${CMAKE_INSTALL_PREFIX}/${SHARE_SUFF})
-    install(DIRECTORY ${PROJECT_SOURCE_DIR}/iconsets DESTINATION ${CMAKE_INSTALL_PREFIX}/${SHARE_SUFF} REGEX ${EXCLUDE_REGEXP} EXCLUDE)
+    install(FILES ${ROSTER_ICONSETS} DESTINATION "${CMAKE_INSTALL_PREFIX}/${SHARE_SUFF}/iconsets/roster")
     if(LANGS_EXISTS)
         install(FILES ${QM} DESTINATION ${CMAKE_INSTALL_PREFIX}/${SHARE_SUFF}/translations)
     endif()
@@ -608,7 +687,7 @@ elseif(WIN32)
     if(NOT ONLY_BINARY AND INSTALL_EXTRA_FILES)
         install(FILES ${PROJECT_SOURCE_DIR}/client_icons.txt DESTINATION ${CMAKE_INSTALL_PREFIX})
         install(DIRECTORY ${OTHER_FILES} DESTINATION ${CMAKE_INSTALL_PREFIX})
-        install(DIRECTORY ${PROJECT_SOURCE_DIR}/iconsets DESTINATION ${CMAKE_INSTALL_PREFIX} REGEX ${EXCLUDE_REGEXP} EXCLUDE)
+        install(FILES ${ROSTER_ICONSETS} DESTINATION "${CMAKE_INSTALL_PREFIX}/iconsets/roster")
         if(LANGS_EXISTS)
             install(FILES ${QM} DESTINATION ${CMAKE_INSTALL_PREFIX}/translations)
         endif()
@@ -616,68 +695,28 @@ elseif(WIN32)
     if(USE_HUNSPELL AND EXISTS "${PROJECT_SOURCE_DIR}/myspell")
         copy("${PROJECT_SOURCE_DIR}/myspell/" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/myspell/" prepare-bin)
     endif()
-    if(ENABLE_PORTABLE OR DEV_MODE)
-        include(${PROJECT_SOURCE_DIR}/cmake/modules/win32-prepare-deps.cmake)
+    if(ENABLE_PORTABLE OR DEV_MODE OR PRODUCTION OR PSI_WINDOWS_RUNTIME_SDK)
+        include(win32-prepare-deps)
     endif()
 elseif(APPLE)
     include("${PROJECT_SOURCE_DIR}/mac/macos_definitions.cmake")
 
     set(PROJECT_OUTPUT_DATA_DIR "${CLIENT_NAME}.app/Contents/Resources")
 
-    list(APPEND SOURCES ${MACOSX_ICON})
+    target_sources(${PROJECT_NAME} PRIVATE ${MACOSX_ICON})
     set_source_files_properties(${MACOSX_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_property(TARGET ${PROJECT_NAME} PROPERTY OUTPUT_NAME "${CLIENT_NAME}")
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        INSTALL_RPATH "@executable_path/../Frameworks"
+    )
     install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION "bin" BUNDLE DESTINATION ".")
-
-    # Special hack for qca package from Homebrew
-    if(HOMEBREW)
-        install(DIRECTORY "${HOMEBREW}/opt/qca/lib/qt5/plugins/crypto"
-                DESTINATION "${CLIENT_NAME}.app/Contents/PlugIns")
-    endif()
-    # end of qca hack
-
-    # Special hack for QtWebEngineProcess executable from Homebrew
-    if(IS_WEBENGINE AND HOMEBREW)
-        set(QtWebEngineProcess_path "Versions/5/Helpers/QtWebEngineProcess.app")
-        set(QtWebEngineProcess_file "${QtWebEngineProcess_path}/Contents/MacOS/QtWebEngineProcess")
-        set(QtWebEngineCore_path "${CLIENT_NAME}.app/Contents/Frameworks/QtWebEngineCore.framework")
-        set(MACDEPLOYQT_EXTRA_OPTS "-executable=${QtWebEngineCore_path}/${QtWebEngineProcess_file}")
-    else()
-        set(MACDEPLOYQT_EXTRA_OPTS "")
-    endif()
-    # end of QtWebEngineProcess hack
-
-    # Simple and smart hack for using of macdeployqt to fix Psi plugins
-    if(ENABLE_PLUGINS AND (NOT ONLY_BINARY))
-        install(DIRECTORY "${CMAKE_BINARY_DIR}/psi/plugins"
-                DESTINATION "${CLIENT_NAME}.app/Contents/PlugIns")
-    endif()
-    # end of plugins hack
-
-    # Create a deployable application bundle that contains the all necessary libraries
-    set_target_properties(${PROJECT_NAME} PROPERTIES MACOSX_BUNDLE_INFO_PLIST
-                          ${PROJECT_SOURCE_DIR}/mac/Info.plist.in)
-    install(CODE "execute_process(COMMAND ${MACDEPLOYQT} ${CLIENT_NAME}.app -verbose=2 \
-                                                         ${MACDEPLOYQT_EXTRA_OPTS}
-                                  WORKING_DIRECTORY \${CMAKE_INSTALL_PREFIX})")
-
-    # Move Psi plugins fixed by macdeployqt to proper place
-    if(ENABLE_PLUGINS AND (NOT ONLY_BINARY))
-        install(CODE "execute_process(COMMAND mv ${CLIENT_NAME}.app/Contents/PlugIns/plugins \
-                                                 ${CLIENT_NAME}.app/Contents/Resources/
-                                      WORKING_DIRECTORY \${CMAKE_INSTALL_PREFIX})")
-    endif()
-    # end of plugins hack
 
     if(NOT ONLY_BINARY)
         if(INSTALL_EXTRA_FILES)
             install(FILES ${MACOSX_ICON} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}")
             install(FILES ${PROJECT_SOURCE_DIR}/client_icons.txt DESTINATION "${PROJECT_OUTPUT_DATA_DIR}")
             install(DIRECTORY ${OTHER_FILES} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}")
-            install(DIRECTORY ${PROJECT_SOURCE_DIR}/iconsets DESTINATION ${PROJECT_OUTPUT_DATA_DIR} REGEX ${EXCLUDE_REGEXP} EXCLUDE)
-            if(IS_WEBKIT OR IS_WEBENGINE)
-                install(DIRECTORY ${PROJECT_SOURCE_DIR}/themes DESTINATION "${PROJECT_OUTPUT_DATA_DIR}")
-            endif()
+            install(FILES ${ROSTER_ICONSETS} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}/iconsets/roster")
             if(LANGS_EXISTS)
                 install(FILES ${QM} DESTINATION "${PROJECT_OUTPUT_DATA_DIR}/translations")
             endif()
@@ -686,5 +725,8 @@ elseif(APPLE)
             endif()
         endif()
     endif()
+
+    set_target_properties(${PROJECT_NAME} PROPERTIES MACOSX_BUNDLE_INFO_PLIST
+                          ${PROJECT_SOURCE_DIR}/mac/Info.plist.in)
 endif()
 #INSTALL SECTION END

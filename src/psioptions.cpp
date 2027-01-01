@@ -18,20 +18,27 @@
  */
 
 #include "psioptions.h"
+#include "rostertoolbar.h"
 
 #include "applicationinfo.h"
+#include "atomicxmlfile/atomicxmlfile.h"
 #include "common.h"
 #ifdef PSI_PLUGINS
 #include "pluginmanager.h"
 #endif
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_jid.h"
+#include "iris/xmpp_task.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "psitoolbar.h"
 #include "statuspreset.h"
-#include "xmpp_client.h"
-#include "xmpp_jid.h"
-#include "xmpp_task.h"
-#include "xmpp_xmlcommon.h"
+#include "widgets/EmojiSupport.h"
 
 #include <QCoreApplication>
+#include <QDomDocument>
+#include <QFontDatabase>
+#include <QGuiApplication>
+#include <QKeySequence>
 #include <QTimer>
 
 using namespace XMPP;
@@ -136,6 +143,16 @@ bool PsiOptions::newProfile()
     if (!load(":/options/newprofile.xml")) {
         ok = false;
     }
+    // Only new profiles: preserve the user's existing choice on upgrades.
+    if (qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const auto families = QFontDatabase::families();
+#else
+        const auto families = QFontDatabase().families();
+#endif
+        if (families.contains(EmojiSupport::platformFamily(), Qt::CaseInsensitive))
+            setOption(QStringLiteral("options.iconsets.emoticons"), QStringList {});
+    }
     StatusPreset(tr("Away from desk"), tr("I am away from my desk.  Leave a message."), XMPP::Status::Away)
         .toOptions(this);
     StatusPreset(tr("Showering"), tr("I'm in the shower.  You'll have to wait for me to get out."), XMPP::Status::Away)
@@ -156,69 +173,40 @@ bool PsiOptions::newProfile()
 #ifdef PSI_PLUGINS
         PluginManager *pm      = PluginManager::instance();
         QStringList    plugins = pm->availablePlugins();
-        for (const QString &plugin : plugins) {
+        for (const QString &plugin : std::as_const(plugins)) {
             pluginsKeys << plugin + "-plugin";
         }
 #endif
         ToolbarPrefs chatToolbar;
         chatToolbar.on   = true;
         chatToolbar.name = "Chat";
-        chatToolbar.keys << "chat_clear"
-                         << "chat_find"
-                         << "chat_html_text"
-                         << "chat_add_contact";
+        chatToolbar.keys << "chat_clear" << "chat_find" << "chat_html_text" << "chat_add_contact";
         chatToolbar.keys += pluginsKeys;
-        chatToolbar.keys << "spacer"
-                         << "chat_icon"
-                         << "chat_file"
-                         << "chat_pgp"
-                         << "chat_info"
-                         << "chat_history"
-                         << "chat_voice"
-                         << "chat_share_files"
-                         << "chat_active_contacts"
-                         << "gchat_templates";
+        chatToolbar.keys << "spacer" << "chat_icon" << "chat_file" << "chat_pgp" << "chat_info" << "chat_history"
+                         << "chat_voice" << "chat_whiteboard" << "chat_share_files" << "chat_active_contacts"
+                         << "chat_templates";
 
         ToolbarPrefs groupchatToolbar;
         groupchatToolbar.on   = true;
         groupchatToolbar.name = "Groupchat";
-        groupchatToolbar.keys << "gchat_info"
-                              << "gchat_clear"
-                              << "gchat_find"
-                              << "gchat_html_text"
-                              << "gchat_configure"
-                              << "gchat_set_topic"
-                              << "gchat_templates"
-                              << "gchat_share_files";
+        groupchatToolbar.keys << "gchat_info" << "gchat_clear" << "gchat_find" << "gchat_html_text" << "gchat_configure"
+                              << "gchat_set_topic" << "gchat_templates" << "gchat_share_files";
         groupchatToolbar.keys += pluginsKeys;
-        groupchatToolbar.keys << "spacer"
-                              << "gchat_icon";
+        groupchatToolbar.keys << "spacer" << "gchat_encryption" << "gchat_icon";
 
         ToolbarPrefs buttons;
         buttons.name = tr("Buttons");
         buttons.on   = true;
-        buttons.keys << "button_options"
-                     << "button_status";
+        buttons.keys << "button_options" << "button_status";
         buttons.dock = Qt3Dock_Bottom;
 
         ToolbarPrefs showContacts;
         showContacts.on   = true;
         showContacts.name = tr("Show contacts");
-        showContacts.keys << "menu_options"
-                          << "menu_add_contact"
-                          << "view_groups"
-                          << "menu_disco"
-                          << "menu_play_sounds"
-                          << "menu_xml_console";
+        showContacts.keys = RosterToolbar::defaultActions();
 
-        ToolbarPrefs eventNotifier;
-        eventNotifier.name = tr("Event notifier");
-        eventNotifier.keys << "event_notifier";
-        eventNotifier.dock = Qt3Dock_Bottom;
-
-        QList<ToolbarPrefs> toolbars;
-        toolbars << chatToolbar << groupchatToolbar << buttons << showContacts << eventNotifier;
-        for (ToolbarPrefs tb : toolbars) {
+        QList<ToolbarPrefs> toolbars = { chatToolbar, groupchatToolbar, buttons, showContacts };
+        for (ToolbarPrefs tb : std::as_const(toolbars)) {
             tb.locked = true;
             PsiToolBar::structToOptions(this, tb);
         }
@@ -240,7 +228,167 @@ bool PsiOptions::exists(QString fileName) { return OptionsTree::exists(fileName)
  * \param file Name of the xml config file to load
  * \return Success
  */
-bool PsiOptions::load(QString file) { return loadOptions(file, "options", ApplicationInfo::optionsNS()); }
+// Migrate each loaded layer before merging it with defaults, so explicit new
+// keys win and an old profile can still override the system defaults.
+static void migrateChatOptions(QDomElement root)
+{
+    auto ui = root.firstChildElement("options").firstChildElement("ui");
+    auto chat = ui.firstChildElement("chat");
+    if (chat.isNull())
+        return;
+
+    // Retire only the old bundled rule, preserving any user-supplied QSS.
+    auto css = chat.firstChildElement("css");
+    const auto oldRule = QStringLiteral(R"(/*Last message correction*/
+QWidget#bottomFrame>QWidget>QTextEdit[correction="true"] {
+      background-color: rgb(160,160,0);
+})");
+    auto style = css.text();
+    if (style.startsWith(oldRule)) {
+        style.remove(0, oldRule.size());
+        while (!css.firstChild().isNull())
+            css.removeChild(css.firstChild());
+        css.appendChild(root.ownerDocument().createTextNode(style));
+    }
+
+    auto oldSize = chat.firstChildElement("groupchat-auto-download-size");
+    auto oldPreviews = chat.firstChildElement("show-previews");
+    if (oldSize.isNull() && oldPreviews.isNull())
+        return;
+
+    auto muc = ui.firstChildElement("muc");
+    if (muc.isNull()) {
+        muc = root.ownerDocument().createElement("muc");
+        ui.appendChild(muc);
+    }
+    if (!oldSize.isNull()) {
+        if (muc.firstChildElement("auto-download-size").isNull()) {
+            oldSize.setTagName("auto-download-size");
+            muc.appendChild(oldSize);
+        } else {
+            chat.removeChild(oldSize);
+        }
+    }
+    if (!oldPreviews.isNull() && muc.firstChildElement("show-previews").isNull())
+        muc.appendChild(oldPreviews.cloneNode(true));
+}
+
+// Chat editor shortcuts that used to ship with these exact defaults. A
+// profile that still holds one of them gets the current default; any other
+// binding is a deliberate user choice and is left untouched. The marker
+// keeps the migration one-shot, so a binding that the user later sets back
+// to a retired default is not rewritten again.
+static void migrateChatShortcuts(QDomElement root)
+{
+    const QLatin1String migrationName("chat-edit-arrows");
+
+    // An option file wraps the option tree in an outer <options> element,
+    // while other sources hand over the tree itself.
+    QDomElement options = root.firstChildElement(QLatin1String("options"));
+    if (options.isNull())
+        options = root;
+
+    QDomElement migrations = options.firstChildElement(QLatin1String("shortcut-migrations"));
+    if (!migrations.isNull() && migrations.firstChildElement(migrationName).text() == QLatin1String("true"))
+        return;
+
+    // Key sequences of a shortcut element, in saved order.
+    const auto readKeys = [](const QDomElement &element) {
+        QList<QKeySequence> keys;
+        if (element.attribute(QLatin1String("type")) == QLatin1String("QVariantList")) {
+            for (QDomElement item = element.firstChildElement(QLatin1String("item")); !item.isNull();
+                 item = item.nextSiblingElement(QLatin1String("item"))) {
+                keys << QKeySequence(item.text().trimmed());
+            }
+        } else {
+            keys << QKeySequence(element.text().trimmed());
+        }
+        return keys;
+    };
+
+    // Replaces the key sequences of a shortcut element, keeping its comment.
+    const auto writeKeys = [](QDomElement element, const QList<QKeySequence> &keys) {
+        QDomDocument doc = element.ownerDocument();
+        while (!element.firstChild().isNull())
+            element.removeChild(element.firstChild());
+
+        if (keys.size() == 1 && element.attribute(QLatin1String("type")) != QLatin1String("QVariantList")) {
+            element.appendChild(doc.createTextNode(keys.first().toString(QKeySequence::PortableText)));
+            return;
+        }
+
+        element.setAttribute(QLatin1String("type"), QLatin1String("QVariantList"));
+        for (const QKeySequence &key : keys) {
+            QDomElement item = doc.createElement(QLatin1String("item"));
+            item.setAttribute(QLatin1String("type"), QLatin1String("QKeySequence"));
+            item.appendChild(doc.createTextNode(key.toString(QKeySequence::PortableText)));
+            element.appendChild(item);
+        }
+    };
+
+    const QDomElement chat = options.firstChildElement(QLatin1String("shortcuts")).firstChildElement(QLatin1String("chat"));
+    if (!chat.isNull()) {
+        const int ctrl = int(Qt::ControlModifier);
+        const int alt  = int(Qt::AltModifier);
+
+        const auto migrate = [&chat, &readKeys, &writeKeys](const char *name, const QList<QKeySequence> &from,
+                                                            const QList<QKeySequence> &to) {
+            QDomElement element = chat.firstChildElement(QLatin1String(name));
+            if (element.isNull() || readKeys(element) != from)
+                return;
+            writeKeys(element, to);
+        };
+
+        const QKeySequence editUp(Qt::Key_Up);
+        const QKeySequence editDown(Qt::Key_Down);
+        const QKeySequence ctrlUp(Qt::Key_Up | ctrl);
+        const QKeySequence ctrlDown(Qt::Key_Down | ctrl);
+
+        // Older defaults replaced by the current bindings.
+        migrate("edit-last-message", { editUp }, { editUp, ctrlUp });
+        migrate("edit-last-message", { editUp, ctrlUp, ctrlDown }, { editUp, ctrlUp });
+        migrate("cancel-correction", { editDown }, { editDown, ctrlDown });
+        migrate("show-messagePrev", { ctrlUp }, { QKeySequence(Qt::Key_Up | alt) });
+        migrate("show-messageNext", { ctrlDown }, { QKeySequence(Qt::Key_Down | alt) });
+    }
+
+    // Remember that this option file went through the migration and drop
+    // markers of superseded migrations.
+    QDomDocument doc = options.ownerDocument();
+    if (migrations.isNull()) {
+        migrations = doc.createElement(QLatin1String("shortcut-migrations"));
+        migrations.setAttribute(QLatin1String("comment"),
+                                QLatin1String("One-time shortcut migrations already applied"));
+        options.appendChild(migrations);
+    }
+    QDomElement stale = migrations.firstChildElement(QLatin1String("chat-edit-history"));
+    while (!stale.isNull()) {
+        migrations.removeChild(stale);
+        stale = migrations.firstChildElement(QLatin1String("chat-edit-history"));
+    }
+
+    QDomElement marker = migrations.firstChildElement(migrationName);
+    if (marker.isNull()) {
+        marker = doc.createElement(migrationName);
+        migrations.appendChild(marker);
+    }
+    marker.setAttribute(QLatin1String("type"), QLatin1String("bool"));
+    while (!marker.firstChild().isNull())
+        marker.removeChild(marker.firstChild());
+    marker.appendChild(doc.createTextNode(QStringLiteral("true")));
+}
+
+bool PsiOptions::load(QString file)
+{
+    QDomDocument doc;
+    if (!AtomicXmlFile(file).loadDocument(&doc))
+        return false;
+    auto root = doc.documentElement();
+    RosterToolbar::migrateActivity(root);
+    migrateChatOptions(root);
+    migrateChatShortcuts(root);
+    return loadOptions(root, "options", ApplicationInfo::optionsNS());
+}
 
 /**
  * Loads the options stored in the private storage of
@@ -277,7 +425,7 @@ PsiOptions::PsiOptions() : OptionsTree(), autoSaveTimer_(nullptr)
 
     if (!load(":/options/default.xml"))
         qWarning("ERROR: Failed to load default options");
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     if (!load(":/options/macosx.xml"))
         qWarning("ERROR: Failed to load Mac OS X-specific options");
 #endif
@@ -333,6 +481,8 @@ void PsiOptions::getOptionsStorage_finished()
     if (t->success()) {
         QDomElement e = t->options();
         e.setAttribute("xmlns", ApplicationInfo::optionsNS());
+        RosterToolbar::migrateActivity(e);
+        migrateChatOptions(e);
         loadOptions(e, "options", ApplicationInfo::optionsNS());
     }
 }
@@ -357,7 +507,7 @@ void PsiOptions::resetOption(const QString &name)
         }
         setOption(name, dev);
     } else { // internal node
-        for (const QString &node : nodes) {
+        for (const QString &node : std::as_const(nodes)) {
             const QVariant &dev = defaults_->getOption(node);
             if (!dev.isValid()) {
                 continue;

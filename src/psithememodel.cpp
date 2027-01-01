@@ -19,17 +19,23 @@
 
 #include "psithememodel.h"
 
-#include "psiiconset.h"
-#include "psithememanager.h"
+#include "iconset.h"
+#include "psithemeprovider.h"
 #include "textutil.h"
+#include "theme.h"
 
 #include <QIcon>
 #include <QPixmap>
+#include <QTimer>
 #include <QtConcurrentMap>
 
 class PsiThemeModel;
 
 struct PsiThemeModel::Loader {
+
+    // we need this map just to keep themes alive. otherwise webengine (6.6.3) may crash
+    QMap<QString, Theme> themes; // it's cleaned a little after a theme was loaded
+
     Loader(PsiThemeProvider *provider_) : provider(provider_) { }
 
     typedef ThemeItemInfo result_type;
@@ -39,7 +45,7 @@ struct PsiThemeModel::Loader {
         ThemeItemInfo ti;
         ti.id       = id;
         Theme theme = provider->theme(id);
-        if (theme.load()) {
+        if (theme.load({})) { // load with default style
             fillThemeInfo(ti, theme);
         } else {
             ti.title = ":-(";
@@ -49,10 +55,11 @@ struct PsiThemeModel::Loader {
         return ti;
     }
 
-    void asyncLoad(const QString &id, std::function<void(const ThemeItemInfo &)> loadCallback)
+    void asyncLoad(const QString &id, const QString &style, std::function<void(const ThemeItemInfo &)> loadCallback)
     {
         Theme theme = provider->theme(id);
-        if (!theme.isValid() || !theme.load([this, theme, loadCallback](bool success) {
+        themes.insert(id, theme);
+        if (!theme.isValid() || !theme.load(style, [this, theme, loadCallback](bool success) {
                 qDebug("%s theme loading status: %s", qPrintable(theme.id()), success ? "success" : "failure");
                 // TODO invent something smarter
 
@@ -68,13 +75,16 @@ struct PsiThemeModel::Loader {
 
     void fillThemeInfo(ThemeItemInfo &ti, const Theme &theme) const
     {
-        ti.id          = theme.id();
-        ti.title       = theme.title();
-        ti.version     = theme.version();
-        ti.description = theme.description();
-        ti.authors     = theme.authors();
-        ti.creation    = theme.creation();
-        ti.homeUrl     = theme.homeUrl();
+        ti.id           = theme.id();
+        ti.title        = theme.title();
+        ti.version      = theme.version();
+        ti.description  = theme.description();
+        ti.authors      = theme.authors();
+        ti.creation     = theme.creation();
+        ti.homeUrl      = theme.homeUrl();
+        ti.features     = theme.features();
+        ti.stylesList   = theme.stylesList();
+        ti.currentStyle = theme.style();
 
         ti.hasPreview = theme.hasPreview();
         ti.isValid    = true;
@@ -89,10 +99,25 @@ struct PsiThemeModel::Loader {
 //------------------------------------------------------------------------------
 
 PsiThemeModel::PsiThemeModel(PsiThemeProvider *provider, QObject *parent) :
-    QAbstractListModel(parent), provider(provider)
+    QAbstractListModel(parent), provider(provider), gcTimer(new QTimer(this))
 {
+    gcTimer->setSingleShot(true);
+    gcTimer->setInterval(2000);
+    connect(gcTimer, &QTimer::timeout, this, [this]() { loader->themes.clear(); });
+
     connect(&themeWatcher, SIGNAL(resultReadyAt(int)), SLOT(onThreadedResultReadyAt(int)));
     connect(&themeWatcher, SIGNAL(finished()), SLOT(loadComplete()));
+    connect(provider, &PsiThemeProvider::themeListChanged, this, [this] {
+        if (!loader)
+            return; // The initial load has not started yet.
+        gcTimer->stop();
+        beginResetModel();
+        themesInfo.clear();
+        delete loader;
+        loader = nullptr;
+        endResetModel();
+        load();
+    });
 }
 
 PsiThemeModel::~PsiThemeModel() { delete loader; }
@@ -120,12 +145,18 @@ void PsiThemeModel::load()
         QStringList ids = provider->themeIds();
         qDebug() << ids;
         for (const QString &id : ids) {
-            loader->asyncLoad(id, [this](const ThemeItemInfo &ti) {
+            QString style;
+            if (id == provider->current().id()) {
+                style = provider->current().style();
+            }
+
+            loader->asyncLoad(id, style, [this](const ThemeItemInfo &ti) {
                 if (ti.isValid) {
                     beginInsertRows(QModelIndex(), themesInfo.size(), themesInfo.size());
                     themesInfo.append(ti);
                     endInsertRows();
                 }
+                gcTimer->start();
             });
         }
     }
@@ -183,6 +214,10 @@ QVariant PsiThemeModel::data(const QModelIndex &index, int role) const
     }
     case IsCurrent:
         return themesInfo[index.row()].isCurrent;
+    case StylesListRole:
+        return themesInfo[index.row()].stylesList;
+    case CurrentStyleRole:
+        return themesInfo[index.row()].currentStyle;
     }
     return QVariant();
 }
@@ -194,12 +229,9 @@ bool PsiThemeModel::setData(const QModelIndex &index, const QVariant &value, int
     }
 
     if (role == IsCurrent) {
-        if (value.toBool()) {
-            provider->setCurrentTheme(themesInfo[index.row()].id);
-            return true;
-        } else {
-            // TODO set fallback / default
-        }
+        auto style = value.toString();
+        provider->setCurrentTheme(themesInfo[index.row()].id, style);
+        return true;
     }
 
     return false;
@@ -208,7 +240,7 @@ bool PsiThemeModel::setData(const QModelIndex &index, const QVariant &value, int
 int PsiThemeModel::themeRow(const QString &id)
 {
     int i = 0;
-    for (const ThemeItemInfo &tii : themesInfo) {
+    for (const ThemeItemInfo &tii : std::as_const(themesInfo)) {
         if (tii.id == id) {
             return i;
         }

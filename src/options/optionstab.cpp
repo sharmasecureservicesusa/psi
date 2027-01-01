@@ -14,8 +14,7 @@
 OptionsTab::OptionsTab(QObject *parent, const char *name) : QObject(parent) { setObjectName(name); }
 
 OptionsTab::OptionsTab(QObject *parent, QByteArray _id, QByteArray _parentId, QString _name, QString _desc,
-                       QString _tabIconName, QString _iconName) :
-    QObject(parent)
+                       QString _tabIconName, QString _iconName) : QObject(parent)
 {
     setObjectName(_name);
     v_id          = _id;
@@ -53,7 +52,7 @@ PsiIcon *OptionsTab::psiIcon() const
         // if ( tabIcon() )
         //    return tabIcon();
 
-        return const_cast<PsiIcon *>(IconsetFactory::iconPtr("psi/logo_32"));
+        return const_cast<PsiIcon *>(IconsetFactory::iconPtr("psi/main"));
     }
 
     return const_cast<PsiIcon *>(IconsetFactory::iconPtr(v_iconName));
@@ -141,7 +140,7 @@ void OptionsTabWidget::updateCurrent(int index)
     QWidget *w = currentWidget();
     if (!w2tab[w].initialized) {
         QVBoxLayout *vbox = new QVBoxLayout(w);
-        vbox->setMargin(5);
+        vbox->setContentsMargins(5, 5, 5, 5);
         OptionsTab *opttab = w2tab[w].tab;
 
         QWidget *tab = opttab->widget();
@@ -221,6 +220,18 @@ void MetaOptionsTab::enableOtherTabs(bool enable)
     static_cast<OptionsTabWidget *>(w)->enableOtherTabs(enable);
 }
 
+bool MetaOptionsTab::selectTab(const QByteArray &id)
+{
+    for (int index = 0; index < tabs.size(); ++index) {
+        if (tabs.at(index)->id() == id) {
+            auto *view = static_cast<QTabWidget *>(widget());
+            view->setCurrentIndex(index);
+            return true;
+        }
+    }
+    return false;
+}
+
 QWidget *MetaOptionsTab::widget()
 {
     if (w)
@@ -232,7 +243,7 @@ QWidget *MetaOptionsTab::widget()
     connect(w, SIGNAL(connectDataChanged(QWidget *)), SIGNAL(connectDataChanged(QWidget *)));
     connect(w, SIGNAL(noDirty(bool)), SIGNAL(noDirty(bool)));
 
-    for (OptionsTab *tab : tabs) {
+    for (OptionsTab *tab : std::as_const(tabs)) {
         t->addTab(tab);
     }
 
@@ -244,7 +255,7 @@ QWidget *MetaOptionsTab::widget()
 
 void MetaOptionsTab::applyOptions()
 {
-    for (OptionsTab *tab : tabs) {
+    for (OptionsTab *tab : std::as_const(tabs)) {
         tab->applyOptions();
     }
 }
@@ -256,14 +267,14 @@ void MetaOptionsTab::restoreOptions()
         d->restoreOptions();
     }
 
-    for (OptionsTab *tab : tabs) {
+    for (OptionsTab *tab : std::as_const(tabs)) {
         tab->restoreOptions();
     }
 }
 
 void MetaOptionsTab::setData(PsiCon *psi, QWidget *w)
 {
-    for (OptionsTab *tab : tabs) {
+    for (OptionsTab *tab : std::as_const(tabs)) {
         tab->setData(psi, w);
     }
 }

@@ -13,7 +13,7 @@ class QWidget;
 
 class OptionsTabPlugins : public OptionsTab {
     Q_OBJECT
-    enum ColumnName { C_NAME = 0, C_VERSION = 1, C_ABOUT = 2, C_SETTS = 3 };
+    enum ColumnName { C_NAME = 0, C_DESCRIPTION = 1, C_VERSION = 2, C_ABOUT = 3, C_SETTS = 4 };
 
 public:
     OptionsTabPlugins(QObject *parent);
@@ -27,10 +27,10 @@ public:
     bool     stretchable() const;
 
 private:
-    QWidget *            w = nullptr;
+    QWidget             *w = nullptr;
     QPointer<QDialog>    infoDialog;
     Ui::PluginInfoDialog ui_;
-    PsiCon *             psi = nullptr;
+    PsiCon              *psi = nullptr;
 
 private slots:
     void listPlugins();
@@ -41,6 +41,7 @@ private slots:
     void savePluginSettingsDialogSize();
 
 private:
+    void updatePluginState(QTreeWidgetItem *item);
     inline QString formatVendorText(const QString &text, const bool removeEmail);
 };
 

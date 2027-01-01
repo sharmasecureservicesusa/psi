@@ -20,6 +20,7 @@
 #include "chatsplitter.h"
 
 #include "psioptions.h"
+#include "widgets/ThinSplitter.h"
 
 #include <QChildEvent>
 #include <QSplitter>
@@ -120,19 +121,19 @@ void ChatSplitter::setSplitterEnabled(bool enable)
  */
 void ChatSplitter::updateLayout()
 {
-    for (QWidget *child : children_)
+    for (QWidget *child : std::as_const(children_))
         child->setParent(this);
 
     delete splitter_;
     delete layout_;
-    splitter_ = new QSplitter(this);
+    splitter_ = new ThinSplitter(Qt::Vertical, this);
     layout_   = new QVBoxLayout(this);
-    layout_->setMargin(0);
+    layout_->setContentsMargins(0, 0, 0, 0);
     layout_->addWidget(splitter_);
     splitter_->setOrientation(Qt::Vertical);
     splitter_->setVisible(splitterEnabled());
 
-    for (QWidget *child : children_)
+    for (QWidget *child : std::as_const(children_))
         updateChildLayout(child);
 
     connect(splitter_, SIGNAL(splitterMoved(int, int)), SIGNAL(splitterMoved(int, int)));

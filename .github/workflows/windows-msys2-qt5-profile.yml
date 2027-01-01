@@ -1,0 +1,263 @@
+name: Windows MSYS2 Qt5 profile
+
+on:
+  workflow_call:
+    inputs:
+      arch:
+        type: string
+        default: x64
+      profile:
+        description: modern or legacy-win7
+        required: true
+        type: string
+      allow_failure:
+        description: Keep the workflow green if this compatibility profile fails
+        required: false
+        default: false
+        type: boolean
+      run_tests:
+        description: Build and run the avcall regression tests
+        required: false
+        default: false
+        type: boolean
+      package:
+        description: Produce install/package artifacts
+        required: false
+        default: false
+        type: boolean
+      release_version:
+        description: Build Psi for this release, or Psi+ for nightly packaging
+        type: string
+        default: ''
+      use_sdk_artifact:
+        description: Test an unpublished SDK from this run
+        type: boolean
+        default: false
+      sdk_tag:
+        description: Dependency SDK release tag
+        required: false
+        default: ''
+        type: string
+      sdk_archive:
+        description: Dependency SDK release asset
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ inputs.profile }} ${{ inputs.arch }}
+    runs-on: windows-2022
+    timeout-minutes: 75
+
+    steps:
+      - name: Validate profile
+        shell: bash
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          case "$PROFILE" in
+            modern|legacy-win7) ;;
+            *) echo "Unsupported Windows profile: $PROFILE" >&2; exit 2 ;;
+          esac
+
+      - name: Fetch Psi history
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          submodules: false
+
+      - name: Fetch bundled sources shallowly
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule sync --recursive
+          # Git apply expects LF in the Iris patch and the external project.
+          git -c core.autocrlf=false submodule update --init --recursive --depth=1
+          bash .github/scripts/ensure-iris-version-history.sh
+
+      - name: Resolve dependency SDK from Psi lock
+        id: deps
+        uses: ./.github/actions/load-dependencies
+
+      - name: Fetch locked PsiMedia sources and Win7 SDK installer
+        if: inputs.package && inputs.profile == 'legacy-win7'
+        uses: actions/checkout@v5
+        with:
+          repository: psi-im/psimedia
+          ref: ${{ steps.deps.outputs.psimedia_ref }}
+          path: external/psimedia
+          persist-credentials: false
+
+      - name: Restore GStreamer installers
+        id: gst-cache
+        if: inputs.package && inputs.profile == 'legacy-win7'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/gst/installers
+          key: win7-gstreamer-${{ inputs.arch == 'x86' && hashFiles('packaging/windows/install-gstreamer-x86.ps1') || hashFiles('external/psimedia/dependencies.lock.json') }}
+
+      - name: Extract verified GStreamer SDK for Windows 7
+        id: gst
+        if: inputs.package && inputs.profile == 'legacy-win7'
+        shell: pwsh
+        run: |
+          if ('${{ inputs.arch }}' -eq 'x86') {
+            ./packaging/windows/install-gstreamer-x86.ps1 -Root "$env:RUNNER_TEMP/gst"
+          } else {
+            ./external/psimedia/ci/windows/install-gstreamer.ps1 -BuildProfile win7 -Root "$env:RUNNER_TEMP/gst"
+          }
+
+      - name: Save verified GStreamer installers
+        if: "!cancelled() && steps.gst.outputs.installers_verified == 'true' && steps.gst-cache.outputs.cache-hit != 'true'"
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/gst/installers
+          key: ${{ steps.gst-cache.outputs.cache-primary-key }}
+
+      - name: Restore compiler cache
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: windows-msys2-qt5-${{ inputs.profile }}${{ inputs.arch == 'x86' && '-x86' || '' }}-ccache-${{ github.sha }}
+          restore-keys: |
+            windows-msys2-qt5-${{ inputs.profile }}${{ inputs.arch == 'x86' && '-x86' || '' }}-ccache-
+
+      - name: Restore the Windows Qt5 toolchain
+        id: toolchain
+        uses: ./.github/actions/legacy-qt5
+        with:
+          arch: ${{ inputs.arch }}
+
+      - uses: actions/download-artifact@v4
+        if: inputs.use_sdk_artifact
+        with:
+          name: psi-windows-sdk-msys2-qt5${{ inputs.arch == 'x86' && '-x86' || '' }}
+          path: sdk-artifact
+
+      - name: Download dependency SDK release
+        if: '!inputs.use_sdk_artifact'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_TAG: ${{ steps.deps.outputs.msys2_sdk_tag }}
+          SDK_ARCHIVE: ${{ inputs.arch == 'x86' && steps.deps.outputs.msys2_sdk_archive_x86 || steps.deps.outputs.msys2_sdk_archive }}
+          REQUESTED_SDK_TAG: ${{ inputs.sdk_tag }}
+          REQUESTED_SDK_ARCHIVE: ${{ inputs.sdk_archive }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_SDK_TAG" && "$REQUESTED_SDK_TAG" != "$SDK_TAG" ]] || [[ -n "$REQUESTED_SDK_ARCHIVE" && "$REQUESTED_SDK_ARCHIVE" != "$SDK_ARCHIVE" ]]; then
+            echo "::error::SDK coordinates disagree with dependencies.lock.json" >&2
+            exit 1
+          fi
+          mkdir -p sdk-artifact
+          gh release download "$SDK_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$SDK_ARCHIVE" \
+            --dir sdk-artifact
+          test -f "sdk-artifact/$SDK_ARCHIVE"
+
+      - name: Extract SDK
+        shell: msys2 {0}
+        env:
+          SDK_ARCHIVE: ${{ inputs.use_sdk_artifact && inputs.sdk_archive || inputs.arch == 'x86' && steps.deps.outputs.msys2_sdk_archive_x86 || steps.deps.outputs.msys2_sdk_archive }}
+        run: |
+          set -euo pipefail
+          mkdir sdk
+          unzip -q "sdk-artifact/$SDK_ARCHIVE" -d sdk
+          test -f sdk/lib/cmake/Qca3-qt5/Qca3-qt5Config.cmake
+          test -f sdk/lib/cmake/Qt5Keychain/Qt5KeychainConfig.cmake
+
+      - name: Verify compiler profile baseline
+        shell: msys2 {0}
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          if [[ "$PROFILE" == legacy-win7 ]]; then
+            winver=0x0601
+          else
+            winver=0x0A00
+          fi
+          macros=$(printf '#include <windows.h>\n' | \
+            gcc "-D_WIN32_WINNT=$winver" "-DWINVER=$winver" -dM -E -x c -)
+          grep -Eq "^#define _WIN32_WINNT $winver([[:space:]]|$)" <<< "$macros"
+          grep -Eq "^#define WINVER $winver([[:space:]]|$)" <<< "$macros"
+
+      - name: Build profile and run requested checks
+        id: package
+        shell: msys2 {0}
+        env:
+          PROFILE: ${{ inputs.profile }}
+          ALLOW_FAILURE: ${{ inputs.allow_failure }}
+          BUILD_TESTING: ${{ inputs.run_tests && 'ON' || 'OFF' }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          MAKENSIS: ${{ steps.toolchain.outputs.makensis }}
+          PACKAGE_ENABLED: ${{ inputs.package && 'ON' || 'OFF' }}
+        run: |
+          set -uo pipefail
+          mkdir -p artifacts
+          set +e
+          bash packaging/windows/build_profile.sh "$PROFILE" "$PWD/sdk" "$PWD/artifacts" \
+            2>&1 | tee "artifacts/build-$PROFILE.log"
+          status=${PIPESTATUS[0]}
+          set -e
+
+          if [[ $status -eq 0 ]]; then
+            echo 'success=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo 'success=false' >> "$GITHUB_OUTPUT"
+          echo "Profile $PROFILE failed with exit code $status" | tee "artifacts/status-$PROFILE.txt"
+          if [[ "$ALLOW_FAILURE" == true ]]; then
+            echo "Legacy compatibility failure is non-blocking by policy."
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Verify packaged Win7 plugins and isolated GStreamer runtime
+        if: steps.package.outputs.success == 'true' && inputs.package && inputs.profile == 'legacy-win7'
+        shell: pwsh
+        run: |
+          $sdk = if ('${{ inputs.arch }}' -eq 'x86') { $env:GSTREAMER_1_0_ROOT_MSVC_X86 } else { $env:GSTREAMER_1_0_ROOT_MSVC_X86_64 }
+          ./packaging/windows/check_win7_plugins.ps1 -Arch ${{ inputs.arch }} -Stage package-msys2-legacy-win7 -Artifacts artifacts
+          ./external/psimedia/ci/windows/check-gstreamer-runtime.ps1 -Stage package-msys2-legacy-win7 -Sdk $sdk
+
+      - name: Upload release packages
+        if: inputs.package && steps.package.outputs.success == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: psi-windows-${{ inputs.profile }}-${{ inputs.arch }}
+          path: |
+            artifacts/*.zip
+            artifacts/*.sym
+            artifacts/*-setup.exe
+            artifacts/dependencies-*.txt
+            artifacts/version-*.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload packaging diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psi-windows-${{ inputs.profile }}-${{ inputs.arch }}-diagnostics
+          path: |
+            artifacts/*.log
+            artifacts/*.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: windows-msys2-qt5-${{ inputs.profile }}${{ inputs.arch == 'x86' && '-x86' || '' }}-ccache-${{ github.sha }}

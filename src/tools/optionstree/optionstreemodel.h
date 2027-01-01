@@ -43,6 +43,8 @@ public:
     QModelIndex   parent(const QModelIndex &index) const;
     Qt::ItemFlags flags(const QModelIndex &index) const;
 
+    enum { SearchRole = Qt::UserRole + 1 };
+
     // custom accessors
     QString indexToOptionName(QModelIndex idx) const;
 
@@ -65,7 +67,7 @@ protected slots:
     void optionRemoved(const QString &option);
 
 private:
-    OptionsTree *               tree_;
+    OptionsTree                *tree_;
     bool                        flat_;
     mutable QHash<int, QString> indexMap; // option index (seq number) to option.name mapping
     mutable QHash<QString, int> nameMap;  // option.name to option index mapping

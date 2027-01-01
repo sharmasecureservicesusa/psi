@@ -20,17 +20,21 @@
 #ifndef PSIEVENT_H
 #define PSIEVENT_H
 
+#include "iris/xmpp_jid.h"
+#include "iris/xmpp_message.h"
+#include "iris/xmpp_rosterx.h"
 #include "psihttpauthrequest.h"
-#include "xmpp_jid.h"
-#include "xmpp_message.h"
-#include "xmpp_rosterx.h"
 
 #include <QDateTime>
 #include <QDomDocument>
 #include <QDomElement>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
+#include <functional>
+#include <utility>
 
 class AvCall;
 class PsiAccount;
@@ -130,12 +134,39 @@ private:
 #endif
 
 // normal, chat, error, headline, etc
+// A write acknowledges a single GUI delivery. Keeping this token alive
+// while SQLite is busy does not retain the original stanza or its DOM.
+class MessageHistoryCommit : public QObject {
+    Q_OBJECT
+public:
+    using Ptr = QSharedPointer<MessageHistoryCommit>;
+
+    bool pending() const { return pending_; }
+    qint64 eventId() const { return eventId_; }
+    bool sessionOnly() const { return sessionOnly_; }
+    void begin();
+    void finish(qint64 eventId, bool sessionOnly = false);
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    MessageHistoryCommit();
+    ~MessageHistoryCommit() override;
+    static int rcLiveCount();
+#endif
+
+signals:
+    void finished(qint64 eventId, bool sessionOnly);
+
+private:
+    bool pending_ = false;
+    bool sessionOnly_ = false;
+    qint64 eventId_ = 0;
+};
+
 class MessageEvent : public PsiEvent {
     Q_OBJECT
 public:
     MessageEvent(PsiAccount *acc);
     MessageEvent(const MessageEvent &from);
-    MessageEvent(const XMPP::Message &, PsiAccount *acc);
+    MessageEvent(const XMPP::Message &, PsiAccount *acc, const QString &ciphertextIdentity = {});
     ~MessageEvent();
 
     typedef QSharedPointer<MessageEvent> Ptr;
@@ -148,6 +179,21 @@ public:
 
     bool                 sentToChatWindow() const;
     const XMPP::Message &message() const;
+    const QString       &ciphertextIdentity() const { return ciphertextIdentity_; }
+    const QString       &mucAuthor() const { return mucAuthor_; }
+    void                 setMucAuthor(const QString &author) { mucAuthor_ = author; }
+
+    MessageHistoryCommit::Ptr historyCommit() const { return historyCommit_; }
+    MessageHistoryCommit::Ptr beginHistoryCommit();
+    void finishHistoryCommit(qint64 id, bool sessionOnly = false);
+    // Only the original local echo may offer a retry. Copies of the event
+    // and history records must never acquire that capability.
+    using SendRetry = std::function<bool()>;
+    void setSendRetryHandler(std::function<bool(SendRetry)> handler) { sendRetryHandler_ = std::move(handler); }
+    bool offerSendRetry(SendRetry retry) const { return sendRetryHandler_ && sendRetryHandler_(std::move(retry)); }
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    static int rcLiveCount();
+#endif
 
     void setSentToChatWindow(bool b);
     void setMessage(const XMPP::Message &m);
@@ -164,6 +210,10 @@ public:
 private:
     XMPP::Message v_m;
     bool          v_sentToChatWindow;
+    QString       ciphertextIdentity_;
+    QString       mucAuthor_;
+    MessageHistoryCommit::Ptr historyCommit_;
+    std::function<bool(SendRetry)> sendRetryHandler_;
 };
 
 // subscribe, subscribed, unsubscribe, unsubscribed
@@ -234,8 +284,8 @@ public:
     int                               type() const { return File; }
     XMPP::Jid                         from() const;
     void                              setFrom(const XMPP::Jid &);
-    XMPP::FileTransfer *              takeFileTransfer();
-    XMPP::Jingle::Session *           takeJingleSession();
+    XMPP::FileTransfer               *takeFileTransfer();
+    XMPP::Jingle::Session            *takeJingleSession();
 
     virtual int priority() const;
 
@@ -259,9 +309,9 @@ public:
     int                                         type() const { return RosterExchange; }
     XMPP::Jid                                   from() const;
     void                                        setFrom(const XMPP::Jid &);
-    const XMPP::RosterExchangeItems &           rosterExchangeItems() const;
+    const XMPP::RosterExchangeItems            &rosterExchangeItems() const;
     void                                        setRosterExchangeItems(const XMPP::RosterExchangeItems &);
-    const QString &                             text() const;
+    const QString                              &text() const;
     void                                        setText(const QString &text);
 
     virtual int priority() const;
@@ -323,7 +373,7 @@ public:
     int                                 type() const { return AvCallType; }
     XMPP::Jid                           from() const;
     void                                setFrom(const XMPP::Jid &);
-    AvCall *                            takeAvCall();
+    AvCall                             *takeAvCall();
 
     virtual int priority() const;
 
@@ -365,9 +415,11 @@ public:
     int           nextId() const;
     int           count() const;
     int           contactCount() const;
+    QHash<QString, int> groupChatCounts() const;
     int           count(const XMPP::Jid &, bool compareRes = true) const;
     void          enqueue(const PsiEvent::Ptr &);
     void          dequeue(const PsiEvent::Ptr &);
+    bool          contains(const PsiEvent::Ptr &) const;
     PsiEvent::Ptr dequeue(const XMPP::Jid &, bool compareRes = true);
     PsiEvent::Ptr peek(const XMPP::Jid &, bool compareRes = true) const;
     PsiEvent::Ptr dequeueNext();
@@ -379,7 +431,7 @@ public:
     void          extractChats(QList<PsiEvent::Ptr> *list, const XMPP::Jid &, bool compareRes, bool removeEvents);
     void          extractByJid(QList<PsiEvent::Ptr> *list, const XMPP::Jid &jid);
     void          printContent() const;
-    void          clear();
+    QSet<QString> clear();
     void          clear(const XMPP::Jid &, bool compareRes = true);
     typedef QPair<int, PsiEvent::Ptr> PsiEventId;
     QList<PsiEventId>                 eventsFor(const XMPP::Jid &jid, bool compareRes = true);
@@ -397,8 +449,8 @@ signals:
 
 private:
     QList<EventItem *> list_;
-    PsiCon *           psi_;
-    PsiAccount *       account_;
+    PsiCon            *psi_;
+    PsiAccount        *account_;
     bool               enabled_;
 };
 

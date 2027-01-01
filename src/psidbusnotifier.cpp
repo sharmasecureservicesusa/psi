@@ -60,25 +60,22 @@ public:
         hasAlpha      = img->hasAlphaChannel();
         channels      = img->isGrayscale() ? 1 : hasAlpha ? 4 : 3;
         bitsPerSample = img->depth() / channels;
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
-        image.append((char *)img->rgbSwapped().bits(), int(img->sizeInBytes()));
-#else
-        image.append((char *)img->rgbSwapped().bits(), img->byteCount());
-#endif
+        image.append((char *)img->rgbSwapped().constBits(), int(img->sizeInBytes()));
     }
     iiibiiay() { }
-    static const int id;
-    int              width;
-    int              height;
-    int              rowstride;
-    bool             hasAlpha;
-    int              bitsPerSample;
-    int              channels;
-    QByteArray       image;
+    static const decltype(qDBusRegisterMetaType<iiibiiay>()) id;
+
+    int        width;
+    int        height;
+    int        rowstride;
+    bool       hasAlpha;
+    int        bitsPerSample;
+    int        channels;
+    QByteArray image;
 };
 Q_DECLARE_METATYPE(iiibiiay)
 
-const int iiibiiay::id(qDBusRegisterMetaType<iiibiiay>());
+const decltype(qDBusRegisterMetaType<iiibiiay>()) iiibiiay::id { qDBusRegisterMetaType<iiibiiay>() };
 
 QDBusArgument &operator<<(QDBusArgument &a, const iiibiiay &i)
 {
@@ -107,6 +104,9 @@ PsiDBusNotifier::PsiDBusNotifier(QObject *parent) :
     QDBusConnection::sessionBus().connect("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                                           "org.freedesktop.Notifications", "NotificationClosed", this,
                                           SLOT(popupClosed(uint, uint)));
+    QDBusConnection::sessionBus().connect("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                                          "org.freedesktop.Notifications", "ActionInvoked", this,
+                                          SLOT(actionInvoked(uint, QString)));
     lifeTimer_->setSingleShot(true);
     connect(lifeTimer_, SIGNAL(timeout()), SLOT(readyToDie()));
 }
@@ -130,8 +130,12 @@ bool PsiDBusNotifier::checkServer()
     QDBusMessage m   = createMessage("GetCapabilities");
     QDBusMessage ret = QDBusConnection::sessionBus().call(m);
     if (ret.type() != QDBusMessage::InvalidMessage && !ret.arguments().isEmpty()) {
-        QVariant v = ret.arguments().first();
+        QVariant v = ret.arguments().constFirst();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         if (v.type() == QVariant::StringList)
+#else
+        if (v.typeId() == QMetaType::QStringList)
+#endif
             caps_ = v.toStringList();
     }
 
@@ -182,6 +186,9 @@ void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType type, c
     }
 
     title = this->title(type, &doAlert, &ico);
+    const bool invitation = isInvitation();
+    if (invitation && event->type() == PsiEvent::Sxe)
+        title = tr("Whiteboard invitation");
 
     QVariantMap hints;
     if (PsiOptions::instance()->getOption("options.ui.notifications.passive-popups.dbus.transient-hint").toBool()
@@ -190,9 +197,11 @@ void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType type, c
         || type == PopupManager::AlertNone) {
         hints.insert("transient", QVariant(true));
     }
-    //    if(doAlert) {
-    //        hints.insert("urgency", QVariant(2));
-    //    }
+    if (invitation) {
+        hints.remove("transient");
+        hints.insert("category", QStringLiteral("call.incoming"));
+        hints.insert("urgency", QVariant::fromValue(uchar(2))); // critical: stays until answered
+    }
     QImage im;
     if (account) {
         if (uli && uli->isPrivate())
@@ -207,7 +216,12 @@ void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType type, c
     }
 
     if (im.isNull() && ico) {
-        im = ico->pixmap(QSize(qApp->fontMetrics().height(), qApp->fontMetrics().height())).toImage();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        const auto fontSize = qApp->fontMetrics().height();
+#else
+        const auto fontSize = QFontMetrics(qApp->font()).height();
+#endif
+        im = ico->pixmap(QSize(fontSize, fontSize)).toImage();
     }
 
     if (!im.isNull()) {
@@ -220,19 +234,19 @@ void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType type, c
 
     switch (type) {
     case PopupManager::AlertOnline:
-        text = QString("%1 (%2)").arg(contact).arg(statusTxt);
+        text = QString("%1 (%2)").arg(contact, statusTxt);
         desc = statusMsg;
         break;
     case PopupManager::AlertOffline:
-        text = QString("%1 (%2)").arg(contact).arg(statusTxt);
+        text = QString("%1 (%2)").arg(contact, statusTxt);
         desc = statusMsg;
         break;
     case PopupManager::AlertStatusChange:
-        text = QString("%1 (%2)").arg(contact).arg(statusTxt);
+        text = QString("%1 (%2)").arg(contact, statusTxt);
         desc = statusMsg;
         break;
     case PopupManager::AlertComposing:
-        text = QString("%1%2").arg(contact).arg(QObject::tr(" is typing..."));
+        text = QString("%1%2").arg(contact, QObject::tr(" is typing..."));
         desc = "";
         break;
     case PopupManager::AlertMessage:
@@ -259,7 +273,10 @@ void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType type, c
         text = QObject::tr("Incoming file from %1").arg(contact);
         break;
     case PopupManager::AlertAvCall:
-        text = QObject::tr("Incoming call from %1").arg(contact);
+        if (event && event->type() == PsiEvent::Sxe)
+            text = QObject::tr("%1 invites you to a whiteboard").arg(contact);
+        else
+            text = QObject::tr("Incoming call from %1").arg(contact);
         break;
     default:
         break;
@@ -277,23 +294,57 @@ void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType type, c
     QDBusMessage m  = createMessage("Notify");
     QVariantList args;
     args << QString(ApplicationInfo::name());
-    args << QVariant(QVariant::UInt);
+    args << quint32(0);
     args << QVariant("");
     args << QString(title);
     args << QString(text);
-    args << QStringList();
+    QStringList actions;
+    if (capabilities().contains(QStringLiteral("actions"))) {
+        // Desktop notification servers use "default" for clicks on the notification body.
+        actions << QStringLiteral("default") << tr("Open");
+        if (invitation)
+            actions << QStringLiteral("accept") << tr("Accept") << QStringLiteral("decline") << tr("Decline");
+        else
+            actions << QStringLiteral("open") << tr("Open");
+    }
+    args << actions;
     args << hints;
+    if (invitation) {
+        lifeTime = 0; // never expires; closed when the invitation leaves the event queue
+        connect(account->eventQueue(), &EventQueue::queueChanged, this, [this]() {
+            if (!event_ || !account_ || !account_->eventQueue()->contains(event_))
+                closeNotification();
+        });
+    }
     args << lifeTime;
     m.setArguments(args);
     QDBusPendingCall         call    = QDBusConnection::sessionBus().asyncCall(m);
     QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(call, this);
 
-    connect(watcher, SIGNAL(finished(QDBusPendingCallWatcher *)), this,
-            SLOT(asyncCallFinished(QDBusPendingCallWatcher *)));
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, &PsiDBusNotifier::asyncCallFinished);
 
+    if (invitation)
+        return;
     lifeTime = (lifeTime < 0) ? lifeTime : qMax(minLifeTime, lifeTime);
     if (lifeTime >= 0)
         lifeTimer_->start(lifeTime);
+}
+
+bool PsiDBusNotifier::isInvitation() const
+{
+    return event_ && account_ && (event_->type() == PsiEvent::AvCallType || event_->type() == PsiEvent::Sxe);
+}
+
+void PsiDBusNotifier::closeNotification()
+{
+    if (id_ == 0) {
+        closeWhenShown_ = true; // the Notify reply is still pending
+        return;
+    }
+    QDBusMessage m = createMessage("CloseNotification");
+    m.setArguments(QVariantList() << id_);
+    QDBusConnection::sessionBus().asyncCall(m);
+    readyToDie();
 }
 
 void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType /*type*/, const Jid &j,
@@ -322,7 +373,7 @@ void PsiDBusNotifier::popup(PsiAccount *account, PopupManager::PopupType /*type*
     QDBusMessage m     = createMessage("Notify");
     QVariantList args;
     args << QString(ApplicationInfo::name());
-    args << QVariant(QVariant::UInt);
+    args << quint32(0);
     args << QVariant("");
     args << QString(titleText);
     args << QString(plainText);
@@ -349,27 +400,41 @@ void PsiDBusNotifier::asyncCallFinished(QDBusPendingCallWatcher *watcher)
         return;
     }
 
-    QVariant repl = m.arguments().first();
+    QVariant repl = m.arguments().constFirst();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     if (repl.type() != QVariant::UInt || repl.toUInt() == 0) {
+#else
+    if (repl.typeId() != QMetaType::UInt || repl.toUInt() == 0) {
+#endif
         readyToDie();
     } else {
         id_ = repl.toUInt();
+        if (closeWhenShown_)
+            closeNotification();
     }
 }
 
 void PsiDBusNotifier::popupClosed(uint id, uint reason)
 {
+    Q_UNUSED(reason)
     if (id_ != 0 && id_ == id) {
-        if (reason == 2) {
-            if (account_) {
-                if (event_) {
-                    account_->psi()->processEvent(event_, UserAction);
-                } else if (jid_.isValid()) {
-                    account_->actionDefault(Jid(jid_.bare()));
-                }
-            }
-        }
         readyToDie();
+    }
+}
+
+void PsiDBusNotifier::actionInvoked(uint id, const QString &actionKey)
+{
+    if (id_ != 0 && id_ == id && account_) {
+        if (event_ && isInvitation() && (actionKey == QLatin1String("accept") || actionKey == QLatin1String("decline"))) {
+            account_->psi()->answerCallEvent(event_, actionKey == QLatin1String("accept")
+                                                         ? PsiCon::CallEventAction::Accept
+                                                         : PsiCon::CallEventAction::Decline);
+        } else if (actionKey == QLatin1String("default") || actionKey == QLatin1String("open")) {
+            if (event_)
+                account_->psi()->processEvent(event_, UserAction);
+            else if (jid_.isValid())
+                account_->actionDefault(Jid(jid_.bare()));
+        }
     }
 }
 
@@ -378,10 +443,6 @@ void PsiDBusNotifier::readyToDie()
     if (lifeTimer_->isActive()) {
         lifeTimer_->stop();
     }
-
-    QDBusConnection::sessionBus().disconnect("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
-                                             "org.freedesktop.Notifications", "NotificationClosed", this,
-                                             SLOT(popupClosed(uint, uint)));
     deleteLater();
 }
 

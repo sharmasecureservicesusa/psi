@@ -19,20 +19,23 @@
 
 #include "psicon.h"
 
-#include "AutoUpdater/AutoUpdater.h"
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+#include "update/WindowsUpdateController.h"
+#endif
 #include "accountadddlg.h"
 #include "accountmanagedlg.h"
 #include "accountmodifydlg.h"
 #include "accountregdlg.h"
 #include "accountscombobox.h"
 #include "activeprofiles.h"
+#include "filedatabase.h"
 #include "alerticon.h"
 #include "alertmanager.h"
 #include "anim.h"
 #include "applicationinfo.h"
 #include "avcall/avcall.h"
 #include "avcall/calldlg.h"
-#include "avcall/mediadevicewatcher.h"
+#include "avcall/mediadevices.h"
 #include "bosskey.h"
 #include "chatdlg.h"
 #include "common.h"
@@ -42,20 +45,21 @@
 #include "edbsqlite.h"
 #include "eventdlg.h"
 #include "globalshortcut/globalshortcutmanager.h"
+#include "iris/xmpp-im/xmpp_forwarding.h"
 #ifdef GROUPCHAT
 #include "groupchatdlg.h"
 #endif
 #include "iconselect.h"
 #include "idle/idle.h"
+#include "iris/jingle-s5b.h"
 #include "iris/processquit.h"
 #include "iris/tcpportreserver.h"
 #include "jidutil.h"
-#include "jingle-s5b.h"
 #include "mainwin.h"
-#include "mucjoindlg.h"
 #include "networkaccessmanager.h"
 #include "options/opt_toolbars.h"
 #include "options/optionsdlg.h"
+#include "widgets/MediaViewer.h"
 #ifdef HAVE_PGPUTIL
 #include "pgputil.h"
 #endif
@@ -68,18 +72,21 @@
 #include "psicontactlist.h"
 #include "psievent.h"
 #include "psiiconset.h"
+#include "psirosterwidget.h"
 #ifdef PSIMNG
 #include "psimng.h"
 #endif
+#include "iris/s5b.h"
+#include "nativechattheme.h"
 #include "psioptions.h"
 #include "psirichtext.h"
 #include "psithememanager.h"
 #include "psitoolbar.h"
-#include "s5b.h"
 #include "shortcutmanager.h"
-#include "spellchecker/aspellchecker.h"
+#include "spellchecker/spellchecker.h"
 #include "statusdlg.h"
 #include "systemwatch/systemwatch.h"
+#include "tabbablewidget.h"
 #include "tabdlg.h"
 #include "tabmanager.h"
 #include "tunecontrollermanager.h"
@@ -88,36 +95,32 @@
 #ifdef HAVE_WEBSERVER
 #include "webserver.h"
 #endif
-#include "xmpp_caps.h"
-#include "xmpp_xmlcommon.h"
+#include "iris/xmpp_caps.h"
+#include "iris/xmpp_xmlcommon.h"
 #ifdef WHITEBOARDING
 #include "whiteboarding/wbmanager.h"
+#include <iris/jingle-session.h>
+#include <iris/xmpp-im/jingle-sxe.h>
 #endif
 #ifdef FILETRANSFER
 #include "filetransdlg.h"
-#include "filetransfer.h"
+#include "iris/filetransfer.h"
 #include "multifiletransferdlg.h"
 #endif
 #ifdef PSI_PLUGINS
 #include "filesharingmanager.h"
-#include "filesharingnamproxy.h"
+#include "filesharingproxy.h"
 #include "pluginmanager.h"
-#endif
-#ifdef WEBKIT
-#include "avatars.h"
-#include "chatviewthemeprovider.h"
-#include "webview.h"
 #endif
 #ifdef HAVE_SPARKLE
 #include "AutoUpdater/SparkleAutoUpdater.h"
 #endif
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include "mac_dock/mac_dock.h"
 #endif
 
 #include <QApplication>
 #include <QColor>
-#include <QDesktopWidget>
 #include <QDir>
 #include <QFile>
 #include <QIcon>
@@ -126,7 +129,6 @@
 #include <QList>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QNetworkConfigurationManager>
 #include <QNetworkReply>
 #include <QPixmap>
 #include <QPixmapCache>
@@ -157,8 +159,8 @@ public:
     ~PsiConObject()
     {
         // removing temp dirs
-        QDir p(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation));
-        QDir v(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation) + "/tmp-sounds");
+        [[maybe_unused]] QDir p(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation));
+        QDir                  v(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation) + "/tmp-sounds");
         folderRemove(v);
     }
 
@@ -257,7 +259,7 @@ public:
 
     std::pair<PsiAccount *, QString> uriToShareSource(const QString &path)
     {
-        auto pathParts = path.midRef(sizeof("/psi/account")).split('/');
+        auto pathParts = QStringView { path }.mid(sizeof("/psi/account")).split('/');
         if (pathParts.size() < 3 || pathParts[1] != QLatin1String("sharedfile")
             || pathParts[2].isEmpty()) // <acoount_uuid>/sharedfile/<file_hash>
             return { nullptr, QString() };
@@ -271,12 +273,12 @@ public:
         return { nullptr, QString() };
     }
 
-private slots:
+public slots:
     void updateIconSelect()
     {
         Iconset iss;
-        for (Iconset *iconset : PsiIconset::instance()->emoticons) {
-            iss += *iconset;
+        for (const Iconset &iconset : std::as_const(PsiIconset::instance()->emoticons)) {
+            iss += iconset;
         }
 
         iconSelect->setIconset(iss);
@@ -284,21 +286,21 @@ private slots:
     }
 
 public:
-    PsiCon *              psi         = nullptr;
-    PsiContactList *      contactList = nullptr;
+    PsiCon               *psi         = nullptr;
+    PsiContactList       *contactList = nullptr;
     OptionsMigration      optionsMigration;
     OptionsTree           accountTree;
-    MainWin *             mainwin = nullptr;
+    MainWin              *mainwin = nullptr;
     Idle                  idle;
     QList<item_dialog *>  dialogList;
     int                   eventId = 0;
     QStringList           recentNodeList; // FIXME move this to options system?
-    EDB *                 edb                = nullptr;
-    TcpPortReserver *     tcpPortReserver    = nullptr;
-    IconSelectPopup *     iconSelect         = nullptr;
+    EDB                  *edb                = nullptr;
+    TcpPortReserver      *tcpPortReserver    = nullptr;
+    IconSelectPopup      *iconSelect         = nullptr;
     NetworkAccessManager *nam                = nullptr;
-    FileSharingManager *  fileSharingManager = nullptr;
-    PsiThemeManager *     themeManager       = nullptr;
+    FileSharingManager   *fileSharingManager = nullptr;
+    PsiThemeManager      *themeManager       = nullptr;
 #ifdef HAVE_WEBSERVER
     WebServer *webServer = nullptr;
 #endif
@@ -308,15 +310,17 @@ public:
     PsiActionList *actionList = nullptr;
     // GlobalAccelManager *globalAccelManager;
     TuneControllerManager *tuneManager          = nullptr;
-    QMenuBar *             defaultMenuBar       = nullptr;
-    TabManager *           tabManager           = nullptr;
+    QMenuBar              *defaultMenuBar       = nullptr;
+    TabManager            *tabManager           = nullptr;
     bool                   quitting             = false;
     bool                   wakeupPending        = false;
-    QTimer *               updatedAccountTimer_ = nullptr;
-    AutoUpdater *          autoUpdater          = nullptr;
+    QTimer                *updatedAccountTimer_ = nullptr;
+#ifdef HAVE_SPARKLE
+    AutoUpdater           *autoUpdater          = nullptr;
+#endif
     AlertManager           alertManager;
-    BossKey *              bossKey         = nullptr;
-    PopupManager *         popupManager    = nullptr;
+    BossKey               *bossKey         = nullptr;
+    PopupManager          *popupManager    = nullptr;
     quint16                byteStreamsPort = 0;
     QString                externalByteStreamsAddress;
 
@@ -360,18 +364,23 @@ PsiCon::PsiCon() : QObject(nullptr)
 
     d->defaultMenuBar = new QMenuBar(nullptr);
 
-    XMPP::CapsRegistry::setInstance(new PsiCapsRegistry(this));
-    XMPP::CapsRegistry *pcr = XMPP::CapsRegistry::instance();
-    connect(pcr, SIGNAL(destroyed(QObject *)), pcr, SLOT(save()));
-    connect(pcr, SIGNAL(registered(const XMPP::CapsSpec &)), pcr, SLOT(save()));
+    auto *pcr = new PsiCapsRegistry(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation)
+                                       + QStringLiteral("/caps.xml"),
+                                   this);
+    XMPP::CapsRegistry::setInstance(pcr);
     pcr->load();
 }
 
 PsiCon::~PsiCon()
 {
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    delete findChild<PsiUpdater::WindowsUpdateController*>();
+#endif
     deinit();
 
+#ifdef HAVE_SPARKLE
     delete d->autoUpdater;
+#endif
     delete d->actionList;
     delete d->edb;
     delete d->defaultMenuBar;
@@ -385,8 +394,9 @@ bool PsiCon::init()
     // check active profiles
     if (!ActiveProfiles::instance()->setThisProfile(activeProfile))
         return false;
+    MediaDevices::installAudioHooks();
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 6, 0)
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     qApp->setFallbackSessionManagementEnabled(false);
 #endif
     connect(qApp, SIGNAL(commitDataRequest(QSessionManager &)), SLOT(forceSavePreferences(QSessionManager &)));
@@ -396,16 +406,14 @@ bool PsiCon::init()
     PGPUtil::instance();
 #endif
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 7, 0)
     if (QGuiApplication::desktopFileName().isEmpty()) {
         QGuiApplication::setDesktopFileName(ApplicationInfo::desktopFileBaseName());
     }
-#endif
 
     d->contactList = new PsiContactList(this);
 
-    connect(d->contactList, SIGNAL(accountAdded(PsiAccount *)), SIGNAL(accountAdded(PsiAccount *)));
-    connect(d->contactList, SIGNAL(accountRemoved(PsiAccount *)), SIGNAL(accountRemoved(PsiAccount *)));
+    connect(d->contactList, &PsiContactList::accountAdded, this, &PsiCon::accountAdded);
+    connect(d->contactList, &PsiContactList::accountRemoved, this, &PsiCon::accountRemoved);
     connect(d->contactList, SIGNAL(accountCountChanged()), SIGNAL(accountCountChanged()));
     connect(d->contactList, SIGNAL(accountActivityChanged()), SIGNAL(accountActivityChanged()));
     connect(d->contactList, SIGNAL(saveAccounts()), SLOT(saveAccounts()));
@@ -464,12 +472,20 @@ bool PsiCon::init()
 #endif
 
     // Auto updater initialization
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    auto* updater = new PsiUpdater::WindowsUpdateController(
+        [] { return PsiOptions::instance()->getOption(
+                    QStringLiteral("options.auto-update.check-on-startup")).toBool(); },
+        [] { return activeProfile; }, this,
+        [] { return PsiOptions::instance()->getOption(QStringLiteral("options.auto-update.download")).toBool(); });
+    connect(updater, &PsiUpdater::WindowsUpdateController::restartRequested, this, &PsiCon::closeProgram);
+#endif
 #ifdef HAVE_SPARKLE
     d->autoUpdater = new SparkleAutoUpdater(ApplicationInfo::getAppCastURL());
-#endif
-    if (d->autoUpdater && options->getOption("options.auto-update.check-on-startup").toBool()) {
+    if (options->getOption("options.auto-update.check-on-startup").toBool()) {
         d->autoUpdater->checkForUpdates();
     }
+#endif
 
     // calculate the small font size
     const int minimumFontSize = 7;
@@ -484,7 +500,7 @@ bool PsiCon::init()
     if (!accountsFile.exists()) {
         accountMigration = true;
         int idx          = 0;
-        for (UserAccount a : d->optionsMigration.accMigration) {
+        for (UserAccount a : std::as_const(d->optionsMigration.accMigration)) {
             QString base = "accounts.a" + QString::number(idx++);
             a.toOptions(&d->accountTree, base);
         }
@@ -500,20 +516,12 @@ bool PsiCon::init()
         proxy->migrateItemList(d->optionsMigration.proxyMigration);
     connect(proxy, SIGNAL(settingsChanged()), SLOT(proxy_settingsChanged()));
 
-    connect(options, SIGNAL(optionChanged(const QString &)), SLOT(optionChanged(const QString &)));
+    connect(options, &PsiOptions::optionChanged, this, &PsiCon::optionChanged);
 
     contactUpdatesManager_ = new ContactUpdatesManager(this);
 
     QDir profileDir(pathToProfile(activeProfile, ApplicationInfo::DataLocation));
     profileDir.rmdir("info"); // remove unused dir
-
-    d->iconSelect = new IconSelectPopup(nullptr);
-    d->iconSelect->setEmojiSortingEnabled(true);
-    connect(PsiIconset::instance(), SIGNAL(emoticonsChanged()), d, SLOT(updateIconSelect()));
-
-    const QString css = options->getOption("options.ui.chat.css").toString();
-    if (!css.isEmpty())
-        d->iconSelect->setStyleSheet(css);
 
     // first thing, try to load the iconset
     bool result = true;
@@ -526,7 +534,25 @@ bool PsiCon::init()
         //}
     }
 
-    d->nam                = new NetworkAccessManager(this);
+    d->iconSelect = new IconSelectPopup(nullptr);
+    d->iconSelect->setEmojiSortingEnabled(true);
+    connect(PsiIconset::instance(), SIGNAL(emoticonsChanged()), d, SLOT(updateIconSelect()));
+    d->updateIconSelect();
+    const auto rankingKey = QStringLiteral("options.ui.emoticons.ranking");
+    d->iconSelect->restoreRanking(options->getOption(rankingKey).toString().toUtf8(),
+        options->getOption("options.ui.emoticons.recent", QStringList()).toStringList());
+    const auto saveRanking = [this, rankingKey] {
+        PsiOptions::instance()->setOption(rankingKey, QString::fromUtf8(d->iconSelect->rankingData()));
+    };
+    saveRanking();
+    connect(d->iconSelect, &IconSelectPopup::rankingChanged, this, saveRanking);
+
+    const QString css = options->getOption("options.ui.chat.css").toString();
+    if (!css.isEmpty())
+        d->iconSelect->setStyleSheet(css);
+
+    d->nam = new NetworkAccessManager(this);
+    updateNAMOptions();
     d->fileSharingManager = new FileSharingManager(this);
 #ifdef HAVE_WEBSERVER
     d->webServer = new WebServer(this);
@@ -539,7 +565,8 @@ bool PsiCon::init()
                             std::tie(acc, id) = d->uriToShareSource(req->url().path());
                             if (!acc)
                                 return false;
-                            return d->fileSharingManager->downloadHttpRequest(acc, id, req, res);
+                            FileSharingProxy::proxify(acc, id, req, res);
+                            return true;
                         });
 #endif
     d->nam->route("/psi/account/", [this](const QNetworkRequest &req) -> QNetworkReply * {
@@ -548,19 +575,28 @@ bool PsiCon::init()
         std::tie(acc, id) = d->uriToShareSource(req.url().path());
         if (id.isNull() || !acc)
             return nullptr;
-        return new FileSharingNAMReply(acc, id, req);
+        return FileSharingProxy::proxify(acc, id, req);
     });
 
     d->themeManager = new PsiThemeManager(this);
-#ifdef WEBKIT
-    d->themeManager->registerProvider(new ChatViewThemeProvider(this), true);
-    d->themeManager->registerProvider(new GroupChatViewThemeProvider(this), true);
-#endif
+    d->themeManager->registerProvider(new NativeChatViewThemeProvider(this, false), true);
+    d->themeManager->registerProvider(new NativeChatViewThemeProvider(this, true), true);
 
-    if (!d->themeManager->loadAll()) {
+    const auto reportThemeError = [this]() {
         QMessageBox::critical(nullptr, tr("Error"),
-                              tr("Unable to load theme!  Please make sure Psi is properly installed."));
+                              tr("Unable to load \"%1\" theme! Please make sure Psi is properly installed.")
+                                  .arg(d->themeManager->failedId()));
+    };
+    auto themeLoadResult = d->themeManager->loadAll();
+    if (themeLoadResult == PsiThemeProvider::LoadFailure) {
+        reportThemeError();
         result = false;
+    }
+    if (themeLoadResult == PsiThemeProvider::LoadInProgress) {
+        connect(d->themeManager, &PsiThemeManager::currentLoadFailed, this, [this, reportThemeError]() {
+            reportThemeError();
+            closeProgram();
+        });
     }
 
     if (!d->actionList)
@@ -582,12 +618,11 @@ bool PsiCon::init()
 
     connect(d->mainwin, SIGNAL(closeProgram()), SLOT(closeProgram()));
     connect(d->mainwin, SIGNAL(changeProfile()), SLOT(changeProfile()));
-    connect(d->mainwin, SIGNAL(doGroupChat()), SLOT(doGroupChat()));
-    connect(d->mainwin, SIGNAL(blankMessage()), SLOT(doNewBlankMessage()));
     connect(d->mainwin, SIGNAL(statusChanged(XMPP::Status::Type)), SLOT(statusMenuChanged(XMPP::Status::Type)));
     connect(d->mainwin, SIGNAL(statusMessageChanged(QString)), SLOT(setStatusMessage(QString)));
     connect(d->mainwin, SIGNAL(doOptions()), SLOT(doOptions()));
     connect(d->mainwin, SIGNAL(doToolbars()), SLOT(doToolbars()));
+    connect(d->mainwin, SIGNAL(doAccounts()), SLOT(doAccounts()));
     connect(d->mainwin, SIGNAL(doFileTransDlg()), SLOT(doFileTransDlg()));
     connect(d->mainwin, SIGNAL(recvNextEvent()), SLOT(recvNextEvent()));
     connect(this, SIGNAL(emitOptionsUpdate()), d->mainwin, SLOT(optionsUpdate()));
@@ -600,7 +635,8 @@ bool PsiCon::init()
         d->mainwin->show();
     }
 
-    connect(&d->idle, SIGNAL(secondsIdle(int)), SLOT(secondsIdle(int)));
+    connect(&d->idle, &Idle::secondsIdle, this, &PsiCon::secondsIdle);
+    connect(&d->idle, &Idle::idleUnavailable, this, [this] { d->idleSettings_.secondsIdle = 0; });
 
     // PopupDurationsManager
     d->popupManager = new PopupManager(this);
@@ -651,14 +687,14 @@ bool PsiCon::init()
     {
         QList<UserAccount> accs;
         QStringList        bases = d->accountTree.getChildOptionNames("accounts", true, true);
-        for (const QString &base : bases) {
+        for (const QString &base : std::as_const(bases)) {
             UserAccount ua;
             ua.fromOptions(&d->accountTree, base);
             accs += ua;
         }
         QStringList order = d->accountTree.getOption("order", QStringList()).toStringList();
         int         start = 0;
-        for (const QString &id : order) {
+        for (const QString &id : std::as_const(order)) {
             for (int i = start; i < accs.size(); ++i) {
                 if (accs[i].id == id) {
                     accs.move(i, start);
@@ -674,6 +710,8 @@ bool PsiCon::init()
         if (single || !domain.isEmpty()) {
             bool haveEnabled = false;
             for (UserAccountList::Iterator it = accs.begin(); it != accs.end(); ++it) {
+                if (it->type == UserAccount::Type::Serverless)
+                    continue;
                 // With single accounts, only modify the first account
                 if (single) {
                     if (!haveEnabled) {
@@ -697,12 +735,32 @@ bool PsiCon::init()
 
     checkAccountsEmpty();
 
-    // Import for SQLite history
-    if (d->contactList->defaultAccount()) {
+    d->fileSharingManager->importLegacyCatalog(d->contactList->accounts());
+
+    // These lived above the profile. Bits of Binary are only a cache of what peers can send again.
+    const auto profiles = getProfilesList();
+    FileDatabase::retireLegacyDirectory(ApplicationInfo::homeDir(ApplicationInfo::DataLocation)
+                                            + QStringLiteral("/shares"),
+                                        profiles, { QString(), QStringLiteral("publications") });
+    FileDatabase::retireLegacyDirectory(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation)
+                                            + QStringLiteral("/avatars"),
+                                        profiles);
+    QDir(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation) + QStringLiteral("/bob")).removeRecursively();
+
+    // History belongs to the profile, including when every account starts
+    // disabled. An account enabled/created later must be able to open a chat.
+    {
         EDBSqLite *edb = new EDBSqLite(this);
         d->edb         = edb;
         if (!edb->init())
             return false;
+        d->fileSharingManager->followHistory(edb);
+        emit historyReady();
+        connect(edb, &EDB::localMessagesDeleted, this,
+                [this](const QString &owner, const QString &peer, const HistoryArchive::LocalDeletionResult &changes) {
+                    if (auto *account = d->contactList->getAccount(owner))
+                        account->forgetLocallyDeletedEvents(peer, changes.incomingIds, changes.outgoingIds);
+                });
     }
 
     if (d->contactList->defaultAccount())
@@ -716,6 +774,7 @@ bool PsiCon::init()
             SLOT(setStatusFromCommandline(const QString &, const QString &)));
     connect(ActiveProfiles::instance(), SIGNAL(openUriRequested(const QString &)), SLOT(openUri(const QString &)));
     connect(ActiveProfiles::instance(), SIGNAL(raiseRequested()), SLOT(raiseMainwin()));
+    connect(ActiveProfiles::instance(), SIGNAL(quitRequested()), SLOT(closeProgram()));
 
     DesktopUtil::setUrlHandler("xmpp", this, "openUri");
     DesktopUtil::setUrlHandler("x-psi-atstyle", this, "openAtStyleUri");
@@ -728,6 +787,28 @@ bool PsiCon::init()
     // init spellchecker
     optionChanged("options.ui.spell-check.langs");
 
+    MediaViewer::setSizePersistence(
+        [] { return PsiOptions::instance()->getOption("options.ui.save.image-viewer-size").toSize(); },
+        [](const QSize &size) { PsiOptions::instance()->setOption("options.ui.save.image-viewer-size", size); });
+    MediaViewer::setSavePathPersistence(
+        [] { return PsiOptions::instance()->getOption("options.ui.save.image-viewer-save-path").toString(); },
+        [](const QString &path) { PsiOptions::instance()->setOption("options.ui.save.image-viewer-save-path", path); });
+    MediaViewer::setFilterPersistence(
+        [] {
+            auto *options = PsiOptions::instance();
+            return MediaFilter {
+                options->getOption("options.ui.save.media-viewer-types",
+                                   int(MediaFilter::Images | MediaFilter::Videos)).toInt(),
+                options->getOption("options.ui.save.media-viewer-availability",
+                                   int(MediaFilter::Complete | MediaFilter::Partial)).toInt()
+            };
+        },
+        [](MediaFilter filter) {
+            auto *options = PsiOptions::instance();
+            options->setOption("options.ui.save.media-viewer-types", filter.types);
+            options->setOption("options.ui.save.media-viewer-availability", filter.availability);
+        });
+
     // try autologin if needed
     for (PsiAccount *account : d->contactList->accounts()) {
         account->autoLogin();
@@ -736,7 +817,18 @@ bool PsiCon::init()
     return result;
 }
 
-bool PsiCon::haveAutoUpdater() const { return d->autoUpdater != nullptr; }
+bool PsiCon::haveAutoUpdater() const
+{
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    if (auto* updater = findChild<PsiUpdater::WindowsUpdateController*>())
+        return updater->state() != PsiUpdater::WindowsUpdateController::State::Unavailable;
+#endif
+#ifdef HAVE_SPARKLE
+    return d->autoUpdater != nullptr;
+#else
+    return false;
+#endif
+}
 
 void PsiCon::updateStatusPresets() { emit statusPresetsChanged(); }
 
@@ -745,13 +837,6 @@ void PsiCon::deinit()
     // this deletes all dialogs except for mainwin
     deleteAllDialogs();
 
-#ifdef WEBKIT
-    // unload webkit themes early (before realease of webengine profile)
-    delete d->themeManager->unregisterProvider(QString::fromLatin1("groupchatview"));
-    delete d->themeManager->unregisterProvider(QString::fromLatin1("chatview"));
-#endif
-    delete d->themeManager;
-    d->themeManager = nullptr;
 #ifdef HAVE_WEBSERVER
     delete d->webServer;
     d->webServer = nullptr;
@@ -764,7 +849,13 @@ void PsiCon::deinit()
     if (d->contactList) {
         acc = d->contactList->getUserAccountList();
         delete d->contactList; // also deletes all accounts
+        d->contactList = nullptr;
     }
+
+    // Accounts and their encryption providers may still need theme icons while
+    // they are being destroyed, so the theme manager must outlive them.
+    delete d->themeManager;
+    d->themeManager = nullptr;
     d->nam->releaseHandlers();
 
     delete d->tcpPortReserver;
@@ -783,19 +874,20 @@ void PsiCon::deinit()
     delete d->tuneManager;
 
     // save profile
-    if (d->contactList)
-        d->saveProfile(acc);
+    d->saveProfile(acc);
 #ifdef PSI_PLUGINS
     PluginManager::instance()->unloadAllPlugins();
 #endif
     GlobalShortcutManager::clear();
 
     DesktopUtil::unsetUrlHandler("xmpp");
+    DesktopUtil::unsetUrlHandler("x-psi-atstyle");
 }
 
 // will gracefully finish all network activity and other async stuff
 void PsiCon::gracefulDeinit(std::function<void()> callback)
 {
+    qDebug("graceful deinit");
     if (d->contactList) {
         connect(d->contactList, &PsiContactList::gracefulDeinitFinished, this, callback);
         d->contactList->gracefulDeinit();
@@ -812,7 +904,7 @@ void PsiCon::setShortcuts()
     ShortcutManager::connect("global.event", this, SLOT(recvNextEvent()));
     ShortcutManager::connect("global.toggle-visibility", d->mainwin, SLOT(toggleVisible()));
     ShortcutManager::connect("global.bring-to-front", d->mainwin, SLOT(trayShow()));
-    ShortcutManager::connect("global.new-blank-message", this, SLOT(doNewBlankMessage()));
+    ShortcutManager::connect("global.new-blank-message", d->mainwin, SLOT(doNewBlankMessage()));
     ShortcutManager::connect("global.boss-key", d->bossKey, SLOT(shortCutActivated()));
 #ifdef PSI_PLUGINS
     PluginManager::instance()->setShortcuts();
@@ -853,8 +945,10 @@ QStringList PsiCon::xmppFatures() const
                                          << "http://jabber.org/protocol/activity"
                                          << "http://jabber.org/protocol/tune"
                                          << "http://jabber.org/protocol/geoloc"
+                                         << "urn:ietf:params:xml:ns:vcard-4.0"
                                          << "urn:xmpp:avatar:data"
-                                         << "urn:xmpp:avatar:metadata";
+                                         << "urn:xmpp:avatar:metadata"
+                                         << "urn:xmpp:bookmarks:1+notify";
 
     static QList<OptFeatureMap> fmap = QList<OptFeatureMap>()
         << OptFeatureMap("options.service-discovery.last-activity", QStringList() << "jabber:iq:last")
@@ -864,12 +958,14 @@ QStringList PsiCon::xmppFatures() const
                                        << "http://jabber.org/protocol/activity+notify"
                                        << "http://jabber.org/protocol/tune+notify"
                                        << "http://jabber.org/protocol/geoloc+notify"
-                                       << "urn:xmpp:avatar:metadata+notify")
+                                       << "urn:xmpp:avatar:metadata+notify"
+                                       << "urn:xmpp:contacts+notify")
         << OptFeatureMap("options.messages.send-composing-events",
                          QStringList() << "http://jabber.org/protocol/chatstates")
-        << OptFeatureMap("options.ui.notifications.send-receipts", QStringList() << "urn:xmpp:receipts");
+        << OptFeatureMap("options.ui.notifications.send-receipts",
+                         QStringList() << "urn:xmpp:receipts" << "urn:xmpp:chat-markers:0");
 
-    for (const OptFeatureMap &f : fmap) {
+    for (const OptFeatureMap &f : std::as_const(fmap)) {
         if (PsiOptions::instance()->getOption(f.option).toBool()) {
             features << f.feature;
         }
@@ -906,7 +1002,7 @@ void PsiCon::changeProfile()
     ActiveProfiles::instance()->unsetThisProfile();
     if (d->contactList->haveActiveAccounts()) {
         QMessageBox  messageBox(QMessageBox::Information, CAP(tr("Error")),
-                               tr("Please disconnect before changing the profile."));
+                                tr("Please disconnect before changing the profile."));
         QPushButton *cancel     = messageBox.addButton(QMessageBox::Cancel);
         QPushButton *disconnect = messageBox.addButton(tr("&Disconnect"), QMessageBox::AcceptRole);
         messageBox.setDefaultButton(disconnect);
@@ -920,34 +1016,9 @@ void PsiCon::changeProfile()
     doQuit(QuitProfile);
 }
 
-void PsiCon::doGroupChat()
-{
-#ifdef GROUPCHAT
-    PsiAccount *account = d->contactList->defaultAccount();
-    if (!account)
-        return;
-
-    MUCJoinDlg *w = new MUCJoinDlg(this, account);
-    w->show();
-#endif
-}
-
-void PsiCon::doNewBlankMessage()
-{
-    PsiAccount *account = d->contactList->defaultAccount();
-    if (!account)
-        return;
-
-    EventDlg *w = createMessageDlg("", account);
-    if (!w)
-        return;
-
-    w->show();
-}
-
 EventDlg *PsiCon::createMessageDlg(const QString &to, PsiAccount *pa)
 {
-    if (!EventDlg::messagingEnabled())
+    if (!PsiOptions::singleMessagesEnabled())
         return nullptr;
 
     return createEventDlg(to, pa);
@@ -965,7 +1036,7 @@ EventDlg *PsiCon::createEventDlg(const QString &to, PsiAccount *pa)
 // FIXME: WTF? Refactor! Refactor!
 void PsiCon::updateContactGlobal(PsiAccount *pa, const Jid &j)
 {
-    for (item_dialog *i : d->dialogList) {
+    for (item_dialog *i : std::as_const(d->dialogList)) {
         if (i->className == "EventDlg") {
             EventDlg *e = qobject_cast<EventDlg *>(i->widget);
             if (e->psiAccount() == pa)
@@ -977,7 +1048,7 @@ void PsiCon::updateContactGlobal(PsiAccount *pa, const Jid &j)
 // FIXME: make it work like QObject::findChildren<ChildName>()
 QWidget *PsiCon::dialogFind(const char *className)
 {
-    for (item_dialog *i : d->dialogList) {
+    for (item_dialog *i : std::as_const(d->dialogList)) {
         // does the classname and jid match?
         if (i->className == className) {
             return i->widget;
@@ -1027,11 +1098,11 @@ AccountsComboBox *PsiCon::accountsComboBox(QWidget *parent, bool online_only)
 }
 
 PsiAccount *PsiCon::createAccount(const QString &name, const Jid &j, const QString &pass, bool opt_host,
-                                  const QString &host, int port, bool legacy_ssl_probe, UserAccount::SSLFlag ssl,
-                                  QString proxy, const QString &tlsOverrideDomain, const QByteArray &tlsOverrideCert)
+                                  const QString &host, int port, UserAccount::SSLFlag ssl, QString proxy,
+                                  const QString &tlsOverrideDomain, const QByteArray &tlsOverrideCert)
 {
-    return d->contactList->createAccount(name, j, pass, opt_host, host, port, legacy_ssl_probe, ssl, proxy,
-                                         tlsOverrideDomain, tlsOverrideCert);
+    return d->contactList->createAccount(name, j, pass, opt_host, host, port, ssl, proxy, tlsOverrideDomain,
+                                         tlsOverrideCert);
 }
 
 PsiAccount *PsiCon::createAccount(const UserAccount &_acc)
@@ -1187,11 +1258,13 @@ void PsiCon::showStatusDialog(const QString &presetName)
     int           priority = preset.priority().hasValue() ? preset.priority().value() : 0;
     Status        status(preset.status(), preset.message(), priority);
     StatusSetDlg *w = new StatusSetDlg(this, status, preset.priority().hasValue());
-    connect(w, SIGNAL(set(const XMPP::Status &, bool, bool)), SLOT(setGlobalStatus(const XMPP::Status &, bool, bool)));
-    connect(w, SIGNAL(cancelled()), SLOT(updateMainwinStatus()));
+    connect(w, &StatusSetDlg::set, this, &PsiCon::setGlobalStatus);
+    connect(w, &StatusSetDlg::cancelled, this, &PsiCon::updateMainwinStatus);
     if (PsiOptions::instance()->getOption("options.ui.systemtray.enable").toBool())
-        connect(w, SIGNAL(set(const XMPP::Status &, bool, bool)), d->mainwin,
-                SLOT(setTrayToolTip(const XMPP::Status &, bool, bool)));
+        connect(w, &StatusSetDlg::set, d->mainwin,
+                [this](const XMPP::Status &s, bool withPriority, bool isManualStatus) {
+                    d->mainwin->setTrayToolTip(s, withPriority, isManualStatus);
+                });
     w->show();
 }
 
@@ -1365,6 +1438,20 @@ void PsiCon::doToolbars()
     }
 }
 
+void PsiCon::doAccounts()
+{
+    OptionsDlg *w = qobject_cast<OptionsDlg *>(dialogFind("OptionsDlg"));
+    if (w) {
+        w->openTab("accounts");
+        bringToFront(w);
+    } else {
+        w = new OptionsDlg(this);
+        connect(w, SIGNAL(applyOptions()), SLOT(slotApplyOptions()));
+        w->openTab("accounts");
+        w->show();
+    }
+}
+
 void PsiCon::doStatusPresets()
 {
     OptionsDlg *w = qobject_cast<OptionsDlg *>(dialogFind("OptionsDlg"));
@@ -1381,6 +1468,25 @@ void PsiCon::doStatusPresets()
 
 void PsiCon::optionChanged(const QString &option)
 {
+    // The picker owns this persistent UI state. Its initial seed is saved
+    // before the network manager exists; later uses must not reconfigure
+    // unrelated application services either.
+    if (option == QLatin1String("options.ui.emoticons.ranking"))
+        return;
+
+    if (option == QLatin1String("options.ui.spell-check.langs")
+        || option == QLatin1String("options.ui.spell-check.enabled")) {
+        auto *checker = SpellChecker::instance();
+        auto *options = PsiOptions::instance();
+        if (options->getOption("options.ui.spell-check.enabled").toBool()) {
+            const auto configured = options->getOption("options.ui.spell-check.langs").toString();
+            checker->setActiveLanguages(SpellChecker::selectedLanguages(checker->getAllLanguages(), configured));
+        } else {
+            checker->setActiveLanguages({});
+        }
+        return;
+    }
+
     // bool notifyRestart = true;
 
     // Global shortcuts
@@ -1391,9 +1497,9 @@ void PsiCon::optionChanged(const QString &option)
     if (d->idleSettings_.useAway || d->idleSettings_.useNotAvailable || d->idleSettings_.useOffline
         || d->idleSettings_.useIdleServer)
         d->idle.start();
-    else {
+    else if (d->idle.isActive()) {
         d->idle.stop();
-        d->idleSettings_.secondsIdle = 0;
+        secondsIdle(0);
     }
 
     if (option == QString::fromLatin1("options.ui.notifications.alert-style")) {
@@ -1429,38 +1535,37 @@ void PsiCon::optionChanged(const QString &option)
         return;
     }
 
-    if (option == QString::fromLatin1("options.ui.spell-check.langs")) {
-        if (PsiOptions::instance()->getOption("options.ui.spell-check.enabled").toBool()) {
-            auto langs = LanguageManager::deserializeLanguageSet(PsiOptions::instance()->getOption(option).toString());
-            if (langs.isEmpty()) {
-                langs = SpellChecker::instance()->getAllLanguages();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-                auto list = LanguageManager::bestUiMatch(langs);
-                langs     = QSet<LanguageManager::LangId>(list.begin(), list.end());
-#else
-                langs = LanguageManager::bestUiMatch(langs).toSet();
-#endif
-            }
-            SpellChecker::instance()->setActiveLanguages(langs);
-        }
-        return;
-    }
-
 #ifdef USE_PEP
     if (option == tuneUrlFilterOptionPath || option == tuneTitleFilterOptionPath) {
         d->tuneManager->setTuneFilters(
-            PsiOptions::instance()->getOption(tuneUrlFilterOptionPath).toString().split(QRegExp("\\W+")),
+            PsiOptions::instance()->getOption(tuneUrlFilterOptionPath).toString().split(QRegularExpression("\\W+")),
             PsiOptions::instance()->getOption(tuneTitleFilterOptionPath).toString());
     }
     if (option == tuneControllerFilterOptionPath || option == tunePublishOptionPath) {
         if (PsiOptions::instance()->getOption(tunePublishOptionPath).toBool()) {
-            d->tuneManager->updateControllers(
-                PsiOptions::instance()->getOption(tuneControllerFilterOptionPath).toString().split(QRegExp("[,]\\s*")));
+            d->tuneManager->updateControllers(PsiOptions::instance()
+                                                  ->getOption(tuneControllerFilterOptionPath)
+                                                  .toString()
+                                                  .split(QRegularExpression("[,]\\s*")));
         } else {
             d->tuneManager->updateControllers(d->tuneManager->controllerNames());
         }
     }
 #endif
+    updateNAMOptions();
+}
+
+void PsiCon::updateNAMOptions()
+{
+    auto proxyItem = ProxyManager::instance()->getItemForObject("Default");
+    if (!proxyItem.type.isEmpty()) {
+        QNetworkProxy netProxy(proxyItem.type == "socks" ? QNetworkProxy::Socks5Proxy : QNetworkProxy::HttpProxy,
+                               proxyItem.settings.host, proxyItem.settings.port, proxyItem.settings.user,
+                               proxyItem.settings.pass);
+        d->nam->setProxy(netProxy);
+    } else {
+        d->nam->setProxy(QNetworkProxy::NoProxy);
+    }
 }
 
 void PsiCon::slotApplyOptions()
@@ -1468,12 +1573,13 @@ void PsiCon::slotApplyOptions()
     PsiIconset::instance()->reloadRoster();
     PsiOptions *o = PsiOptions::instance();
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     if (!o->getOption("options.ui.contactlist.show-menubar").toBool()) {
         // check if all toolbars are disabled
-        bool toolbarsVisible = false;
-        for (QString base : o->getChildOptionNames("options.ui.contactlist.toolbars", true, true)) {
-            if (o->getOption(base + ".visible").toBool()) {
+        bool        toolbarsVisible = false;
+        auto const &directChildren  = o->getChildOptionNames("options.ui.contactlist.toolbars", true, true);
+        for (const QString &base : directChildren) {
+            if (o->getOption(base + QLatin1String(".visible")).toBool()) {
                 toolbarsVisible = true;
                 break;
             }
@@ -1484,7 +1590,7 @@ void PsiCon::slotApplyOptions()
             QMessageBox::warning(nullptr, tr("Warning"),
                                  tr("You can not disable <i>all</i> toolbars <i>and</i> the menubar. If you do so, you "
                                     "will be unable to enable them back, when you'll change your mind."),
-                                 tr("I understand"));
+                                 QMessageBox::Ok);
             o->setOption("options.ui.contactlist.show-menubar", true);
         }
     }
@@ -1505,21 +1611,15 @@ void PsiCon::slotApplyOptions()
 
 void PsiCon::queueChanged()
 {
-    PsiIcon *   nextAnim   = nullptr;
+    PsiIcon    *nextAnim   = nullptr;
     int         nextAmount = d->contactList->queueCount();
     PsiAccount *pa         = d->contactList->queueLowestEventId();
     if (pa)
         nextAnim = PsiIconset::instance()->event2icon(pa->eventQueue()->peekNext());
 
-#ifdef Q_OS_MAC
-    {
-        // Update the event count
-        MacDock::overlay(nextAmount ? QString::number(nextAmount) : QString());
-
-        if (!nextAmount) {
-            MacDock::stopBounce();
-        }
-    }
+#ifdef Q_OS_MACOS
+    if (!nextAmount)
+        MacDock::stopBounce();
 #endif
 
     d->mainwin->updateReadNext(nextAnim, nextAmount);
@@ -1527,7 +1627,7 @@ void PsiCon::queueChanged()
 
 void PsiCon::startBounce()
 {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     QString bounce = PsiOptions::instance()->getOption("options.ui.notifications.bounce-dock").toString();
     if (bounce != "never") {
         MacDock::startBounce();
@@ -1582,7 +1682,7 @@ void PsiCon::recentGCAdd(const QString &str)
 {
     QStringList recentList = recentGCList();
     // remove it if we have it
-    for (const QString &s : recentList) {
+    for (const QString &s : std::as_const(recentList)) {
         if (s == str) {
             recentList.removeAll(s);
             break;
@@ -1605,7 +1705,7 @@ void PsiCon::recentGCRemove(const QString &str)
 {
     QStringList recentList = recentGCList();
     // remove it if we have it
-    for (const QString &s : recentList) {
+    for (const QString &s : std::as_const(recentList)) {
         if (s == str) {
             recentList.removeAll(s);
             break;
@@ -1623,7 +1723,7 @@ void PsiCon::recentBrowseAdd(const QString &str)
 {
     QStringList recentList = recentBrowseList();
     // remove it if we have it
-    for (const QString &s : recentList) {
+    for (const QString &s : std::as_const(recentList)) {
         if (s == str) {
             recentList.removeAll(s);
             break;
@@ -1646,7 +1746,7 @@ const QStringList &PsiCon::recentNodeList() const { return d->recentNodeList; }
 void PsiCon::recentNodeAdd(const QString &str)
 {
     // remove it if we have it
-    for (const QString &s : d->recentNodeList) {
+    for (const QString &s : std::as_const(d->recentNodeList)) {
         if (s == str) {
             d->recentNodeList.removeAll(s);
             break;
@@ -1672,6 +1772,67 @@ bool PsiCon::filterEvent(const PsiAccount *acc, const PsiEvent::Ptr &e) const
     return false;
 }
 
+void PsiCon::answerCallEvent(const PsiEvent::Ptr &e, CallEventAction action)
+{
+    PsiAccount *account = e ? e->account() : nullptr;
+    if (!account || (e->type() != PsiEvent::AvCallType && e->type() != PsiEvent::Sxe))
+        return;
+    // A notification can outlive its event: only a queued invitation is answered.
+    if (!account->eventQueue()->contains(e))
+        return;
+    account->eventQueue()->dequeue(e);
+    emit account->queueChanged();
+    if (auto u = account->find(e->jid()))
+        account->cpUpdate(*u);
+
+    CallDlg *w = nullptr;
+    if (e->type() == PsiEvent::AvCallType) {
+        AvCall *sess = e.staticCast<AvCallEvent>()->takeAvCall();
+        if (!sess)
+            return;
+        if (sess->jid().isEmpty()) {
+            if (action == CallEventAction::Open)
+                QMessageBox::information(nullptr, tr("Call ended"), tr("Other party canceled call."));
+            delete sess;
+            return;
+        }
+        if (action == CallEventAction::Decline) {
+            sess->reject();
+            sess->unlink();
+            sess->deleteLater();
+            return;
+        }
+        w = new CallDlg(account, nullptr);
+        w->setAttribute(Qt::WA_DeleteOnClose);
+        w->setIncoming(sess);
+    }
+#ifdef WHITEBOARDING
+    else {
+        const auto request = account->wbManager()->takeRequest(e.staticCast<SxeEvent>()->id());
+        if (!request.application && request.proposalId.isEmpty())
+            return; // withdrawn meanwhile
+        if (action == CallEventAction::Decline) {
+            if (request.application)
+                request.application->pad()->session()->terminate(XMPP::Jingle::Reason::Decline);
+            else
+                account->wbManager()->reject(request.proposalId);
+            return;
+        }
+        w = new CallDlg(account, nullptr);
+        w->setAttribute(Qt::WA_DeleteOnClose);
+        if (request.application)
+            w->setIncomingWhiteboard(request.application);
+        else
+            w->setIncomingWhiteboardProposal(request.peer, request.proposalId);
+    }
+#endif
+    if (!w)
+        return;
+    bringToFront(w);
+    if (action == CallEventAction::Accept)
+        w->acceptIncoming();
+}
+
 void PsiCon::processEvent(const PsiEvent::Ptr &e, ActivationType activationType)
 {
     if (!e->account()) {
@@ -1680,7 +1841,7 @@ void PsiCon::processEvent(const PsiEvent::Ptr &e, ActivationType activationType)
 
     if (e->type() == PsiEvent::PGP) {
         e->account()->eventQueue()->dequeue(e);
-        e->account()->queueChanged();
+        emit e->account()->queueChanged();
         return;
     }
 
@@ -1689,17 +1850,17 @@ void PsiCon::processEvent(const PsiEvent::Ptr &e, ActivationType activationType)
         qWarning("SYSTEM MESSAGE: Bug #1. Contact the developers and tell them what you did to make this message "
                  "appear. Thank you.");
         e->account()->eventQueue()->dequeue(e);
-        e->account()->queueChanged();
+        emit e->account()->queueChanged();
         return;
     }
 
 #ifdef FILETRANSFER
     if (e->type() == PsiEvent::File) {
         FileEvent::Ptr fe   = e.staticCast<FileEvent>();
-        FileTransfer * ft   = fe->takeFileTransfer();
-        auto *         sess = fe->takeJingleSession();
+        FileTransfer  *ft   = fe->takeFileTransfer();
+        auto          *sess = fe->takeJingleSession();
         e->account()->eventQueue()->dequeue(e);
-        e->account()->queueChanged();
+        emit e->account()->queueChanged();
         e->account()->cpUpdate(*u);
         if (ft) {
             FileRequestDlg *w = new FileRequestDlg(fe->timeStamp(), ft, e->account());
@@ -1716,22 +1877,7 @@ void PsiCon::processEvent(const PsiEvent::Ptr &e, ActivationType activationType)
 #endif
 
     if (e->type() == PsiEvent::AvCallType) {
-        AvCallEvent::Ptr ae   = e.staticCast<AvCallEvent>();
-        AvCall *         sess = ae->takeAvCall();
-        e->account()->eventQueue()->dequeue(e);
-        e->account()->queueChanged();
-        e->account()->cpUpdate(*u);
-        if (sess) {
-            if (!sess->jid().isEmpty()) {
-                CallDlg *w = new CallDlg(e->account(), nullptr);
-                w->setAttribute(Qt::WA_DeleteOnClose);
-                w->setIncoming(sess);
-                bringToFront(w);
-            } else {
-                QMessageBox::information(nullptr, tr("Call ended"), tr("Other party canceled call."));
-                delete sess;
-            }
-        }
+        answerCallEvent(e, CallEventAction::Open);
         return;
     }
 
@@ -1742,15 +1888,15 @@ void PsiCon::processEvent(const PsiEvent::Ptr &e, ActivationType activationType)
     bool sentToChatWindow = false;
     if (e->type() == PsiEvent::Message) {
         MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-        const Message &   m  = me->message();
+        const Message     dm = me->message().displayMessage();
 #ifdef GROUPCHAT
-        if (m.type() == "groupchat") {
+        if (dm.type() == Message::Type::Groupchat) {
             isMuc = true;
         } else {
 #endif
-            bool emptyForm = m.getForm().fields().empty();
+            bool emptyForm = dm.getForm().fields().empty();
             // FIXME: Refactor this, PsiAccount and PsiEvent out
-            if (m.type() == "chat" && emptyForm) {
+            if (dm.type() == Message::Type::Chat && emptyForm) {
                 isChat           = true;
                 sentToChatWindow = me->sentToChatWindow();
             }
@@ -1781,10 +1927,7 @@ void PsiCon::processEvent(const PsiEvent::Ptr &e, ActivationType activationType)
     }
 #ifdef WHITEBOARDING
     else if (e->type() == PsiEvent::Sxe) {
-        e->account()->eventQueue()->dequeue(e);
-        e->account()->queueChanged();
-        e->account()->cpUpdate(*u);
-        e->account()->wbManager()->requestActivated((e.staticCast<SxeEvent>())->id());
+        answerCallEvent(e, CallEventAction::Open);
         return;
     }
 #endif
@@ -1792,10 +1935,14 @@ void PsiCon::processEvent(const PsiEvent::Ptr &e, ActivationType activationType)
 #ifdef GROUPCHAT
         if (isMuc) {
             PsiAccount *account = e->account();
-            GCMainDlg * c       = account->findDialog<GCMainDlg *>(e->from());
+            GCMainDlg  *c       = account->findDialog<GCMainDlg *>(e->from());
             if (c) {
                 c->ensureTabbedCorrectly();
                 c->bringToFront(true);
+                // A notification can select an already active tab, or Windows
+                // may decline focus. Neither guarantees a new activation event.
+                if (activationType == UserAction && account->eventQueue()->contains(e))
+                    removeEvent(e);
                 return;
             }
         }
@@ -1823,7 +1970,7 @@ void PsiCon::removeEvent(const PsiEvent::Ptr &e)
         return;
     UserListItem *u = account->find(e->jid());
     account->eventQueue()->dequeue(e);
-    account->queueChanged();
+    emit account->queueChanged();
     if (u)
         account->cpUpdate(*u);
 }
@@ -1865,8 +2012,8 @@ PsiActionList *PsiCon::actionList() const { return d->actionList; }
 void PsiCon::promptUserToCreateAccount()
 {
     QMessageBox  msgBox(QMessageBox::Question, tr("Account setup"),
-                       tr("You need to set up an account to start. Would you like to register a new account, or use an "
-                          "existing account?"));
+                        tr("You need to set up an account to start. Would you like to register a new account, or use an "
+                            "existing account?"));
     QPushButton *registerButton = msgBox.addButton(tr("Register new account"), QMessageBox::AcceptRole);
     QPushButton *existingButton = msgBox.addButton(tr("Use existing account"), QMessageBox::AcceptRole);
     msgBox.addButton(QMessageBox::Cancel);
@@ -1878,8 +2025,8 @@ void PsiCon::promptUserToCreateAccount()
         AccountRegDlg w(this);
         int           n = w.exec();
         if (n == QDialog::Accepted) {
-            contactList()->createAccount(w.jid().node(), w.jid(), w.pass(), w.useHost(), w.host(), w.port(), false,
-                                         w.ssl(), w.proxy(), w.tlsOverrideDomain(), w.tlsOverrideCert());
+            contactList()->createAccount(w.jid().node(), w.jid(), w.pass(), w.useHost(), w.host(), w.port(), w.ssl(),
+                                         w.proxy(), w.tlsOverrideDomain(), w.tlsOverrideCert());
         }
     }
 }
@@ -1932,5 +2079,67 @@ void PsiCon::secondsIdle(int sec)
 int PsiCon::idle() const { return d->idleSettings_.secondsIdle; }
 
 ContactUpdatesManager *PsiCon::contactUpdatesManager() const { return contactUpdatesManager_; }
+
+void PsiCon::invokeForwardMessage(const QString &fromMessageId, const Jid &from, const QString &text)
+{
+    Message m, dm;
+    dm.setFrom(from);
+    dm.setBody(text);
+    dm.setId(fromMessageId);
+
+    Forwarding fwd;
+    fwd.setMessage(dm);
+    fwd.setType(Forwarding::ForwardedMessage);
+
+    m.setType(Message::Type::Chat);
+    m.setForwarded(fwd);
+
+    auto sender = [m = std::move(m)](const QList<PsiContact *> &destinationsContacts) {
+        QHash<PsiAccount *, QList<PsiContact *>> perAcc;
+        for (auto contact : destinationsContacts) {
+            if (contact->account()->isAvailable()) {
+                perAcc[contact->account()].append(contact);
+            }
+        }
+        for (auto it = perAcc.begin(); it != perAcc.end(); ++it) {
+            for (auto c : it.value()) {
+                Message m_ = m;
+                m_.setTo(c->jid());
+                it.key()->dj_sendMessage(m_);
+            }
+        }
+    };
+
+    auto dlg = new QDialog(d->mainwin);
+    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    dlg->resize(200, 600);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowIcon(IconsetFactory::icon("psi/action_contacts_manager").icon());
+    dlg->setWindowTitle(tr("Forward..."));
+    auto layout = new QVBoxLayout(dlg);
+
+    auto roster = new PsiRosterWidget(d->mainwin);
+    roster->setContactList(d->contactList);
+    roster->setPickContactMode(true);
+    connect(roster, &PsiRosterWidget::contactPick, this, [roster, sender, dlg](PsiContact *c) {
+        sender(QList<PsiContact *> { c });
+        roster->deleteLater();
+        dlg->close();
+    });
+
+    auto btn = new QPushButton(tr("Forward"));
+    connect(btn, &QPushButton::clicked, dlg, [roster, sender, dlg](bool) {
+        const auto contacts = roster->selectedContacts();
+        if (!contacts.isEmpty()) {
+            sender(contacts);
+            roster->deleteLater();
+            dlg->close();
+        }
+    });
+
+    layout->addWidget(roster);
+    layout->addWidget(btn);
+    dlg->show();
+}
 
 #include "psicon.moc"

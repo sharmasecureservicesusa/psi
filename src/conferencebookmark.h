@@ -20,10 +20,13 @@
 #ifndef CONFERENCEBOOKMARK_H
 #define CONFERENCEBOOKMARK_H
 
-#include "xmpp_jid.h"
+#include "iris/xmpp_jid.h"
 
 #include <QString>
+#include <QList>
+#include <functional>
 
+class QObject;
 class QDomDocument;
 class QDomElement;
 
@@ -37,13 +40,15 @@ public:
 
     static QStringList joinTypeNames();
 
-    const QString &  name() const;
+    const QString   &name() const;
     const XMPP::Jid &jid() const;
     JoinType         autoJoin() const;
     bool             needJoin() const;
     void             setAutoJoin(JoinType type);
-    const QString &  nick() const;
-    const QString &  password() const;
+    const QString   &nick() const;
+    const QString   &password() const;
+    bool             storeHistory() const { return storeHistory_; }
+    void             setStoreHistory(bool enabled) { storeHistory_ = enabled; }
 
     bool isNull() const;
 
@@ -58,6 +63,13 @@ private:
     JoinType  auto_join_;
     QString   nick_;
     QString   password_;
+    // Local presentation preference; deliberately excluded from bookmark XML.
+    bool      storeHistory_ = false;
 };
+
+// The adapter publishes the updated list after the PEP notification.
+void scheduleBookmarkAutoJoin(QObject *context, const XMPP::Jid &room, bool autoJoin, bool removed,
+                              std::function<QList<ConferenceBookmark>()> current,
+                              std::function<void(const ConferenceBookmark &)> join);
 
 #endif // CONFERENCEBOOKMARK_H

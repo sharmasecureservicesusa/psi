@@ -207,13 +207,13 @@ public:
 
         if (option.state & QStyle::State_HasFocus) {
             QStyleOptionFocusRect o;
-            o.QStyleOption::      operator=(option);
-            QRect                 r       = option.rect;
-            QPoint                margin(1, 1);
+            o.QStyleOption::operator=(option);
+            QRect  r = option.rect;
+            QPoint margin(1, 1);
             o.rect = QRect(r.topLeft() + margin, r.bottomRight() - margin);
             o.state |= QStyle::State_KeyboardFocusChange;
             o.backgroundColor = option.palette.color(
-                cg, (option.state & QStyle::State_Selected) ? QPalette::Highlight : QPalette::Background);
+                cg, (option.state & QStyle::State_Selected) ? QPalette::Highlight : QPalette::Window);
             QApplication::style()->drawPrimitive(QStyle::PE_FrameFocusRect, &o, painter);
         }
     }
@@ -291,32 +291,28 @@ public:
 #endif
     }
 
-    const Iconset *iconset() const
+    Iconset iconset() const override
     {
 #ifndef WIDGET_PLUGIN
-        return &iss;
+        return iss;
 #else
         return 0;
 #endif
     }
 
-    int height() const
+    int height() const override
     {
         int hh = listWidget()->fontMetrics().lineSpacing() + h;
-        return qMax(hh, QApplication::globalStrut().height());
+        return qMax(hh, 16);
     }
 
-    int width() const
+    int width() const override
     {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         int ww = qMax(listWidget()->fontMetrics().horizontalAdvance(text()) + 6 + 15, w + 10);
-#else
-        int ww = qMax(listWidget()->fontMetrics().width(text()) + 6 + 15, w + 10);
-#endif
-        return qMax(ww, QApplication::globalStrut().width());
+        return qMax(ww, 16);
     }
 
-    void paint(QPainter *painter) const
+    void paint(QPainter *painter) const override
     {
 #ifndef WIDGET_PLUGIN
         QFontMetrics fm = painter->fontMetrics();
@@ -332,7 +328,7 @@ public:
         Q_UNUSED(painter);
 #endif
     }
-    QPoint textPosition(QPainter *painter) const
+    QPoint textPosition(QPainter *painter) const override
     {
         QFontMetrics fm = painter->fontMetrics();
         return QPoint(3, fm.ascent() + (fm.leading() + 1) / 2 + 1);
@@ -383,7 +379,7 @@ void IconsetSelect::moveItemDown()
     setCurrentItem(i);
 }
 
-const Iconset *IconsetSelect::iconset() const
+Iconset IconsetSelect::iconset() const
 {
     IconsetSelectItem *i = static_cast<IconsetSelectItem *>(currentItem());
     if (!i) {
@@ -392,17 +388,22 @@ const Iconset *IconsetSelect::iconset() const
     }
     if (i)
         return i->iconset();
-    return nullptr;
+    return {};
 }
 
 QListWidgetItem *IconsetSelect::lastItem() const { return item(count() - 1); }
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 QStyleOptionViewItem IconsetSelect::viewOptions() const
 {
-    QStyleOptionViewItem o   = QListWidget::viewOptions();
+    QStyleOptionViewItem o;
+    o                        = QListWidget::viewOptions();
     o.showDecorationSelected = true;
     return o;
 }
+#else
+void IconsetSelect::initViewItemOption(QStyleOptionViewItem *option) const { option->showDecorationSelected = true; }
+#endif
 
 //----------------------------------------------------------------------------
 // IconsetDisplay
@@ -426,12 +427,16 @@ public:
 
         connect(&icon, SIGNAL(pixmapChanged()), SLOT(update()));
         icon.activated(false);
-
-        auto iconSize = qApp->fontMetrics().height() * ScalableIconFactor;
-        h             = icon.pixmap(QSize(iconSize, iconSize)).height();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        const auto fontSize = qApp->fontMetrics().height();
+#else
+        const auto fontSize = QFontMetrics(qApp->font()).height();
+#endif
+        const auto iconSize = fontSize * ScalableIconFactor;
+        h                   = icon.pixmap(QSize(iconSize, iconSize)).height();
 
         QStringList str;
-        for (PsiIcon::IconText t : icon.text())
+        for (const PsiIcon::IconText &t : icon.text())
             str += t.text;
 
         if (!str.isEmpty())
@@ -454,23 +459,24 @@ public:
     int height() const
     {
         int hh = qMax(h + 2 * margin, listWidget()->fontMetrics().lineSpacing() + 2);
-        return qMax(hh, QApplication::globalStrut().height());
+        return qMax(hh, 16);
     }
 
     int width() const
     {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         int ww = listWidget()->fontMetrics().horizontalAdvance(text()) + w + 3 * margin + 15;
-#else
-        int ww = listWidget()->fontMetrics().width(text()) + w + 3 * margin + 15;
-#endif
-        return qMax(ww, QApplication::globalStrut().width());
+        return qMax(ww, 16);
     }
 
     void paint(QPainter *painter) const
     {
 #ifndef WIDGET_PLUGIN
-        auto iconSize = qApp->fontMetrics().height() * ScalableIconFactor;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        const auto fontSize = qApp->fontMetrics().height();
+#else
+        const auto fontSize = QFontMetrics(qApp->font()).height();
+#endif
+        const auto iconSize = fontSize * ScalableIconFactor;
         painter->drawPixmap(QPoint((2 * margin + w - icon.pixmap(QSize(iconSize, iconSize)).width()) / 2, margin),
                             icon.pixmap(QSize(iconSize, iconSize)));
 #else
@@ -492,8 +498,13 @@ IconsetDisplay::~IconsetDisplay() { }
 void IconsetDisplay::setIconset(const Iconset &iconset)
 {
 #ifndef WIDGET_PLUGIN
-    int                      w        = 0;
-    auto                     iconSize = qApp->fontMetrics().height() * ScalableIconFactor;
+    int w = 0;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    const auto fontSize = qApp->fontMetrics().height();
+#else
+    const auto fontSize = QFontMetrics(qApp->font()).height();
+#endif
+    const auto               iconSize = fontSize * ScalableIconFactor;
     QListIterator<PsiIcon *> it       = iconset.iterator();
     while (it.hasNext()) {
         w = qMax(w, it.next()->pixmap(QSize(iconSize, iconSize)).width());
@@ -515,7 +526,7 @@ void IconsetDisplay::setIconset(const Iconset &iconset)
 class IconButton::Private : public QObject {
     Q_OBJECT
 public:
-    PsiIcon *   icon;
+    PsiIcon    *icon;
     IconButton *button;
     bool        textVisible;
     bool        activate, forced;
@@ -668,7 +679,7 @@ void IconButton::setTextVisible(bool v)
 class IconToolButton::Private : public QObject {
     Q_OBJECT
 public:
-    PsiIcon *       icon;
+    PsiIcon        *icon;
     IconToolButton *button;
     bool            activate;
 #ifdef WIDGET_PLUGIN

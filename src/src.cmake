@@ -2,7 +2,6 @@ add_definitions(
     -DFILETRANSFER
     -DGROUPCHAT
     -DWHITEBOARDING
-    -DNEWCONTACTLIST
     -DHAVE_PGPUTIL
     -DPSI_PLUGINS
     -DUSE_PEP
@@ -55,19 +54,31 @@ list(APPEND FORMS
     mucreasonseditor.ui
     multifiletransferdlg.ui
     optioneditor.ui
+    password.ui
     pgpkey.ui
-    profilemanage.ui
-    profilenew.ui
     profileopen.ui
     proxy.ui
     rosteravatarframe.ui
     search.ui
     sendbuttontemplateseditor.ui
+    showtextdlg.ui
     voicecall.ui
     xmlconsole.ui
     )
 
 list(APPEND HEADERS
+    messagestate.h
+    historyarchive.h
+    historyarchivevalues.h
+    historysqlitepolicy.h
+    historysqlreadworker.h
+    fileidentity.h
+    chatmedia.h
+    mediafilter.h
+    aesgcmurl.h
+    chatmediaviewersource.h
+    historymediaqueries.h
+    historyeventfactory.h
     aboutdlg.h
     abstracttreeitem.h
     abstracttreemodel.h
@@ -104,10 +115,12 @@ list(APPEND HEADERS
     captchadlg.h
     changepwdlg.h
     chatdlg.h
+    nativechattheme.h
+    chatreply.h
     chateditproxy.h
     chatsplitter.h
-    chatview.h
     chatviewcommon.h
+    desktopcolorpalette.h
     coloropt.h
     common.h
     conferencebookmark.h
@@ -129,17 +142,32 @@ list(APPEND HEADERS
     debug.h
     desktoputil.h
     discodlg.h
+    discoitems_p.h
     dummystream.h
-    edbflatfile.h
     edbsqlite.h
     eventdb.h
     eventdlg.h
     filecache.h
     filesharedlg.h
     filesharingdownloader.h
+    filesharingchunksource.h
+    filesourceselector.h
+    filedatabase.h
+    filesharingjinglesession.h
+    filesharingresponder.h
+    mediachunkcache.h
+    mediachunkscheduler.h
     filesharingitem.h
+    videothumbnailgenerator.h
+    filesharingfilejob.h
     filesharingmanager.h
-    filesharingnamproxy.h
+    oobmediapolicy.h
+    filesharingtemp.h
+    mediadownloadpolicy.h
+    mediaplaybackpolicy.h
+    messagefileshares.h
+    filesharingproxy.h
+    filesharingurl.h
     filetransdlg.h
     fileutil.h
     gcuserview.h
@@ -154,11 +182,12 @@ list(APPEND HEADERS
     groupmenu.h
     historycontactlistmodel.h
     historydlg.h
-    historyimp.h
+    historyupgrade.h
     hoverabletreeview.h
     htmltextcontroller.h
     httpauthmanager.h
     httputil.h
+    incomingfileoffer.h
     infodlg.h
     invitetogroupchatmenu.h
     jidutil.h
@@ -169,6 +198,7 @@ list(APPEND HEADERS
     mcmdcompletion.h
     mcmdmanager.h
     messageview.h
+    mucmessageauthor.h
     miniclient.h
     minicmd.h
     mood.h
@@ -180,6 +210,7 @@ list(APPEND HEADERS
     mucaffiliationsview.h
     mucconfigdlg.h
     mucjoindlg.h
+    mucjoinhistory.h
     mucmanager.h
     mucreasonseditor.h
     multifiletransferdelegate.h
@@ -188,7 +219,6 @@ list(APPEND HEADERS
     multifiletransfermodel.h
     networkaccessmanager.h
     passdialog.h
-    pepmanager.h
     pgpkeydlg.h
     pgputil.h
     pixmaputil.h
@@ -198,7 +228,10 @@ list(APPEND HEADERS
     profiledlg.h
     profiles.h
     proxy.h
+    accountconnectionguard.h
+    accountincomingmessage.h
     psiaccount.h
+    psidisplayedsync.h
     psiactionlist.h
     psiactions.h
     psiapplication.h
@@ -226,6 +259,8 @@ list(APPEND HEADERS
     psithemeprovider.h
     psitoolbar.h
     psitrayicon.h
+    TrayBadgePainter.h
+    TrayBadgePolicy.h
     pubsubsubscription.h
     rc.h
     registrationdlg.h
@@ -254,19 +289,19 @@ list(APPEND HEADERS
     userlist.h
     varlist.h
     vcardfactory.h
+    vcardpublication.h
     vcardphotodlg.h
     voicecalldlg.h
     voicecaller.h
     xdata_widget.h
+    consoleoutput.h
     xmlconsole.h
     )
 
-if(UNIX OR IS_WEBENGINE)
+if(TARGET qhttp)
     list(APPEND SOURCES
-        filesharinghttpproxy.cpp
         webserver.cpp)
     list(APPEND HEADERS
-        filesharinghttpproxy.h
         webserver.h)
 endif()
 
@@ -314,7 +349,9 @@ elseif(HAIKU)
 elseif(WIN32)
     list(APPEND SOURCES
         activeprofiles_win.cpp
+        wintrayicon.cpp
         )
+    list(APPEND HEADERS wintrayicon.h)
 endif()
 
 # Source files
@@ -347,6 +384,9 @@ list(APPEND SOURCES
     alertmanager.cpp
     applicationinfo.cpp
     avatars.cpp
+    avatarblobinflight.h
+    ownavatarpresence.h
+    avatarnegativepolicy.h
     bobfilecache.cpp
     bookmarkmanagedlg.cpp
     bookmarkmanager.cpp
@@ -355,6 +395,9 @@ list(APPEND SOURCES
     captchadlg.cpp
     changepwdlg.cpp
     chatdlg.cpp
+    rtt/rttcontroller.cpp
+    nativechattheme.cpp
+    chatreply.cpp
     chateditproxy.cpp
     chatsplitter.cpp
     chatviewcommon.cpp
@@ -376,17 +419,56 @@ list(APPEND SOURCES
     debug.cpp
     desktoputil.cpp
     discodlg.cpp
+    discoitems.cpp
     dummystream.cpp
-    edbflatfile.cpp
+    historyeventfactory.cpp
+    historysqlreadworker.cpp
+    historyarchive.cpp
+    historylocaldeletion.cpp
+    historymessagestate.cpp
+    historysync.cpp
+    historysyncaccount.cpp
+    nativechathistory.cpp
+    historymessageextras.cpp
+    filesharingcatalog.cpp
+    filesharingpublicationsync.cpp
+    chatmedia.cpp
+    chatmediaviewersource.cpp
+    historymediaqueries.cpp
+    historymediarefs.cpp
     edbsqlite.cpp
     eventdb.cpp
     eventdlg.cpp
     filecache.cpp
     filesharedlg.cpp
     filesharingdownloader.cpp
+    filesharingchunksource.cpp
+    filedatabase.cpp
+    filesharingjinglesession.cpp
+    filesharingresponder.cpp
+    mediachunkcallback.cpp
+    mediachunkcallback.h
+    mediachunkstore.cpp
+    mediachunkstore.h
+    mediachunktransfer.cpp
+    mediachunktransfer.h
+    mediachunktypes.h
+    mediachunkcache.cpp
+    filedownload.cpp
+    filedownload.h
+    filereader.cpp
+    filereader.h
+    mediachunkscheduler.cpp
     filesharingitem.cpp
+    videothumbnailgenerator.cpp
+    filesharingfilejob.cpp
+    filesharingpublication.cpp
+    accountincomingmessage.cpp
     filesharingmanager.cpp
-    filesharingnamproxy.cpp
+    messagefileshares.cpp
+    filesharingmediasave.cpp
+    filesharingmediasave.h
+    filesharingproxy.cpp
     filetransdlg.cpp
     fileutil.cpp
     gcuserview.cpp
@@ -401,7 +483,7 @@ list(APPEND SOURCES
     groupmenu.cpp
     historycontactlistmodel.cpp
     historydlg.cpp
-    historyimp.cpp
+    historyupgrade.cpp
     hoverabletreeview.cpp
     htmltextcontroller.cpp
     httpauthmanager.cpp
@@ -435,7 +517,6 @@ list(APPEND SOURCES
     multifiletransfermodel.cpp
     networkaccessmanager.cpp
     passdialog.cpp
-    pepmanager.cpp
     pgpkeydlg.cpp
     pgputil.cpp
     pixmaputil.cpp
@@ -446,6 +527,8 @@ list(APPEND SOURCES
     proxy.cpp
     psi_profiles.cpp
     psiaccount.cpp
+    psidisplayedsync.cpp
+    serverless.cpp
     psiactionlist.cpp
     psiapplication.cpp
     psicapsregsitry.cpp
@@ -468,6 +551,7 @@ list(APPEND SOURCES
     psithemeprovider.cpp
     psitoolbar.cpp
     psitrayicon.cpp
+    TrayBadgePainter.cpp
     pubsubsubscription.cpp
     rc.cpp
     registrationdlg.cpp
@@ -495,39 +579,14 @@ list(APPEND SOURCES
     userlist.cpp
     varlist.cpp
     vcardfactory.cpp
+    vcardfactory_data.cpp
     vcardphotodlg.cpp
     voicecalldlg.cpp
     xdata_widget.cpp
+    consoleoutput.cpp
     xmlconsole.cpp
     )
 
 include(${PROJECT_SOURCE_DIR}/3rdparty/qite/libqite/libqite.cmake)
 list(APPEND HEADERS ${qite_HEADERS})
 list(APPEND SOURCES ${qite_SOURCES})
-
-if(IS_WEBKIT OR IS_WEBENGINE)
-    list(APPEND HEADERS
-        chatview_webkit.h
-        chatviewtheme.h
-        chatviewtheme_p.h
-        chatviewthemeprovider.h
-        chatviewthemeprovider_priv.h
-        jsutil.h
-        webview.h
-        )
-    list(APPEND SOURCES
-        chatview_webkit.cpp
-        chatviewtheme.cpp
-        chatviewthemeprovider.cpp
-        chatviewthemeprovider_priv.cpp
-        jsutil.cpp
-        webview.cpp
-        )
-else()
-    list(APPEND HEADERS
-        chatview_te.h
-        )
-    list(APPEND SOURCES
-        chatview_te.cpp
-        )
-endif()

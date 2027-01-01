@@ -21,7 +21,10 @@
 
 #include "anim.h"
 #include "applicationinfo.h"
+#include "clienticonrules.h"
 #include "common.h"
+#include "defaulticonset.h"
+#include "fileutil.h"
 #include "psievent.h"
 #include "psioptions.h"
 #include "userlist.h"
@@ -34,53 +37,46 @@
 
 using namespace XMPP;
 
-struct ClientIconCheck {
-    QString     icon;   // icon name w/o client/ part
-    QStringList inside; // search for texts inside provided name to be sure
-};
-
 /*
- * Main client icon search struct.
- * <left part of caps/clientName> =>  <list of icons with caps/clientName clarifications>
+ * Client icon lookup in client_icons.txt
+ * See docs/client-icons.md for the discovery and cache workflow, rule
+ * precedence, pack loading, local overrides and troubleshooting.
+ *
+ * Each line starts with an icon name from the selected pack, followed by
+ * comma-separated alternatives. Each alternative starts with a prefix.
+ * Every substring after a '#' must occur after that prefix, in any order.
  *
  * Example:
- * client_icons.txt contents:
- *   psi-plus psi+,psi#fork#plus
+ *   psi-plus psi+,psi#fork,psi#plus
  *   psi-ny psi#ny
+ *   psi psi
  *
- * First column is icon name in the iconpack and remaining is a set of caps/clientName search spec.
- * This mean for clients with caps node starting with: psi+ and also for nodes starting with psi and having
- *   word "fork" or "plus" somewhere inside, "psi-plus" icons will be used. For psi-ny (New Year edition) icon
- *   caps whould start with "psi" and have "ny" somewhere in the middle.
+ * "psiplus.com" does not start with the literal "psi+". Under "psi" it
+ * matches the "plus" alternative, so it gets psi-plus. "psi fork" also
+ * gets psi-plus. With psi#fork#plus instead, neither would match that
+ * rule: both words are required, as in "psi plus fork".
  *
- * The structire below will look like
+ * Longer prefixes are tried first. For a given prefix, rules with more
+ * requirements come first, then file order breaks ties. Thus "psi ny"
+ * selects psi-ny before the plain psi fallback.
  *
- * {
- *   "psi"  => [
- *                {"psi-plus",["fork", "plus"]}
- *                {"psi-ny",["ny"]}
- *             ]
- *   "psi+" => [{"psi-plus",[]}]
- * }
+ * Iris prefers software and disco identity names. When neither is available,
+ * CapsManager::clientName() derives a name from the caps node, for example
+ * https://www.psi-im.org/helloworld/caps becomes psi-im.org/helloworld.
+ * If the name doesn't match, UserListItem::findClient() also checks the
+ * original host and path so rules ending in /caps still work.
  *
- * Where psi/psi+        - caps/client name (or its beginning) as it comes from client_icons.txt.
- *       psi-plus/psi-ny - icon name
- *       fork/plus/ny    - parts of caps/client name
- *
- * Now for example we need to lookup icon for caps node "psiplus.com". The most still mathing item here is "psi",
- * (psi+ won't match because psiplus.com doesn't start with psi+). And we don't have anything like "psip" or "psipl"..
- * So we review just "psi" (all its items consequently)
- * Both items in "psi" have clarification list. For the first item we take its clarification list ["fork", "plus"]
- * and review if any item is in "psiplus.com". The "plus" will be found, so the icon "psi-plus" will be returned.
- *
- * Note: It's quite regular for caps node to start with "https" but current client_icons.txt almost doesn't have
- * such records. It just means it heavily rely on detected client names instead of caps.
- * Client name from its side maybe taken from caps node when there is not other way to detect.
- * Example:
- * caps node = https://www.psi-im.org/helloworld/caps
- * resulting client name = psi-im.org/helloworld
+ * === How to add new icons ===
+ * 1. Filter the XML console by the contact's full JID. Check the discovery
+ *    response for the software name or <identity name="...">. If discovery
+ *    was cached, inspect the <c node="..."> in the contact's presence.
+ * 2. Choose a distinctive lowercase prefix (e.g. "theclient") and add
+ *    "theclient theclient" to client_icons.txt. For shared prefixes use
+ *    a distinguishing substring, e.g. "theclient theclient#edition".
+ * 3. Add the matching clients/theclient icon to the appropriate pack.
+ *    Keep the bundled set small. Larger packs live in the resources repo.
+ *    For bundled icons update icondef.xml and iconsets.qrc as well.
  */
-typedef QMap<QString, QList<ClientIconCheck>> ClientIconMap;
 
 //----------------------------------------------------------------------------
 // PsiIconset
@@ -92,15 +88,15 @@ private:
 
 public:
     Iconset                system, moods, clients, activities, affiliations;
-    ClientIconMap          client2icon;
+    ClientIconRules::Map   client2icon;
     QString                cur_system, cur_status, cur_moods, cur_clients, cur_activity, cur_affiliations;
     QStringList            cur_emoticons;
     QMap<QString, QString> cur_service_status;
     QMap<QString, QString> cur_custom_status;
     struct StatusIconsets {
         struct IconsetItem {
-            QRegExp regexp;
-            QString iconset;
+            QRegularExpression regexp;
+            QString            iconset;
         };
         bool               useServicesIcons = false;
         QList<IconsetItem> list;
@@ -109,10 +105,11 @@ public:
 
     Private(PsiIconset *_psi) { psi = _psi; }
 
-    QString iconsetPath(QString name, Iconset::Format format = Iconset::Format::Psi)
+    QString iconsetPath(QString name, Iconset::Format format = Iconset::Format::Psi, bool silent = false)
     {
         if (format == Iconset::Format::Psi) {
-            for (const QString &d : ApplicationInfo::dataDirs()) {
+            const auto &dataDirs = ApplicationInfo::dataDirs();
+            for (const QString &d : dataDirs) {
                 QString   fileName = d + "/iconsets/" + name;
                 QFileInfo fi(fileName);
                 if (fi.exists()) {
@@ -120,9 +117,9 @@ public:
                 }
             }
         } else if (format == Iconset::Format::KdeEmoticons) {
-            for (const QString &d :
-                 QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, QLatin1String("emoticons"),
-                                           QStandardPaths::LocateDirectory)) {
+            const auto &dataDirs = QStandardPaths::locateAll(
+                QStandardPaths::GenericDataLocation, QLatin1String("emoticons"), QStandardPaths::LocateDirectory);
+            for (const QString &d : dataDirs) {
                 QString   fileName = d + "/" + name;
                 QFileInfo fi(fileName);
                 if (fi.exists()) {
@@ -131,7 +128,9 @@ public:
             }
         }
 
-        qWarning("PsiIconset::Private::iconsetPath(\"%s\"): not found", qPrintable(name));
+        if (!silent) {
+            qWarning("PsiIconset::Private::iconsetPath(\"%s\"): not found", qPrintable(name));
+        }
         return QString();
     }
 
@@ -143,37 +142,24 @@ public:
         }
     }
 
-    void loadIconset(Iconset *to, Iconset *from)
+    void loadIconset(Iconset &to, const Iconset &from)
     {
-        if (!to) {
-            qWarning("PsiIconset::loadIconset(): 'to' iconset is NULL!");
-            if (from)
-                qWarning("from->name() = '%s'", qPrintable(from->name()));
-            return;
-        }
-        if (!from) {
-            qWarning("PsiIconset::loadIconset(): 'from' iconset is NULL!");
-            if (to)
-                qWarning("to->name() = '%s'", qPrintable(to->name()));
-            return;
-        }
-
-        QListIterator<PsiIcon *> it = from->iterator();
+        QListIterator<PsiIcon *> it = from.iterator();
         while (it.hasNext()) {
             PsiIcon *icon = it.next();
 
             if (icon && !icon->name().isEmpty()) {
-                PsiIcon *toIcon = const_cast<PsiIcon *>(to->icon(icon->name()));
+                PsiIcon *toIcon = const_cast<PsiIcon *>(to.icon(icon->name()));
                 if (toIcon) {
                     bool b  = toIcon->blockSignals(true);
                     *toIcon = *icon;
                     toIcon->blockSignals(b);
                 } else
-                    to->setIcon(icon->name(), *icon);
+                    to.setIcon(icon->name(), *icon);
             }
         }
 
-        to->setInformation(*from);
+        to.setInformation(from);
     }
 
     PsiIcon *jid2icon(const Jid &jid, const QString &iconName)
@@ -183,11 +169,12 @@ public:
 
         // second level -- transport icon
         if (jid.node().isEmpty() || status_icons.useServicesIcons) {
-            for (const StatusIconsets::IconsetItem &item : status_icons.list) {
-                if (item.regexp.isEmpty() ? jid.node().isEmpty() : (item.regexp.indexIn(jid.domain()) != -1)) {
-                    const Iconset *is = psi->roster.value(item.iconset);
-                    if (is) {
-                        PsiIcon *i = const_cast<PsiIcon *>(is->icon(iconName));
+            for (const StatusIconsets::IconsetItem &item : std::as_const(status_icons.list)) {
+                if (item.regexp.pattern().isEmpty() ? jid.node().isEmpty()
+                                                    : (item.regexp.match(jid.domain()).hasMatch())) {
+                    auto isIt = psi->roster.find(item.iconset);
+                    if (isIt != psi->roster.end()) {
+                        PsiIcon *i = const_cast<PsiIcon *>(isIt->icon(iconName));
                         if (i) {
                             icon = i;
                             break;
@@ -198,11 +185,11 @@ public:
         }
 
         // third level -- custom icons
-        for (const StatusIconsets::IconsetItem &item : status_icons.customList) {
-            if (item.regexp.indexIn(jid.bare()) != -1) {
-                const Iconset *is = psi->roster.value(item.iconset);
-                if (is) {
-                    PsiIcon *i = const_cast<PsiIcon *>(is->icon(iconName));
+        for (const StatusIconsets::IconsetItem &item : std::as_const(status_icons.customList)) {
+            if (item.regexp.match(jid.bare()).hasMatch()) {
+                auto isIt = psi->roster.find(item.iconset);
+                if (isIt != psi->roster.end()) {
+                    PsiIcon *i = const_cast<PsiIcon *>(isIt->icon(iconName));
                     if (i) {
                         icon = i;
                         break;
@@ -217,33 +204,34 @@ public:
     Iconset systemIconset(bool *ok)
     {
         Iconset def;
-        *ok = def.load(":/iconsets/system/default");
+        *ok = DefaultIconset::loadSystem(def, ApplicationInfo::sname());
 
         if (PsiOptions::instance()->getOption("options.iconsets.system").toString() != "default") {
             Iconset is;
             is.load(iconsetPath("system/" + PsiOptions::instance()->getOption("options.iconsets.system").toString()));
 
-            loadIconset(&def, &is);
+            loadIconset(def, is);
         }
 
+        DefaultIconset::addLegacyLogoAliases(def);
         stripFirstAnimFrame(def);
 
         return def;
     }
 
-    Iconset *defaultRosterIconset(bool *ok)
+    Iconset defaultRosterIconset(bool *ok)
     {
-        Iconset *def = new Iconset;
-        *ok          = def->load(":/iconsets/roster/default");
+        Iconset def;
+        *ok = def.load(":/iconsets/roster/default");
 
         if (PsiOptions::instance()->getOption("options.iconsets.status").toString() != "default") {
             Iconset is;
             is.load(iconsetPath("roster/" + PsiOptions::instance()->getOption("options.iconsets.status").toString()));
 
-            loadIconset(def, &is);
+            loadIconset(def, is);
         }
 
-        stripFirstAnimFrame(*def);
+        stripFirstAnimFrame(def);
 
         return def;
     }
@@ -257,7 +245,7 @@ public:
             Iconset is;
             is.load(iconsetPath("moods/" + PsiOptions::instance()->getOption("options.iconsets.moods").toString()));
 
-            loadIconset(&def, &is);
+            loadIconset(def, is);
         }
 
         stripFirstAnimFrame(def);
@@ -275,7 +263,7 @@ public:
             is.load(iconsetPath("activities/"
                                 + PsiOptions::instance()->getOption("options.iconsets.activities").toString()));
 
-            loadIconset(&def, &is);
+            loadIconset(def, is);
         }
 
         stripFirstAnimFrame(def);
@@ -292,7 +280,7 @@ public:
             Iconset is;
             is.load(iconsetPath("clients/" + PsiOptions::instance()->getOption("options.iconsets.clients").toString()));
 
-            loadIconset(&def, &is);
+            loadIconset(def, is);
         }
 
         stripFirstAnimFrame(def);
@@ -310,7 +298,7 @@ public:
             is.load(iconsetPath("affiliations/"
                                 + PsiOptions::instance()->getOption("options.iconsets.affiliations").toString()));
 
-            loadIconset(&def, &is);
+            loadIconset(def, is);
         }
 
         stripFirstAnimFrame(def);
@@ -318,26 +306,28 @@ public:
         return def;
     }
 
-    QList<Iconset *> emoticons()
+    QList<Iconset> emoticons()
     {
-        QList<Iconset *> emo;
+        QList<Iconset> emo;
 
         const auto names = PsiOptions::instance()->getOption("options.iconsets.emoticons").toStringList();
         for (const QString &name : names) {
-            Iconset *is = new Iconset;
-            if (is->load(iconsetPath("emoticons/" + name))) {
-                // PsiIconset::removeAnimation(is);
-                is->addToFactory();
-                emo.append(is);
-                continue;
+            auto isPath = iconsetPath("emoticons/" + name, Iconset::Format::Psi, true);
+
+            if (!isPath.isEmpty()) {
+                Iconset is;
+                if (is.load(iconsetPath("emoticons/" + name))) {
+                    is.addToFactory();
+                    emo.append(is);
+                    continue;
+                }
             }
-            delete is;
-            is = new Iconset;
-            if (is->load(iconsetPath(name, Iconset::Format::KdeEmoticons), Iconset::Format::KdeEmoticons)) {
-                is->addToFactory();
+
+            Iconset is;
+            if (is.load(iconsetPath(name, Iconset::Format::KdeEmoticons), Iconset::Format::KdeEmoticons)) {
+                is.addToFactory();
                 emo.append(is);
-            } else
-                delete is;
+            }
         }
 
         return emo;
@@ -373,7 +363,7 @@ bool PsiIconset::loadSystem()
             emit systemIconsSizeChanged(sys.iconSize());
         }
 
-        d->loadIconset(&d->system, &sys);
+        d->loadIconset(d->system, sys);
 
         // d->system = d->systemIconset();
         d->system.addToFactory();
@@ -387,13 +377,12 @@ bool PsiIconset::loadSystem()
 bool PsiIconset::loadRoster()
 {
     // load roster
-    qDeleteAll(roster);
     roster.clear();
 
     // default roster iconset
-    bool     ok;
-    Iconset *def = d->defaultRosterIconset(&ok);
-    def->addToFactory();
+    bool    ok;
+    Iconset def = d->defaultRosterIconset(&ok);
+    def.addToFactory();
     roster.insert(PsiOptions::instance()->getOption("options.iconsets.status").toString(), def);
 
     d->cur_status = PsiOptions::instance()->getOption("options.iconsets.status").toString();
@@ -402,9 +391,10 @@ bool PsiIconset::loadRoster()
     QSet<QString> rosterIconsets;
     d->cur_service_status.clear();
 
-    for (QVariant service : PsiOptions::instance()->mapKeyList("options.iconsets.service-status")) {
+    const auto &services = PsiOptions::instance()->mapKeyList("options.iconsets.service-status");
+    for (const QVariant &service : services) {
         QString val = PsiOptions::instance()
-                          ->getOption(PsiOptions::instance()->mapLookup("options.iconsets.service-status", service)
+                          ->getOption(*PsiOptions::instance()->mapLookup("options.iconsets.service-status", service)
                                       + ".iconset")
                           .toString();
         if (val.isEmpty())
@@ -415,25 +405,23 @@ bool PsiIconset::loadRoster()
 
     QStringList customicons = PsiOptions::instance()->getChildOptionNames("options.iconsets.custom-status", true, true);
     d->cur_custom_status.clear();
-    for (const QString &base : customicons) {
+    for (const QString &base : std::as_const(customicons)) {
         QString regexp  = PsiOptions::instance()->getOption(base + ".regexp").toString();
         QString iconset = PsiOptions::instance()->getOption(base + ".iconset").toString();
         rosterIconsets << iconset;
         d->cur_custom_status.insert(regexp, iconset);
     }
 
-    for (const QString &it2 : rosterIconsets) {
+    for (const QString &it2 : std::as_const(rosterIconsets)) {
         if (it2 == PsiOptions::instance()->getOption("options.iconsets.status").toString()) {
             continue;
         }
 
-        Iconset *is = new Iconset;
-        if (is->load(d->iconsetPath("roster/" + it2))) {
-            is->addToFactory();
-            d->stripFirstAnimFrame(*is);
+        Iconset is;
+        if (is.load(d->iconsetPath("roster/" + it2))) {
+            is.addToFactory();
+            d->stripFirstAnimFrame(is);
             roster.insert(it2, is);
-        } else {
-            delete is;
         }
     }
 
@@ -444,13 +432,13 @@ void PsiIconset::loadEmoticons()
 {
     QStringList cur_emoticons = PsiOptions::instance()->getOption("options.iconsets.emoticons").toStringList();
     if (d->cur_emoticons != cur_emoticons) {
-        qDeleteAll(emoticons);
         emoticons.clear();
         emoticons = d->emoticons();
 
         d->cur_emoticons = cur_emoticons;
         emit emoticonsChanged();
-    }
+    } else if (cur_emoticons.isEmpty()) // enable emoji font emoticons
+        emit emoticonsChanged();
 }
 
 bool PsiIconset::loadMoods()
@@ -459,7 +447,7 @@ bool PsiIconset::loadMoods()
     QString cur_moods = PsiOptions::instance()->getOption("options.iconsets.moods").toString();
     if (d->cur_moods != cur_moods) {
         Iconset moods = d->moodsIconset(&ok);
-        d->loadIconset(&d->moods, &moods);
+        d->loadIconset(d->moods, moods);
         d->moods.addToFactory();
 
         d->cur_moods = cur_moods;
@@ -474,7 +462,7 @@ bool PsiIconset::loadActivity()
     QString cur_activity = PsiOptions::instance()->getOption("options.iconsets.activities").toString();
     if (d->cur_activity != cur_activity) {
         Iconset activities = d->activityIconset(&ok);
-        d->loadIconset(&d->activities, &activities);
+        d->loadIconset(d->activities, activities);
         d->activities.addToFactory();
 
         d->cur_activity = cur_activity;
@@ -489,7 +477,7 @@ bool PsiIconset::loadClients()
     QString cur_clients = PsiOptions::instance()->getOption("options.iconsets.clients").toString();
     if (d->cur_clients != cur_clients) {
         Iconset clients = d->clientsIconset(&ok);
-        d->loadIconset(&d->clients, &clients);
+        d->loadIconset(d->clients, clients);
         d->clients.addToFactory();
 
         QSet<QString> iconNames;
@@ -498,65 +486,20 @@ bool PsiIconset::loadClients()
             iconNames.insert(it.next()->name().section('/', 1, 1));
         }
 
-        ClientIconMap cm; // start part, spec[spec2[spec3]]
+        ClientIconRules::Map cm;
 
         auto readClientsDesc = [&](const QString &filePath) {
-            QFile capsConv(filePath);
-            /* file format: <icon res name> <left_part_of_cap1#inside1#inside2>,<left_part_of_cap2>
-                next line the same.
-            */
-            if (!capsConv.open(QIODevice::ReadOnly))
+            QStringList lines = FileUtil::readFileLines(filePath);
+            if (lines.isEmpty())
                 return false;
-
-            QTextStream stream(&capsConv);
-
-            QString line;
-            while (!(line = stream.readLine()).isNull()) {
-                line             = line.trimmed();
-                QString iconName = line.section(QLatin1Char(' '), 0, 0);
-                if (iconName.isEmpty() || !iconNames.contains(iconName)) {
-                    continue;
-                }
-                ClientIconCheck ic   = { iconName, QStringList() };
-                QString         caps = line.mid(iconName.length());
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-                for (const QString &c : caps.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-#else
-                for (const QString &c : caps.split(QLatin1Char(','), QString::SkipEmptyParts)) {
-#endif
-                    QString ct = c.trimmed();
-                    if (ct.length()) {
-                        QStringList spec = ct.split('#');
-                        if (spec.size() > 1) {
-                            ic.inside = spec.mid(1);
-                        } else {
-                            ic.inside.clear();
-                        }
-                        ClientIconMap::Iterator it = cm.find(spec[0]);
-                        if (it == cm.end()) {
-                            cm.insert(spec[0], QList<ClientIconCheck>() << ic);
-                        } else {
-                            it.value().append(ic);
-                        }
-                    }
-                }
-            }
-
-            // do some sorting to keep elements with a lot of # first
-            for (auto &checkList : cm) {
-                std::sort(checkList.begin(), checkList.end(),
-                          [](const auto &a, const auto &b) { return a.inside.size() > b.inside.size(); });
-            }
-
-            /* insert end boundry element to make search implementation simple */
-            cm.insert(QLatin1String("~"), QList<ClientIconCheck>());
+            cm = ClientIconRules::parse(lines, iconNames);
             return true;
         };
 
         auto customPath = PsiOptions::instance()->getOption("options.iconsets.clients-capsfile").toString();
         if (customPath.isEmpty() || !readClientsDesc(customPath)) {
             QStringList dirs = ApplicationInfo::dataDirs();
-            for (const auto &dataDir : dirs)
+            for (const auto &dataDir : std::as_const(dirs))
                 if (readClientsDesc(dataDir + QLatin1String("/client_icons.txt")))
                     break;
         }
@@ -577,7 +520,7 @@ bool PsiIconset::loadAffiliations()
     QString cur_affiliations = PsiOptions::instance()->getOption("options.iconsets.affiliations").toString();
     if (d->cur_affiliations != cur_affiliations) {
         Iconset affiliations = d->affiliationsIconset(&ok);
-        d->loadIconset(&d->affiliations, &affiliations);
+        d->loadIconset(d->affiliations, affiliations);
         d->affiliations.addToFactory();
 
         d->cur_affiliations = cur_affiliations;
@@ -590,67 +533,53 @@ void PsiIconset::loadStatusIconDefinitions()
 {
     d->status_icons.list.clear();
     d->status_icons.customList.clear();
-    for (const QVariant &serviceV : PsiOptions::instance()->mapKeyList("options.iconsets.service-status")) {
-        QString                                          service = serviceV.toString();
-        PsiIconset::Private::StatusIconsets::IconsetItem item;
-        bool                                             find = true;
-        if (service == "aim")
-            item.regexp = QRegExp("^aim");
-        else if (service == "disk")
-            item.regexp = QRegExp("^disk");
-        else if (service == "gadugadu")
-            item.regexp = QRegExp("^gg");
-        else if (service == "icq")
-            item.regexp = QRegExp("^icq|^jit");
-        else if (service == "irc")
-            item.regexp = QRegExp("^irc");
-        else if (service == "xmpp")
-            item.regexp = QRegExp("^j2j|^xmpp\\.[a-z1-9]+\\..*");
-        else if (service == "mrim")
-            item.regexp = QRegExp("^mrim");
-        else if (service == "msn")
-            item.regexp = QRegExp("^msn");
-        else if (service == "muc")
-            item.regexp = QRegExp("^conference|^rooms");
-        else if (service == "rss")
-            item.regexp = QRegExp("^rss");
-        else if (service == "sms")
-            item.regexp = QRegExp("^sms");
-        else if (service == "smtp")
-            item.regexp = QRegExp("^smtp");
-        else if (service == "vkontakte")
-            item.regexp = QRegExp("^vk.com|^vkontakte|^vk-t");
-        else if (service == "weather")
-            item.regexp = QRegExp("^weather|^gism");
-        else if (service == "yahoo")
-            item.regexp = QRegExp("^yahoo");
-        else
-            find = false;
 
-        if (find) {
-            item.iconset = PsiOptions::instance()
-                               ->getOption(PsiOptions::instance()->mapLookup("options.iconsets.service-status", service)
-                                           + ".iconset")
-                               .toString();
-            d->status_icons.list.append(item);
+    auto *options = PsiOptions::instance();
+    // Map known service names to their regex patterns to eliminate branching overhead and simplify maintenance
+    static const QHash<QString, QString> servicePatterns = {
+        { "disk", "^disk" },
+        { "gadugadu", "^gg" },
+        { "telegram", "^telegram" },
+        { "irc", "^irc" },
+        { "xmpp", "^j2j|^xmpp\\.[a-z1-9]+\\..*" },
+        { "muc", "^conference|^rooms" },
+        { "rss", "^rss" },
+        { "sms", "^sms" },
+        { "smtp", "^smtp" },
+        { "vkontakte", "^vk.com|^vkontakte|^vk-t" },
+        { "weather", "^weather|^gism" }
+    };
+
+    const auto &servicesV = options->mapKeyList("options.iconsets.service-status");
+    for (const QVariant &serviceV : servicesV) {
+        const QString service = serviceV.toString();
+        const auto    patternIt = servicePatterns.constFind(service);
+        if (patternIt != servicePatterns.constEnd()) {
+            auto mapPath = options->mapLookup("options.iconsets.service-status", service);
+            if (mapPath) {
+                PsiIconset::Private::StatusIconsets::IconsetItem item;
+                item.regexp  = QRegularExpression(patternIt.value());
+                item.iconset = options->getOption(*mapPath + ".iconset").toString();
+                d->status_icons.list.append(item);
+            }
         }
     }
+
     // default transport icon set
-    if (PsiOptions::instance()->mapKeyList("options.iconsets.service-status").contains("transport")) {
+    auto transportMapOptionsPath = options->mapLookup("options.iconsets.service-status", "transport");
+    if (transportMapOptionsPath) {
         PsiIconset::Private::StatusIconsets::IconsetItem item;
-        item.iconset = PsiOptions::instance()
-                           ->getOption(PsiOptions::instance()->mapLookup("options.iconsets.service-status", "transport")
-                                       + ".iconset")
-                           .toString();
+        item.iconset = options->getOption(*transportMapOptionsPath + ".iconset").toString();
         d->status_icons.list.append(item);
     }
+
     // custom icon sets
-    foreach (const QString &base,
-             PsiOptions::instance()->getChildOptionNames("options.iconsets.custom-status", true, true)) {
+    const auto customStatusNames = options->getChildOptionNames("options.iconsets.custom-status", true, true);
+    for (const QString &base : customStatusNames) {
         PsiIconset::Private::StatusIconsets::IconsetItem item;
-        item.regexp = QRegExp(PsiOptions::instance()->getOption(base + ".regexp").toString());
+        item.regexp = QRegularExpression(options->getOption(base + ".regexp").toString());
         if (item.regexp.isValid()) {
-            item.iconset = PsiOptions::instance()->getOption(base + ".iconset").toString();
+            item.iconset = options->getOption(base + ".iconset").toString();
             d->status_icons.customList.append(item);
         }
     }
@@ -707,27 +636,27 @@ void PsiIconset::reloadRoster()
     QString cur_status = PsiOptions::instance()->getOption("options.iconsets.status").toString();
     // default roster iconset
     if (d->cur_status != cur_status) {
-        Iconset *newDef = d->defaultRosterIconset(&ok);
-        Iconset *oldDef = roster[d->cur_status];
+        Iconset newDef = d->defaultRosterIconset(&ok);
+        Iconset oldDef = roster[d->cur_status];
 
-        if (oldDef->iconSize() != newDef->iconSize())
-            emit rosterIconsSizeChanged(newDef->iconSize());
+        if (oldDef.iconSize() != newDef.iconSize())
+            emit rosterIconsSizeChanged(newDef.iconSize());
 
         d->loadIconset(oldDef, newDef);
 
         roster.remove(d->cur_status);
 
         roster.insert(cur_status, oldDef);
-        delete newDef;
         d->cur_status = cur_status;
     }
 
     QMap<QString, QString> cur_service_status;
     QMap<QString, QString> cur_custom_status;
 
-    for (QVariant service : PsiOptions::instance()->mapKeyList("options.iconsets.service-status")) {
+    const auto &services = PsiOptions::instance()->mapKeyList("options.iconsets.service-status");
+    for (const QVariant &service : services) {
         QString val = PsiOptions::instance()
-                          ->getOption(PsiOptions::instance()->mapLookup("options.iconsets.service-status", service)
+                          ->getOption(*PsiOptions::instance()->mapLookup("options.iconsets.service-status", service)
                                       + ".iconset")
                           .toString();
         if (val.isEmpty())
@@ -736,7 +665,7 @@ void PsiIconset::reloadRoster()
     }
 
     QStringList customicons = PsiOptions::instance()->getChildOptionNames("options.iconsets.custom-status", true, true);
-    for (const QString &base : customicons) {
+    for (const QString &base : std::as_const(customicons)) {
         QString regexp  = PsiOptions::instance()->getOption(base + ".regexp").toString();
         QString iconset = PsiOptions::instance()->getOption(base + ".iconset").toString();
         cur_custom_status.insert(regexp, iconset);
@@ -761,26 +690,25 @@ void PsiIconset::reloadRoster()
             if (*it2 == PsiOptions::instance()->getOption("options.iconsets.status").toString())
                 continue;
 
-            Iconset *is = new Iconset;
-            if (is->load(d->iconsetPath("roster/" + *it2))) {
-                d->stripFirstAnimFrame(*is);
-                Iconset *oldis = roster[*it2];
+            Iconset is;
+            if (is.load(d->iconsetPath("roster/" + *it2))) {
+                d->stripFirstAnimFrame(is);
+                auto oldisIt = roster.find(*it2);
 
-                if (oldis)
-                    d->loadIconset(oldis, is);
+                if (oldisIt != roster.end())
+                    d->loadIconset(oldisIt.value(), is);
                 else {
-                    is->addToFactory();
+                    is.addToFactory();
                     roster.insert(*it2, is);
                 }
-            } else
-                delete is;
+            }
         }
 
         bool clear = false;
         while (!clear) {
             clear = true;
 
-            QMutableHashIterator<QString, Iconset *> it3(roster);
+            QMutableHashIterator<QString, Iconset> it3(roster);
             while (it3.hasNext()) {
                 it3.next();
                 QString name = it3.key();
@@ -789,7 +717,6 @@ void PsiIconset::reloadRoster()
 
                 if (!rosterIconsets.contains(name)) {
                     // remove redundant iconset
-                    delete roster[name];
                     it3.remove();
                     clear = false;
                     break;
@@ -807,12 +734,12 @@ PsiIcon *PsiIconset::event2icon(const PsiEvent::Ptr &e)
     QString icon;
     if (e->type() == PsiEvent::Message) {
         MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-        const Message &   m  = me->message();
-        if (m.type() == "headline")
+        const Message     dm = me->message().displayMessage();
+        if (dm.type() == Message::Type::Headline)
             icon = "psi/headline";
-        else if (m.type() == "chat" || m.type() == "groupchat")
+        else if (dm.type() == Message::Type::Chat || dm.type() == Message::Type::Groupchat)
             icon = "psi/chat";
-        else if (m.type() == "error")
+        else if (dm.type() == Message::Type::Error)
             icon = "psi/system";
         else
             icon = "psi/message";
@@ -829,47 +756,31 @@ PsiIcon *PsiIconset::event2icon(const PsiEvent::Ptr &e)
 
 QString status2name(int s)
 {
-    QString name;
     switch (s) {
     case STATUS_OFFLINE:
-        name = "status/offline";
-        break;
+        return QStringLiteral("status/offline");
     case STATUS_AWAY:
-        name = "status/away";
-        break;
+        return QStringLiteral("status/away");
     case STATUS_XA:
-        name = "status/xa";
-        break;
+        return QStringLiteral("status/xa");
     case STATUS_DND:
-        name = "status/dnd";
-        break;
+        return QStringLiteral("status/dnd");
     case STATUS_INVISIBLE:
-        name = "status/invisible";
-        break;
+        return QStringLiteral("status/invisible");
     case STATUS_CHAT:
-        name = "status/chat";
-        break;
-
+        return QStringLiteral("status/chat");
     case STATUS_ASK:
-        name = "status/ask";
-        break;
+        return QStringLiteral("status/ask");
     case STATUS_NOAUTH:
-        name = "status/noauth";
-        break;
+        return QStringLiteral("status/noauth");
     case STATUS_ERROR:
-        name = "status/error";
-        break;
-
-    case -1:
-        name = "psi/connect";
-        break;
-
+        return QStringLiteral("status/error");
+    case STATUS_CONNECT:
+        return QStringLiteral("psi/connect");
     case STATUS_ONLINE:
     default:
-        name = "status/online";
+        return QStringLiteral("status/online");
     }
-
-    return name;
 }
 
 PsiIcon *PsiIconset::statusPtr(int s) { return const_cast<PsiIcon *>(IconsetFactory::iconPtr(status2name(s))); }
@@ -886,18 +797,18 @@ PsiIcon *PsiIconset::statusPtr(const XMPP::Status &s) { return statusPtr(makeSTA
 
 PsiIcon PsiIconset::status(const XMPP::Status &s) { return status(makeSTATUS(s)); }
 
-PsiIcon *PsiIconset::transportStatusPtr(QString name, int s)
+const PsiIcon *PsiIconset::transportStatusPtr(QString name, int s)
 {
-    PsiIcon *icon = nullptr;
+    const PsiIcon *icon = nullptr;
 
     QVariantList serviceicons = PsiOptions::instance()->mapKeyList("options.iconsets.service-status");
     if (serviceicons.contains(name)) {
-        const Iconset *is = roster.value(
+        auto it = roster.find(
             PsiOptions::instance()
-                ->getOption(PsiOptions::instance()->mapLookup("options.iconsets.service-status", name) + ".iconset")
+                ->getOption(*PsiOptions::instance()->mapLookup("options.iconsets.service-status", name) + ".iconset")
                 .toString());
-        if (is) {
-            icon = const_cast<PsiIcon *>(is->icon(status2name(s)));
+        if (it != roster.end()) {
+            icon = it->icon(status2name(s));
         }
     }
 
@@ -907,25 +818,25 @@ PsiIcon *PsiIconset::transportStatusPtr(QString name, int s)
     return icon;
 }
 
-PsiIcon *PsiIconset::transportStatusPtr(QString name, const XMPP::Status &s)
+const PsiIcon *PsiIconset::transportStatusPtr(QString name, const XMPP::Status &s)
 {
     return transportStatusPtr(name, makeSTATUS(s));
 }
 
 PsiIcon PsiIconset::transportStatus(QString name, int s)
 {
-    PsiIcon *icon = transportStatusPtr(name, s);
+    auto icon = transportStatusPtr(name, s);
     if (icon)
         return *icon;
-    return PsiIcon();
+    return {};
 }
 
 PsiIcon PsiIconset::transportStatus(QString name, const XMPP::Status &s)
 {
-    PsiIcon *icon = transportStatusPtr(name, s);
+    auto icon = transportStatusPtr(name, s);
     if (icon)
         return *icon;
-    return PsiIcon();
+    return {};
 }
 
 PsiIcon *PsiIconset::statusPtr(const XMPP::Jid &jid, int s) { return d->jid2icon(jid, status2name(s)); }
@@ -984,51 +895,17 @@ PsiIcon PsiIconset::status(UserListItem *u)
 
 const Iconset &PsiIconset::system() const { return d->system; }
 
-void PsiIconset::stripFirstAnimFrame(Iconset *is)
-{
-    if (is)
-        d->stripFirstAnimFrame(*is);
-}
+void PsiIconset::stripFirstAnimFrame(Iconset &is) { d->stripFirstAnimFrame(is); }
 
-void PsiIconset::removeAnimation(Iconset *is)
+void PsiIconset::removeAnimation(Iconset &is)
 {
-    if (is) {
-        QListIterator<PsiIcon *> it = is->iterator();
-        while (it.hasNext()) {
-            it.next()->removeAnim(false);
-        }
+    QListIterator<PsiIcon *> it = is.iterator();
+    while (it.hasNext()) {
+        it.next()->removeAnim(false);
     }
 }
 
-QString PsiIconset::caps2client(const QString &name)
-{
-    if (d->client2icon.isEmpty()) {
-        return QString();
-    }
-
-    auto it = d->client2icon.lowerBound(name);
-    // if name starts with found key or with key of previous item
-    if ((it != d->client2icon.constEnd() && name.startsWith(it.key()))
-        || (it != d->client2icon.constBegin() && name.startsWith((--it).key()))) {
-
-        for (const ClientIconCheck &ic : it.value()) {
-            if (ic.inside.isEmpty()) {
-                return ic.icon;
-            }
-            bool matched = true;
-            for (const QString &s : ic.inside) {
-                if (name.indexOf(s, it.key().size()) == -1) {
-                    matched = false;
-                    break;
-                }
-            }
-            if (matched) {
-                return ic.icon;
-            }
-        }
-    }
-    return QString();
-}
+QString PsiIconset::caps2client(const QString &name) { return ClientIconRules::match(d->client2icon, name); }
 
 PsiIconset *PsiIconset::instance()
 {

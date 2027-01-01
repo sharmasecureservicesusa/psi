@@ -17,6 +17,7 @@
  *
  */
 
+#include "schemepalette.h"
 #include <QColor>
 #include <QHash>
 #include <QObject>
@@ -35,9 +36,15 @@ public:
 class ColorOpt : public QObject {
     Q_OBJECT
 public:
-    static ColorOpt *   instance();
+    static ColorOpt    *instance();
+    static QString      paletteName();
+    QPalette            desktopPalette() const;
+    static QString      optionPath(const QString &logical, const QString &scheme = {});
     QColor              color(const QString &opt, const QColor &defaultColor = QColor()) const;
     QPalette::ColorRole colorRole(const QString &opt) const;
+    static bool         compatibleColors(const QColor &foreground, const QColor &background);
+    static QColor       ensureContrast(const QColor &foreground, const QColor &background, const QColor &fallback);
+    static QColor       adaptBackground(const QColor &background, const QPalette &palette);
 
 signals:
     void changed(const QString &opt);
@@ -50,8 +57,12 @@ public slots:
 
 private slots:
     void optionChanged(const QString &opt);
+    void reloadPalette();
 
 private:
-    static QScopedPointer<ColorOpt> instance_;
-    QHash<QString, ColorData>       colors;
+    void scheduleWidgetPalette();
+    SchemePalette palette_;
+    bool pending_ = false;
+    static std::unique_ptr<ColorOpt> instance_;
+    QHash<QString, ColorData>        colors;
 };

@@ -24,7 +24,7 @@
 #include "psioptions.h"
 #include "ui_opt_popups.h"
 
-//#include <QHBoxLayout>
+// #include <QHBoxLayout>
 #include <QRadioButton>
 
 class OptPopupsUI : public QWidget, public Ui::OptPopups {
@@ -77,7 +77,7 @@ void OptionsTabPopups::applyOptions()
                  QVariant(d->ck_everyMucMessage->isChecked()));
 
     auto spinBoxes = d->sa_durations->widget()->findChildren<QSpinBox *>(QString(), Qt::FindDirectChildrenOnly);
-    for (auto sb : spinBoxes) {
+    for (auto sb : std::as_const(spinBoxes)) {
         const QString oName = sb->property("name").toString();
         const QString oPath = sb->property("path").toString();
         const int     value = sb->value();
@@ -128,7 +128,7 @@ void OptionsTabPopups::restoreOptions()
     d->ck_everyMucMessage->setChecked(
         o->getOption("options.ui.notifications.passive-popups.notify-every-muc-message").toBool());
 
-    QWidget *    areaWidget = new QWidget(w);
+    QWidget     *areaWidget = new QWidget(w);
     QVBoxLayout *vBox       = new QVBoxLayout(areaWidget);
     for (const QString &option : popup_->optionsNamesList()) {
         QHBoxLayout *l = new QHBoxLayout;
@@ -149,7 +149,8 @@ void OptionsTabPopups::restoreOptions()
     qDeleteAll(d->gb_type->children());
     QHBoxLayout *l = new QHBoxLayout(d->gb_type);
 
-    for (const QString &type_ : popup_->availableTypes()) {
+    const auto &types_ = popup_->availableTypes();
+    for (const QString &type_ : types_) {
         QRadioButton *rb = new QRadioButton(type_);
         rb->setObjectName(type_);
         d->gb_type->layout()->addWidget(rb);

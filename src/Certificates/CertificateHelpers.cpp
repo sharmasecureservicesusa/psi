@@ -33,33 +33,33 @@ using namespace QCA;
 CertificateCollection CertificateHelpers::allCertificates(const QStringList &storeDirs)
 {
     CertificateCollection certs(systemStore());
-    for (QStringList::ConstIterator s = storeDirs.begin(); s != storeDirs.end(); ++s) {
-        QDir store(*s);
+    for (const auto &s : storeDirs) {
+        QDir store(s);
 
         // Read in PEM certificates
         store.setNameFilters(QStringList("*.crt") + QStringList("*.pem"));
         QStringList cert_files = store.entryList();
-        for (QStringList::ConstIterator c = cert_files.begin(); c != cert_files.end(); ++c) {
+        for (const auto &c : std::as_const(cert_files)) {
             // qDebug() << "certutil.cpp: Reading " << store.filePath(*c);
             ConvertResult result;
-            Certificate   cert = Certificate::fromPEMFile(store.filePath(*c), &result);
+            Certificate   cert = Certificate::fromPEMFile(store.filePath(c), &result);
             if (result == ConvertGood) {
                 certs.addCertificate(cert);
             } else {
-                qWarning() << QString("certutil.cpp: Invalid PEM certificate: %1").arg(store.filePath(*c));
+                qWarning() << QString("certutil.cpp: Invalid PEM certificate: %1").arg(store.filePath(c));
             }
         }
 
         // Read in old XML format certificates (DEPRECATED)
         store.setNameFilters(QStringList("*.xml"));
         cert_files = store.entryList();
-        for (QStringList::ConstIterator it = cert_files.begin(); it != cert_files.end(); ++it) {
-            qWarning() << "Loading certificate in obsolete XML format: " << store.filePath(*it);
-            QFile f(store.filePath(*it));
+        for (const auto &cf : std::as_const(cert_files)) {
+            qWarning() << "Loading certificate in obsolete XML format: " << store.filePath(cf);
+            QFile f(store.filePath(cf));
             if (!f.open(QIODevice::ReadOnly))
                 continue;
             QDomDocument doc;
-            bool         ok = doc.setContent(&f);
+            bool         ok = bool(doc.setContent(&f));
             f.close();
             if (!ok)
                 continue;
@@ -77,7 +77,7 @@ CertificateCollection CertificateHelpers::allCertificates(const QStringList &sto
                     if (result == ConvertGood) {
                         certs.addCertificate(cert);
                     } else {
-                        qWarning() << "certutil.cpp: Invalid XML certificate: %1" << store.filePath(*it);
+                        qWarning() << "certutil.cpp: Invalid XML certificate: %1" << store.filePath(cf);
                     }
                 }
             }
@@ -156,6 +156,22 @@ QString CertificateHelpers::resultToString(int result, QCA::Validity validity)
 }
 
 // shared by PsiAccount and MiniClient
+QCA::TLS::IdentityResult CertificateHelpers::identityResult(QCA::TLS *tls, XMPP::QCATLSHandler *tlsHandler)
+{
+#ifdef IRIS_HAS_XMPP_TLS_IDENTITY
+    Q_UNUSED(tls)
+    return tlsHandler->peerIdentityResult();
+#else
+    const auto result = tls->peerIdentityResult();
+    // Passing the service domain for SNI also enables QCA's DNS name check.
+    // Iris additionally understands id-on-xmppAddr. Only delegate the name
+    // decision after QCA has validated the certificate chain.
+    if ((result == QCA::TLS::Valid || result == QCA::TLS::HostMismatch) && tlsHandler->XMPPCertCheck())
+        return tlsHandler->certMatchesHostname() ? QCA::TLS::Valid : QCA::TLS::HostMismatch;
+    return result;
+#endif
+}
+
 bool CertificateHelpers::checkCertificate(QCA::TLS *tls, XMPP::QCATLSHandler *tlsHandler, QString &tlsOverrideDomain,
                                           QByteArray &tlsOverrideCert, QObject *canceler, const QString &title,
                                           const QString &host)
@@ -166,17 +182,16 @@ bool CertificateHelpers::checkCertificate(QCA::TLS *tls, XMPP::QCATLSHandler *tl
         return false;
     }
     QCA::Certificate cert   = tls->peerCertificateChain().primary();
-    int              result = tls->peerIdentityResult();
+    int              result = identityResult(tls, tlsHandler);
     QString          hostnameOverrideable;
 
-    if (result == QCA::TLS::Valid && !tlsHandler->certMatchesHostname()) {
+    if (result == QCA::TLS::HostMismatch) {
         QList<QString> lst = cert.subjectInfo().values(QCA::CommonName);
         if (lst.size() == 1) {
             hostnameOverrideable = lst[0];
         }
-        if (lst.size() != 1 || lst[0].isEmpty() || lst[0] != tlsOverrideDomain) {
-            result = QCA::TLS::HostMismatch;
-        }
+        if (!hostnameOverrideable.isEmpty() && hostnameOverrideable == tlsOverrideDomain)
+            result = QCA::TLS::Valid;
     }
 
     // if this cert equals the user trusted certificate, just trust the user's choice.

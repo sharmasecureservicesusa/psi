@@ -28,7 +28,7 @@
  * \brief A common controller class for MPRIS compilant players.
  */
 
-const char *         MPRISTuneController::MPRIS_PREFIX = "org.mpris";
+const char          *MPRISTuneController::MPRIS_PREFIX = "org.mpris";
 static const QString busName                           = "SessionBus";
 
 QDBusArgument &operator<<(QDBusArgument &arg, const PlayerStatus &ps)
@@ -58,7 +58,7 @@ MPRISTuneController::MPRISTuneController() : tuneSent_(false)
     qDBusRegisterMetaType<PlayerStatus>();
     QDBusConnection bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, busName);
     players_            = bus.interface()->registeredServiceNames().value().filter(MPRIS_PREFIX);
-    for (const QString &player : players_) {
+    for (const QString &player : std::as_const(players_)) {
         connectToBus(player);
     }
     bus.connect(QLatin1String("org.freedesktop.DBus"), QLatin1String("/org/freedesktop/DBus"),
@@ -68,7 +68,7 @@ MPRISTuneController::MPRISTuneController() : tuneSent_(false)
 
 MPRISTuneController::~MPRISTuneController()
 {
-    for (const QString &player : players_) {
+    for (const QString &player : std::as_const(players_)) {
         disconnectFromBus(player);
     }
     QDBusConnection(busName).disconnect(QLatin1String("org.freedesktop.DBus"), QLatin1String("/org/freedesktop/DBus"),

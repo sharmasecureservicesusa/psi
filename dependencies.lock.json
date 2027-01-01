@@ -1,0 +1,72 @@
+{
+  "iris": {
+    "minimum_version": "1.6.3"
+  },
+  "psimedia": {
+    "repository": "psi-im/psimedia",
+    "commit": "4a03b63e568630da49320fe8dd75bd6aae3e2517",
+    "release_tag": "v1.2.6"
+  },
+  "qtkeychain": {
+    "tag": "0.17.0",
+    "commit": "875f77d9f61bd97fd84cca47ce3bc71186dfbd09"
+  },
+  "windows_sdks": {
+    "msvc_qt6": {
+      "tag": "windows-sdk-msvc-qt6-v12",
+      "archive": "psi-windows-sdk-msvc-qt6.zip"
+    },
+    "msys2_qt5": {
+      "tag": "windows-sdk-msys2-qt5-v11",
+      "archive": "psi-windows-sdk-msys2-qt5.zip",
+      "archive_x86": "psi-windows-sdk-msys2-qt5-x86.zip",
+      "image": "ghcr.io/psi-im/psi-legacy-mingw64@sha256:fc43f8d5b10b5f069a2fdc4eb68c5fbf90f7540483dde6b9c5507d5faaf0f57d"
+    }
+  },
+  "plugins": {
+    "commit": "15fbbe027630ec6e3e6a9c2df5df2552460fdf72",
+    "release_tag": "1.6.13"
+  },
+  "qt": {
+    "windows_msvc_qt6": "6.12.1"
+  },
+  "translations": {
+    "commit": "5fcdf3547de57f3658987c6e2092e54c971429b5"
+  },
+  "linux_sdks": {
+    "gstreamer_extra_ubuntu_2404_x86_64": {
+      "repository": "psi-im/psimedia",
+      "tag": "gstreamer-sdk-linux-v2",
+      "archive": "gstreamer-extra-ubuntu-24.04-x86_64.tar.xz",
+      "sha256": "5883d117cfb341cf19aeb785d7deac9ede4fa00259761e09e00a8ce6fba70b56",
+      "sources_archive": "gstreamer-extra-ubuntu-24.04-x86_64-sources.tar.xz",
+      "sources_sha256": "c7aa10dc6152ba2e3e2dadc7751aadfea9f6220a69bd39cf49fc76265c6ef454",
+      "gstreamer_version": "1.24.2"
+    }
+  },
+  "macos_sdks": {
+    "gstreamer": {
+      "version": "1.28.9",
+      "architecture": "universal",
+      "sha256": {
+        "gstreamer-1.0": "05d27c8e9b4374bbcf1788cf1604bb4b1a4bdcbdc13bc37b67d3a225c8aa86a6",
+        "gstreamer-1.0-devel": "54e27ccc9af096f7f12cff32b6111b7f1b867d968cb8888e80719ad46a97c777"
+      }
+    },
+    "libsrtp": {
+      "version": "2.8.2",
+      "repository": "https://github.com/cisco/libsrtp.git",
+      "commit": "448c27f9d976330f42f000000d6a0719b63dd073",
+      "crypto_backend": "openssl"
+    },
+    "openssl": {
+      "version": "3.5.10",
+      "revision": "r2",
+      "deployment_target": "14.4",
+      "sha256": {
+        "arm64": "36185ce3c11565fb12537e5f69123520f3102ef0c273c9aeb8cad25b5810e1dc",
+        "x86_64": "4f6691fae89e7f53120c21ef7136500bf22e2eaf34f4949ba0044dec9e3d8986"
+      }
+    }
+  }
+}

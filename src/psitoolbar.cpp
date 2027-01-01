@@ -82,6 +82,11 @@ QString PsiToolBar::base() const { return base_; }
 
 void PsiToolBar::initialize()
 {
+    blockSignals(true);
+    for (auto act : actions()) {
+        removeAction(act);
+    }
+
     PsiOptions *o = PsiOptions::instance();
     if (o->getOption(base_ + ".key").toString().isEmpty()) {
         o->setOption(base_ + ".key", ToolbarPrefs().id);
@@ -91,11 +96,7 @@ void PsiToolBar::initialize()
     setWindowTitle(o->getOption(base_ + ".name").toString());
 
     ActionList actions = actionList_->suitableActions(PsiActionList::Actions_MainWin | PsiActionList::Actions_Common);
-    QList<QString> skipList;
-    skipList << "button_options"
-             << "button_status"
-             << "event_notifier"
-             << "spacer";
+    QList<QString> skipList = { "button_options", "button_status", "spacer" };
 
     const auto actionNames = o->getOption(base_ + ".actions").toStringList();
     for (const QString &actionName : actionNames) {
@@ -117,17 +118,17 @@ void PsiToolBar::initialize()
         }
     }
 
-    if (!PsiOptions::instance()->getOption("options.ui.tabs.grouping").toString().contains('A')) {
-        QMainWindow *mainWindow = dynamic_cast<QMainWindow *>(parentWidget());
-        if (mainWindow) {
-            mainWindow->addToolBar(dockPositionToToolBarArea(Qt3Dock(o->getOption(base_ + ".dock.position").toInt())),
-                                   this);
-            if (o->getOption(base_ + ".dock.nl").toBool())
-                mainWindow->insertToolBarBreak(this);
-        }
+    // All-in-one toolbars live in the roster layout; only toolbars parented
+    // directly to a QMainWindow participate in Qt's docking/state machinery.
+    if (auto *mainWindow = qobject_cast<QMainWindow *>(parentWidget())) {
+        mainWindow->addToolBar(dockPositionToToolBarArea(Qt3Dock(o->getOption(base_ + ".dock.position").toInt())),
+                               this);
+        if (o->getOption(base_ + ".dock.nl").toBool())
+            mainWindow->insertToolBarBreak(this);
     }
 
     updateVisibility();
+    blockSignals(false);
 }
 
 void PsiToolBar::updateVisibility()

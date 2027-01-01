@@ -44,24 +44,22 @@ void SvgIconEngine::paint(QPainter *painter, const QRect &rect, QIcon::Mode mode
 void SvgIconEngine::virtual_hook(int id, void *data)
 {
     switch (id) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     case QIconEngine::AvailableSizesHook:
         reinterpret_cast<AvailableSizesArgument *>(data)->sizes.clear();
         break;
     case QIconEngine::IconNameHook:
         *reinterpret_cast<QString *>(data) = name;
         break;
-#if QT_VERSION >= QT_VERSION_CHECK(5, 7, 0)
+#endif
     case QIconEngine::IsNullHook:
         *reinterpret_cast<bool *>(data) = !(renderer && renderer->isValid());
         break;
-#endif
-#if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
     case QIconEngine::ScaledPixmapHook: {
         auto arg    = reinterpret_cast<ScaledPixmapArgument *>(data);
         arg->pixmap = pixmap(arg->size * arg->scale, arg->mode, arg->state);
         break;
     }
-#endif
     }
 }
 
@@ -87,6 +85,7 @@ QPixmap SvgIconEngine::pixmap(const QSize &size, QIcon::Mode mode, QIcon::State 
         cache.push_back(CacheEntry { QPixmapCache::insert(pm), size });
         if (cache.size() > 5) {
             QPixmapCache::remove(cache.front().key);
+            cache.pop_front();
         }
     };
 
@@ -113,20 +112,12 @@ QPixmap SvgIconEngine::pixmap(const QSize &size, QIcon::Mode mode, QIcon::State 
         auto img = pm.toImage();
         for (int x = 0; x < img.width(); x++) {
             for (int y = 0; y < img.height(); y++) {
-#if QT_VERSION < QT_VERSION_CHECK(5, 6, 0)
-                QColor c = QColor(img.pixel(x, y));
-#else
                 QColor c = img.pixelColor(x, y);
-#endif
-                auto t = c.alpha();
-                auto h = c.hue();
-                auto v = c.value();
+                auto   t = c.alpha();
+                auto   h = c.hue();
+                auto   v = c.value();
                 c.setHsv(h, 0, v, t);
-#if QT_VERSION < QT_VERSION_CHECK(5, 6, 0)
-                img.setPixel(x, y, c.rgba());
-#else
                 img.setPixelColor(x, y, c);
-#endif
             }
         }
         pm = QPixmap::fromImage(img);

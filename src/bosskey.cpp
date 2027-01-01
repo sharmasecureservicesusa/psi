@@ -43,7 +43,7 @@ void BossKey::shortCutActivated()
 void BossKey::doHide()
 {
     QWidgetList l = qApp->topLevelWidgets();
-    for (QWidget *w : l) {
+    for (QWidget *w : std::as_const(l)) {
         w = w->window();
         if (!w->isHidden()) {
             hiddenWidgets_.push_back(QPointer<QWidget>(w));
@@ -73,7 +73,7 @@ void BossKey::doHide()
 
 void BossKey::doShow()
 {
-    for (QPointer<QWidget> p : hiddenWidgets_) {
+    for (QPointer<QWidget> p : std::as_const(hiddenWidgets_)) {
         if (p) {
             p->show();
         }
@@ -85,7 +85,8 @@ void BossKey::doShow()
             ico->show();
         }
     }
-    for (const QString &key : tmpOptions_.keys()) {
+    const auto &keys = tmpOptions_.keys();
+    for (const QString &key : keys) {
         psiOptions->setOption(key, tmpOptions_.value(key));
     }
     tmpOptions_.clear();

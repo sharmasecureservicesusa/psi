@@ -20,14 +20,14 @@
 
 #include "wbnewpath.h"
 
-#include "../sxe/sxesession.h"
+#include <iris/xmpp-im/jingle-sxe-document.h>
 
 #include <QGraphicsScene>
 #include <QPainterPath>
 
 WbNewPath::WbNewPath(QGraphicsScene *s, QPointF startPos, int strokeWidth, const QColor &strokeColor,
-                     const QColor &fillColor) :
-    WbNewItem(s)
+                     const QColor &fillColor, bool straightLine) :
+    WbNewItem(s), startPos_(startPos), straightLine_(straightLine)
 {
     controlPoint_ = nullptr;
 
@@ -52,6 +52,12 @@ WbNewPath::~WbNewPath()
 
 void WbNewPath::parseCursorMove(QPointF newPos)
 {
+    if (straightLine_) {
+        QPainterPath painterpath(startPos_);
+        painterpath.lineTo(newPos);
+        graphicsitem_.setPath(painterpath);
+        return;
+    }
     if (controlPoint_) {
         QPainterPath painterpath = graphicsitem_.path();
         // FIXME: the path should actually go through the "controlPoint_".
@@ -106,7 +112,7 @@ QDomNode WbNewPath::serializeToSvg(QDomDocument *doc)
         }
 
         // add a unique 'id' attribute in anticipation of WbWidget's requirements
-        trimmed.setAttribute("id", "e" + SxeSession::generateUUID());
+        trimmed.setAttribute("id", "e" + XMPP::Jingle::SXE::Document::generateUUID());
     }
 
     return trimmed;

@@ -34,7 +34,7 @@ public:
 //----------------------------------------------------------------------------
 
 OptionsTabApplication::OptionsTabApplication(QObject *parent) :
-    OptionsTab(parent, "application", "", tr("Application"), tr("General application options"), "psi/logo_32")
+    OptionsTab(parent, "application", "", tr("Application"), tr("General application options"), "psi/main")
 {
 #ifdef HAVE_FREEDESKTOP
     configPath_ = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
@@ -54,6 +54,9 @@ QWidget *OptionsTabApplication::widget()
     // docklet
     d->ck_docklet->setToolTip(tr("Makes Psi use a docklet icon, also known as system tray icon."));
 #ifdef Q_OS_WIN
+    connect(d->ck_dockDCstyle, &QCheckBox::toggled, d, [d](bool doubleClick) {
+        d->ck_dockOpenEvent->setEnabled(d->ck_docklet->isChecked() && !doubleClick);
+    });
     d->ck_dockDCstyle->setToolTip(tr("Normally, single-clicking on the Psi docklet icon brings the main window to"
                                      " the foreground.  Check this option if you would rather use a double-click."));
 #else
@@ -63,11 +66,16 @@ QWidget *OptionsTabApplication::widget()
     d->ck_dockToolMW->setToolTip(tr("Prevents Psi from taking up a slot on the taskbar and makes the main "
                                     "window use a small titlebar."));
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     d->gb_docklet->hide();
     d->ck_auto_load->hide();
 #endif
 
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    d->ck_autoDownload->setVisible(haveAutoUpdater_);
+#else
+    d->ck_autoDownload->hide();
+#endif
     if (!haveAutoUpdater_) {
         d->ck_autoUpdate->hide();
     }
@@ -101,7 +109,11 @@ QWidget *OptionsTabApplication::widget()
             d->label->setText(tr("(TCP: %1, UDP: %1-%2)").arg(port).arg(port + 3));
         }
     });
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
     connect(d->ck_docklet, &QCheckBox::stateChanged, this, &OptionsTabApplication::doEnableQuitOnClose);
+#else
+    connect(d->ck_docklet, &QCheckBox::checkStateChanged, this, &OptionsTabApplication::doEnableQuitOnClose);
+#endif
     connect(d->ck_auto_load, &QCheckBox::toggled, this, [this]() { autostartOptChanged_ = true; });
 
     return w;
@@ -116,15 +128,23 @@ void OptionsTabApplication::applyOptions()
 
     OptApplicationUI *d = static_cast<OptApplicationUI *>(w);
 
+    PsiOptions::instance()->setOption("options.client-info.share-version", d->ck_shareVersion->isChecked());
+    PsiOptions::instance()->setOption("options.client-info.share-os", d->ck_shareOS->isChecked());
     PsiOptions::instance()->setOption("options.ui.contactlist.quit-on-close", d->ck_quitOnClose->isChecked());
     if (!ApplicationInfo::isPortable()) {
         PsiOptions::instance()->setOption("options.keychain.enabled", d->ck_useKeychain->isChecked());
     }
 
     // Auto-update
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    PsiOptions::instance()->setOption("options.auto-update.download", d->ck_autoDownload->isChecked());
+#endif
     PsiOptions::instance()->setOption("options.auto-update.check-on-startup", d->ck_autoUpdate->isChecked());
 
     // docklet
+    PsiOptions::instance()->setOption("options.ui.systemtray.open-event-on-single-click",
+                                      d->ck_dockOpenEvent->isChecked());
+    PsiOptions::instance()->setOption("options.ui.systemtray.show-details", d->ck_dockDetails->isChecked());
     PsiOptions::instance()->setOption("options.ui.systemtray.enable", d->ck_docklet->isChecked());
 #ifdef Q_OS_WIN
     PsiOptions::instance()->setOption("options.ui.systemtray.use-double-click", d->ck_dockDCstyle->isChecked());
@@ -140,10 +160,11 @@ void OptionsTabApplication::applyOptions()
     ProxyManager::instance()->proxyForObject()->save();
 
     // Language
-    QString curLang = TranslationManager::instance()->currentLanguage();
-    QString lang    = d->cb_lang->currentText();
-    QString itemData;
-    for (VarListItem it : TranslationManager::instance()->availableTranslations()) {
+    QString     curLang = TranslationManager::instance()->currentLanguage();
+    QString     lang    = d->cb_lang->currentText();
+    QString     itemData;
+    const auto &items = TranslationManager::instance()->availableTranslations();
+    for (const VarListItem &it : items) {
         if (it.data() == lang) {
             itemData = it.key();
             break;
@@ -189,20 +210,30 @@ void OptionsTabApplication::restoreOptions()
 
     OptApplicationUI *d = static_cast<OptApplicationUI *>(w);
 
+    d->ck_autoDownload->setChecked(PsiOptions::instance()->getOption("options.auto-update.download").toBool());
     d->ck_autoUpdate->setChecked(PsiOptions::instance()->getOption("options.auto-update.check-on-startup").toBool());
+    d->ck_shareVersion->setChecked(PsiOptions::instance()->getOption("options.client-info.share-version").toBool());
+    d->ck_shareOS->setChecked(PsiOptions::instance()->getOption("options.client-info.share-os").toBool());
     d->ck_quitOnClose->setChecked(PsiOptions::instance()->getOption("options.ui.contactlist.quit-on-close").toBool());
     if (!ApplicationInfo::isPortable()) {
         d->ck_useKeychain->setChecked(PsiOptions::instance()->getOption("options.keychain.enabled").toBool());
     }
 
     // docklet
+    d->ck_dockOpenEvent->setChecked(
+        PsiOptions::instance()->getOption("options.ui.systemtray.open-event-on-single-click").toBool());
+    d->ck_dockDetails->setChecked(PsiOptions::instance()->getOption("options.ui.systemtray.show-details").toBool());
     d->ck_docklet->setChecked(PsiOptions::instance()->getOption("options.ui.systemtray.enable").toBool());
 #ifdef Q_OS_WIN
     d->ck_dockDCstyle->setChecked(PsiOptions::instance()->getOption("options.ui.systemtray.use-double-click").toBool());
 #endif
     d->ck_dockHideMW->setChecked(PsiOptions::instance()->getOption("options.contactlist.hide-on-start").toBool());
     d->ck_dockToolMW->setChecked(PsiOptions::instance()->getOption("options.contactlist.use-toolwindow").toBool());
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
     doEnableQuitOnClose(d->ck_docklet->isChecked() ? 1 : 0);
+#else
+    doEnableQuitOnClose(d->ck_docklet->checkState());
+#endif
 
     // data transfer
     d->le_dtPort->setText(
@@ -213,7 +244,7 @@ void OptionsTabApplication::restoreOptions()
     VarList     vList = TranslationManager::instance()->availableTranslations();
     QStringList lang  = vList.varsToStringList();
     d->cb_lang->addItem(tr("Default"));
-    for (const QString &item : lang) {
+    for (const QString &item : std::as_const(lang)) {
         d->cb_lang->addItem(vList.get(item));
     }
     QString   curLang = TranslationManager::instance()->currentLanguage();
@@ -248,16 +279,29 @@ void OptionsTabApplication::restoreOptions()
 #endif
 }
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
 void OptionsTabApplication::doEnableQuitOnClose(int state)
+#else
+void OptionsTabApplication::doEnableQuitOnClose(Qt::CheckState state)
+#endif
 {
     if (!w)
         return;
 
-    OptApplicationUI *d = static_cast<OptApplicationUI *>(w);
-    d->ck_quitOnClose->setEnabled(state > 0);
-    d->ck_dockToolMW->setEnabled(state > 0);
-#ifdef Q_OS_WIN
-    d->ck_dockDCstyle->setEnabled(state > 0);
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
+    const auto enabled = state > 0;
+#else
+    const auto enabled = state != Qt::Unchecked;
 #endif
-    d->ck_dockHideMW->setEnabled(state > 0);
+    OptApplicationUI *d = static_cast<OptApplicationUI *>(w);
+    // d->ck_quitOnClose->setEnabled(enabled);
+    d->ck_dockToolMW->setEnabled(enabled);
+#ifdef Q_OS_WIN
+    d->ck_dockDCstyle->setEnabled(enabled);
+    d->ck_dockOpenEvent->setEnabled(enabled && !d->ck_dockDCstyle->isChecked());
+#else
+    d->ck_dockOpenEvent->setEnabled(enabled);
+#endif
+    d->ck_dockDetails->setEnabled(enabled);
+    d->ck_dockHideMW->setEnabled(enabled);
 }

@@ -12,7 +12,7 @@
  * GNU General Public License for more details.
  *
  * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  *
  */
 
@@ -68,7 +68,7 @@ void AlertManager::dialogUnregister(QWidget *w)
         return;
     }
 
-    for (Item *i : list_) {
+    for (Item *i : std::as_const(list_)) {
         if (i->widget == w) {
             list_.removeAll(i);
             delete i;

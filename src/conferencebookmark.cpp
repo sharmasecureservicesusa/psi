@@ -19,18 +19,18 @@
 
 #include "conferencebookmark.h"
 
-#include "xmpp_xmlcommon.h"
+#include "iris/xmpp_xmlcommon.h"
 
 #include <QDomDocument>
 #include <QDomElement>
 #include <QObject>
 #include <QStringList>
 #include <QVector>
+#include <QTimer>
 
 ConferenceBookmark::ConferenceBookmark(const QString &name, const XMPP::Jid &jid, JoinType auto_join,
                                        const QString &nick, const QString &password) :
-    name_(name),
-    jid_(jid), auto_join_(auto_join), nick_(nick), password_(password)
+    name_(name), jid_(jid), auto_join_(auto_join), nick_(nick), password_(password)
 {
 }
 
@@ -71,6 +71,7 @@ bool ConferenceBookmark::isNull() const { return name_.isEmpty() && jid_.isEmpty
 
 void ConferenceBookmark::fromXml(const QDomElement &e)
 {
+    storeHistory_ = false;
     jid_       = e.attribute("jid");
     name_      = e.attribute("name");
     auto_join_ = Never;
@@ -107,5 +108,24 @@ QDomElement ConferenceBookmark::toXml(QDomDocument &doc) const
 bool ConferenceBookmark::operator==(const ConferenceBookmark &other) const
 {
     return name_ == other.name_ && jid_.full() == other.jid_.full() && auto_join_ == other.auto_join_
-        && nick_ == other.nick_ && password_ == other.password_;
+        && nick_ == other.nick_ && password_ == other.password_ && storeHistory_ == other.storeHistory_;
+}
+
+void scheduleBookmarkAutoJoin(QObject *context, const XMPP::Jid &room, bool autoJoin, bool removed,
+                              std::function<QList<ConferenceBookmark>()> current,
+                              std::function<void(const ConferenceBookmark &)> join)
+{
+    // Device-local policy: changing a bookmark never ends an active session.
+    if (removed || !autoJoin)
+        return;
+    QTimer::singleShot(0, context, [room, current, join] {
+        const auto bookmarks = current();
+        for (const auto &bookmark : bookmarks) {
+            if (bookmark.jid().compare(room, false)) {
+                if (bookmark.needJoin())
+                    join(bookmark);
+                return;
+            }
+        }
+    });
 }

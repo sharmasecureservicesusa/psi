@@ -116,29 +116,24 @@ QString GpgProcess::findBin() const
         return bin;
 #endif
 
-        // Look up at PATH environment
+    // Look up at PATH environment
 #ifdef Q_OS_WIN
     QString pathSep = ";";
 #else
     QString pathSep = ":";
 #endif
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     QStringList paths = QString::fromLocal8Bit(qgetenv("PATH")).split(pathSep, Qt::SkipEmptyParts);
-#else
-    QStringList paths = QString::fromLocal8Bit(qgetenv("PATH")).split(pathSep, QString::SkipEmptyParts);
-#endif
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     // On Mac OS bundled always uses system default PATH
     // so it need explicitly add extra paths which can
     // contain gpg
     // Mac GPG and brew use /usr/local/bin
     // MacPorts uses /opt/local/bin
-    paths << "/usr/local/bin"
-          << "/opt/local/bin";
+    paths << "/usr/local/bin" << "/opt/local/bin";
 #endif
     paths.removeDuplicates();
 
-    for (const QString &path : paths) {
+    for (const QString &path : std::as_const(paths)) {
         for (const QString &bin : bins) {
             if (checkBin(path + "/" + bin)) {
                 return path + "/" + bin;
@@ -163,9 +158,7 @@ bool GpgProcess::info(QString &message)
             message = tr("Can't start ") + m_bin;
         } else {
             message = QString("%1 %2\n%3")
-                          .arg(QDir::toNativeSeparators(m_bin))
-                          .arg(arguments.join(" "))
-                          .arg(QString::fromLocal8Bit(readAll()));
+                          .arg(QDir::toNativeSeparators(m_bin), arguments.join(" "), QString::fromLocal8Bit(readAll()));
             res = true;
         }
     } else {

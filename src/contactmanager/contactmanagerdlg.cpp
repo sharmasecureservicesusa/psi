@@ -19,292 +19,396 @@
 
 #include "contactmanagerdlg.h"
 
-//#include "contactview.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
 #include "psiaccount.h"
 #include "psiiconset.h"
-#include "userlist.h"
-#include "vcardfactory.h"
-#include "xmpp_client.h"
-#include "xmpp_tasks.h"
+#include "rostercsv.h"
 
-#include <QCheckBox>
-#include <QFile>
+#include <QAction>
+#include <QDomDocument>
 #include <QFileDialog>
-#include <QItemSelectionModel>
+#include <QInputDialog>
+#include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
-#include <QScrollArea>
+#include <QSaveFile>
+#include <QSet>
+#include <QSortFilterProxyModel>
+#include <QToolButton>
 
-ContactManagerDlg::ContactManagerDlg(PsiAccount *pa) : QDialog(nullptr, Qt::Window), pa_(pa), um(nullptr)
+using Users = ContactManagerModel::UserList;
+
+ContactManagerDlg::ContactManagerDlg(PsiAccount *pa) : QDialog(nullptr, Qt::Window), pa_(pa)
 {
-    setAttribute(Qt::WA_DeleteOnClose, true);
+    setAttribute(Qt::WA_DeleteOnClose);
     ui_.setupUi(this);
+    ui_.buttonBox->button(QDialogButtonBox::Close)->setAutoDefault(false);
     pa_->dialogRegister(this);
     setWindowTitle(tr("Contacts Manager") + " - " + pa->jid().bare());
     setWindowIcon(IconsetFactory::icon("psi/action_contacts_manager").icon());
 
-    um = new ContactManagerModel(this, pa_);
-    um->reloadUsers();
-    ui_.usersView->setModel(um);
-    ui_.usersView->init();
+    um         = new ContactManagerModel(this, pa_);
+    auto proxy = new QSortFilterProxyModel(this);
+    proxy->setSortCaseSensitivity(Qt::CaseInsensitive);
+    proxy->setSourceModel(um);
+    auto view = ui_.usersView;
+    view->setModel(proxy);
+    view->init();
+    for (int col = 0; col < um->columnCount(); ++col)
+        ui_.field->addItem(um->headerData(col, Qt::Horizontal).toString());
 
-    ui_.cbAction->addItem(IconsetFactory::icon("psi/sendMessage").icon(), tr("Message"), 1);
-    ui_.cbAction->addItem(IconsetFactory::icon("psi/remove").icon(), tr("Remove"), 2);
-    ui_.cbAction->addItem(IconsetFactory::icon("status/ask").icon(), tr("Auth request"), 3);
-    ui_.cbAction->addItem(IconsetFactory::icon("status/ask").icon(), tr("Auth grant"), 4);
-    ui_.cbAction->addItem(IconsetFactory::icon("psi/command").icon(), tr("Change domain"), 5);
-    ui_.cbAction->addItem(IconsetFactory::icon("psi/info").icon(), tr("Resolve nicks"), 6);
-    ui_.cbAction->addItem(IconsetFactory::icon("psi/browse").icon(), tr("Move to group"), 7);
-    ui_.cbAction->addItem(IconsetFactory::icon("psi/cm_export").icon(), tr("Export"), 8);
-    ui_.cbAction->addItem(IconsetFactory::icon("psi/cm_import").icon(), tr("Import"), 9);
-    connect(ui_.cbAction, SIGNAL(currentIndexChanged(int)), this, SLOT(showParamField(int)));
-    showParamField(0); // 0 - default index of combobox
+    auto filter
+        = [this, view] { view->setFilter(ui_.search->text(), ui_.field->currentIndex() - 1, ui_.exact->isChecked()); };
+    connect(ui_.search, &QLineEdit::textChanged, this, filter);
+    connect(ui_.field, qOverload<int>(&QComboBox::currentIndexChanged), this, filter);
+    connect(ui_.exact, &QCheckBox::toggled, this, filter);
+    connect(view, &ContactManagerView::searchRequested, this, [this](const QString &text) {
+        ui_.search->setFocus();
+        ui_.search->selectAll();
+        if (!text.isEmpty())
+            ui_.search->insert(text);
+    });
+    connect(ui_.selectVisible, &QPushButton::clicked, view, &ContactManagerView::selectAll);
+    connect(ui_.clearSelection, &QPushButton::clicked, view, &ContactManagerView::clearSelection);
+    connect(ui_.buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(ui_.search, &QLineEdit::returnPressed, view, [view] { view->setFocus(); });
 
-    ui_.cmbField->insertItems(0, um->manageableFields());
-    ui_.cmbMatchType->addItem(tr("Simple"), ContactManagerModel::SimpleMatch);
-    ui_.cmbMatchType->addItem(tr("RegExp"), ContactManagerModel::RegexpMatch);
-    connect(ui_.btnExecute, SIGNAL(clicked()), this, SLOT(executeCurrent()));
-    connect(ui_.btnSelect, SIGNAL(clicked()), this, SLOT(doSelect()));
+    connect(view, &QTableView::doubleClicked, this,
+            [this, proxy](const QModelIndex &index) { editContacts({ um->user(proxy->mapToSource(index).row()) }); });
+    setupActions();
+}
 
-    connect(pa_->client(), SIGNAL(rosterRequestFinished(bool, int, QString)), this,
-            SLOT(client_rosterUpdated(bool, int, QString)));
+void ContactManagerDlg::setupActions()
+{
+    auto             view    = ui_.usersView;
+    auto             bar     = ui_.toolbar;
+    auto             more    = new QMenu(bar);
+    auto             context = new QMenu(view);
+    QList<QAction *> actions;
+    auto             add = [&](const QString &icon, const QString &label, auto run, bool secondary = false) {
+        auto action = new QAction(IconsetFactory::icon(icon).icon(), label, this);
+        connect(action, &QAction::triggered, this, [this, run] {
+            const auto users = selectedUsers();
+            if (users.empty())
+                return;
+            const auto hidden = ui_.usersView->hiddenSelectionCount();
+            if (hidden
+                && QMessageBox::question(
+                       this, tr("Hidden contacts"),
+                       tr("Apply this action to all %1 selected contacts, including %2 hidden by the filter?")
+                           .arg(int(users.size()))
+                           .arg(hidden),
+                       QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
+                    != QMessageBox::Yes)
+                return;
+            run(users);
+        });
+        actions.append(action);
+        context->addAction(action);
+        if (secondary)
+            more->addAction(action);
+        else
+            bar->addAction(action);
+        return action;
+    };
+    add("psi/sendMessage", tr("Message"), [this](const Users &users) {
+        QList<Jid> addresses;
+        for (const auto &item : users)
+            addresses.append(item.jid());
+        pa_->actionSendMessage(addresses);
+    });
+    auto edit = add("psi/action_templates_edit", tr("Edit…"), [this](const Users &users) { editContacts(users); });
+    edit->setShortcut(Qt::Key_F2);
+    edit->setShortcutContext(Qt::WidgetShortcut);
+    view->addAction(edit);
+    connect(view, &ContactManagerView::editSelectionRequested, edit, &QAction::trigger);
+    add("psi/remove", tr("Remove…"), [this](const Users &users) {
+        QStringList addresses;
+        for (const auto &item : users)
+            addresses.append(item.jid().bare());
+        QMessageBox box(QMessageBox::Question, tr("Remove contacts"),
+                        tr("Remove %1 contacts from the roster?").arg(addresses.size()),
+                        QMessageBox::Yes | QMessageBox::Cancel, this);
+        box.setDetailedText(addresses.join('\n'));
+        box.setDefaultButton(QMessageBox::Cancel);
+        if (box.exec() == QMessageBox::Yes)
+            um->removeUsers(users);
+    });
+    bar->addSeparator();
+    context->addSeparator();
+    add("psi/cm_export", tr("Export…"), [this](const Users &users) { exportRoster(users); });
+    auto importAction = bar->addAction(IconsetFactory::icon("psi/cm_import").icon(), tr("Import…"));
+    connect(importAction, &QAction::triggered, this, &ContactManagerDlg::importRoster);
+    context->addSeparator();
+    add(
+        "status/ask", tr("Request authorization"),
+        [this](const Users &users) {
+            for (const auto &item : users)
+                pa_->dj_authReq(item.jid());
+        },
+        true);
+    add(
+        "status/ask", tr("Grant authorization"),
+        [this](const Users &users) {
+            for (const auto &item : users)
+                pa_->dj_auth(item.jid());
+        },
+        true);
+    add(
+        "psi/info", tr("Resolve nicknames"),
+        [this](const Users &users) {
+            for (const auto &item : users)
+                pa_->resolveContactName(item.jid());
+        },
+        true);
+    add(
+        "psi/command", tr("Change domain…"),
+        [this](const Users &users) {
+            const auto domain = QInputDialog::getText(this, tr("Change domain"),
+                                                      tr("New domain for %1 selected contacts:").arg(int(users.size())))
+                                    .trimmed();
+            if (domain.isEmpty())
+                return;
+            const Jid target(domain);
+            if (!target.isBare() || !target.node().isEmpty()) {
+                QMessageBox::warning(this, tr("Change domain"), tr("Enter a domain without a username or resource."));
+                return;
+            }
+            if (users.size() == 1 && users.front().jid().node().isEmpty()) {
+                if (QMessageBox::question(
+                        this, tr("Service registration"),
+                        tr("Open registration for %1? The existing service will be kept.").arg(target.domain()))
+                    == QMessageBox::Yes)
+                    pa_->actionRegister(target);
+                return;
+            }
+            if (!um->changeDomain(users, target.domain()))
+                QMessageBox::warning(
+                    this, tr("Change domain"),
+                    tr("Select only contacts with distinct usernames and no existing address on the new domain."));
+        },
+        true);
+    auto button = new QToolButton(bar);
+    button->setText(tr("More"));
+    button->setPopupMode(QToolButton::InstantPopup);
+    button->setMenu(more);
+    bar->addWidget(button);
+    view->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(view, &QWidget::customContextMenuRequested, this, [view, context](const QPoint &pos) {
+        const auto index = view->indexAt(pos);
+        if (!index.isValid())
+            return;
+        if (!view->selectionModel()->isSelected(index))
+            view->selectRow(index.row());
+        context->popup(view->viewport()->mapToGlobal(pos));
+    });
+
+    auto update = [this, view, actions, button] {
+        const auto count  = view->selectionModel()->selectedRows().size();
+        const int  hidden = view->hiddenSelectionCount();
+        auto summary = tr("%1 of %2 visible · %3 selected").arg(view->visibleCount()).arg(um->rowCount()).arg(count);
+        if (hidden)
+            summary += tr(" (%1 hidden)").arg(hidden);
+        ui_.summary->setText(summary);
+        for (auto action : actions)
+            action->setEnabled(count > 0);
+        button->setEnabled(count > 0);
+        ui_.clearSelection->setEnabled(count > 0);
+        ui_.selectVisible->setEnabled(view->visibleCount() > 0);
+    };
+    connect(view, &ContactManagerView::filterChanged, this, update);
+    connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, this, update);
+    update();
 }
 
 ContactManagerDlg::~ContactManagerDlg() { pa_->dialogUnregister(this); }
 
-void ContactManagerDlg::changeEvent(QEvent *e)
+void ContactManagerDlg::changeEvent(QEvent *event)
 {
-    switch (e->type()) {
-    case QEvent::LanguageChange:
+    QDialog::changeEvent(event);
+    if (event->type() == QEvent::LanguageChange)
         ui_.retranslateUi(this);
-        break;
-    default:
-        break;
-    }
 }
 
-void ContactManagerDlg::doSelect()
+Users ContactManagerDlg::selectedUsers() const
 {
-    int type       = ui_.cmbMatchType->itemData(ui_.cmbMatchType->currentIndex()).toInt();
-    int coumnIndex = ui_.cmbField->currentIndex();
-    um->invertByMatch(coumnIndex + 1, type, ui_.edtMatch->text());
+    Users      users;
+    auto       proxy = static_cast<QSortFilterProxyModel *>(ui_.usersView->model());
+    const auto rows  = ui_.usersView->selectionModel()->selectedRows();
+    for (const auto &index : rows)
+        users.push_back(um->user(proxy->mapToSource(index).row()));
+    return users;
 }
 
-void ContactManagerDlg::executeCurrent()
+void ContactManagerDlg::editContacts(const Users &users)
 {
-    int                   action = ui_.cbAction->itemData(ui_.cbAction->currentIndex()).toInt();
-    QList<UserListItem *> users  = um->checkedUsers();
-    if (!users.count() && action != 9) {
-        return;
-    }
-    switch (action) {
-    case 1: // message
-    {
-        QList<XMPP::Jid> list;
-        for (UserListItem *u : users) {
-            list.append(u->jid().full());
-        }
-        pa_->actionSendMessage(list);
-    } break;
-    case 2: // remove
-    {
-        if (QMessageBox::question(this, tr("Removal confirmation"),
-                                  tr("Are you sure want to delete selected contacts?"),
-                                  QMessageBox::Yes | QMessageBox::No)
-            != QMessageBox::Yes) {
-            return;
-        }
-        um->startBatch();
-        for (UserListItem *u : users) {
-            if (u->isTransport() && !Jid(pa_->client()->host()).compare(u->jid())) {
-                JT_UnRegister *ju = new JT_UnRegister(pa_->client()->rootTask());
-                ju->unreg(u->jid());
-                ju->go(true);
-            }
-            JT_Roster *r = new JT_Roster(pa_->client()->rootTask());
-            r->remove(u->jid());
-            r->go(true);
-        }
-        um->clear();
-        pa_->client()->rosterRequest();
-    } break;
-    case 3: // Auth request
-        for (UserListItem *u : users) {
-            pa_->dj_authReq(u->jid());
-        }
-        break;
-    case 4: // Auth grant
-        for (UserListItem *u : users) {
-            pa_->dj_auth(u->jid());
-        }
-        break;
-    case 5: // change domain
-        changeDomain(users);
-        break;
-    case 6: // resolve nicks
-        for (UserListItem *u : users) {
-            pa_->resolveContactName(u->jid());
-        }
-        break;
-    case 7:
-        changeGroup(users);
-        break;
-    case 8: // export
-        exportRoster(users);
-        break;
-    case 9: // import
-        importRoster();
-        break;
-    default:
-        QMessageBox::warning(this, tr("Invalid"), tr("This action is not supported atm"));
-    }
-}
-
-void ContactManagerDlg::showParamField(int index)
-{
-    int action = ui_.cbAction->itemData(index).toInt();
-    ui_.edtActionParam->hide();
-    ui_.cmbActionParam->hide();
-    switch (action) {
-    case 5:
-        ui_.edtActionParam->show();
-        break;
-    case 7:
-        ui_.cmbActionParam->clear();
-        ui_.cmbActionParam->addItems(pa_->groupList());
-        ui_.cmbActionParam->show();
-        break;
-    }
-}
-
-void ContactManagerDlg::changeDomain(QList<UserListItem *> &users)
-{
-    QString domain = ui_.edtActionParam->text();
-    if (domain.size()) {
-        um->startBatch();
-        um->clear();
-        for (UserListItem *u : users) {
-            JT_Roster *r = new JT_Roster(pa_->client()->rootTask());
-            if (!u->jid().node().isEmpty()) {
-                r->set(u->jid().withDomain(domain), u->name(), u->groups());
-                r->remove(u->jid());
-            }
-            r->go(true);
-        }
-        pa_->client()->rosterRequest();
+    const bool single = users.size() == 1;
+    QDialog    dialog(this);
+    dialog.setWindowTitle(single ? tr("Edit %1").arg(users.front().jid().bare())
+                                 : tr("Edit groups for %1 contacts").arg(int(users.size())));
+    auto layout = new QVBoxLayout(&dialog);
+    auto name   = new QLineEdit(users.front().name(), &dialog);
+    if (single) {
+        layout->addWidget(new QLabel(tr("Name"), &dialog));
+        layout->addWidget(name);
     } else {
-        QMessageBox::warning(this, tr("Invalid"), tr("Please fill parameter field with new domain name"));
+        name->hide();
     }
+    layout->addWidget(
+        new QLabel(single ? tr("Groups") : tr("Groups · partially checked keeps existing membership"), &dialog));
+    auto list = new QListWidget(&dialog);
+    layout->addWidget(list);
+    auto                groups = pa_->groupList();
+    QHash<QString, int> memberships;
+    for (const auto &user : users) {
+        for (const auto &group : user.groups())
+            ++memberships[group];
+    }
+    groups.append(memberships.keys());
+    groups.removeDuplicates();
+    groups.sort(Qt::CaseInsensitive);
+    for (const auto &group : std::as_const(groups)) {
+        auto      item  = new QListWidgetItem(group, list);
+        const int count = memberships.value(group);
+        item->setCheckState(!count ? Qt::Unchecked : count == int(users.size()) ? Qt::Checked : Qt::PartiallyChecked);
+        if (item->checkState() == Qt::PartiallyChecked)
+            item->setFlags(item->flags() | Qt::ItemIsUserTristate);
+        item->setData(Qt::UserRole, int(item->checkState()));
+    }
+    auto newGroup = new QLineEdit(&dialog);
+    newGroup->setPlaceholderText(tr("Add to a new group…"));
+    layout->addWidget(newGroup);
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    QStringList add, remove;
+    for (int row = 0; row < list->count(); ++row) {
+        const auto item = list->item(row);
+        if (item->checkState() == item->data(Qt::UserRole).toInt())
+            continue;
+        if (item->checkState() == Qt::Checked)
+            add.append(item->text());
+        else if (item->checkState() == Qt::Unchecked)
+            remove.append(item->text());
+    }
+    if (!newGroup->text().trimmed().isEmpty())
+        add.append(newGroup->text().trimmed());
+    const bool rename = single && name->text() != users.front().name();
+    um->editUsers(users, rename ? std::optional<QString>(name->text()) : std::nullopt, add, remove);
 }
 
-void ContactManagerDlg::changeGroup(QList<UserListItem *> &users)
+void ContactManagerDlg::exportRoster(const ContactManagerModel::UserList &users)
 {
-    QStringList groups(ui_.cmbActionParam->currentText());
-
-    for (UserListItem *u : users) {
-        JT_Roster *r = new JT_Roster(pa_->client()->rootTask());
-        r->set(u->jid(), u->name(), groups);
-        r->go(true);
-    }
-}
-
-void ContactManagerDlg::client_rosterUpdated(bool success, int statusCode, QString statusString)
-{
-    if (success) {
-        um->reloadUsers();
-    }
-    ui_.usersView->viewport()->update();
-    Q_UNUSED(statusCode);
-    Q_UNUSED(statusString);
-    um->stopBatch();
-}
-
-void ContactManagerDlg::exportRoster(QList<UserListItem *> &users)
-{
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Roster file"), QDir::homePath());
-    if (!fileName.isEmpty()) {
+    const auto xmlFilter = tr("XML roster (*.xml)");
+    const auto csvFilter = tr("CSV roster (*.csv)");
+    QFileDialog dialog(this, tr("Export roster"), QDir::homePath());
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilters({ xmlFilter, csvFilter });
+    dialog.setDefaultSuffix("xml");
+    connect(&dialog, &QFileDialog::filterSelected, &dialog, [&dialog, csvFilter](const QString &filter) {
+        dialog.setDefaultSuffix(filter == csvFilter ? "csv" : "xml");
+    });
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+        return;
+    const QString fileName = dialog.selectedFiles().first();
+    QByteArray data;
+    if (fileName.endsWith(".csv", Qt::CaseInsensitive)
+        || (dialog.selectedNameFilter() == csvFilter && !fileName.endsWith(".xml", Qt::CaseInsensitive))) {
+        QList<RosterCsv::Contact> contacts;
+        for (const auto &u : users)
+            contacts.append(RosterCsv::Contact { u.jid().bare(), u.name(), u.groups() });
+        data = RosterCsv::encode(contacts);
+    } else {
         QDomDocument doc;
-        QString      nick;
-        QDomElement  root = doc.createElement("roster");
+        QDomElement root = doc.createElement("roster");
         doc.appendChild(root);
-        for (UserListItem *u : users) {
+        for (const auto &u : users) {
             QDomElement contact = root.appendChild(doc.createElement("contact")).toElement();
-            contact.setAttribute("jid", u->jid().bare());
-            for (const QString &group : u->groups()) {
+            contact.setAttribute("jid", u.jid().bare());
+            for (const QString &group : u.groups())
                 contact.appendChild(doc.createElement("group")).appendChild(doc.createTextNode(group));
-            }
-            nick = u->name();
-            if (!nick.isEmpty()) {
-                contact.appendChild(doc.createElement("nick")).appendChild(doc.createTextNode(nick));
-            }
+            if (!u.name().isEmpty())
+                contact.appendChild(doc.createElement("nick")).appendChild(doc.createTextNode(u.name()));
         }
-        QFile file(fileName);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            QMessageBox::critical(this, tr("Save error!"), tr("Can't open file %1 for writing").arg(fileName));
-            return;
-        }
-        file.write(doc.toString().toLocal8Bit());
-        file.close();
+        data = doc.toByteArray();
     }
+    QSaveFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        QMessageBox::critical(this, tr("Save error!"), tr("Can't write file %1").arg(fileName));
 }
 
 void ContactManagerDlg::importRoster()
 {
-    QString fileName = QFileDialog::getOpenFileName(this, tr("Roster file"), QDir::homePath());
-    if (!fileName.isEmpty()) {
-        QFile file(fileName);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            QMessageBox::critical(this, tr("Open error!"), tr("Can't open file %1 for reading").arg(fileName));
+    const auto fileName = QFileDialog::getOpenFileName(this, tr("Import roster"), QDir::homePath(),
+                                                       tr("Roster files (*.xml *.csv);;All files (*)"));
+    if (fileName.isEmpty())
+        return;
+    QFile file(fileName);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::critical(this, tr("Open error!"), tr("Can't open file %1 for reading").arg(fileName));
+        return;
+    }
+    const auto data = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        QMessageBox::critical(this, tr("Open error!"), file.errorString());
+        return;
+    }
+    QList<RosterCsv::Contact> contacts;
+    QDomDocument doc;
+    if (!fileName.endsWith(".csv", Qt::CaseInsensitive) && doc.setContent(data)) {
+        const auto nodes = doc.documentElement().elementsByTagName("contact");
+        for (int i = 0; i < nodes.size(); ++i) {
+            const auto node = nodes.item(i).toElement();
+            RosterCsv::Contact contact { node.attribute("jid"), node.firstChildElement("nick").text(), {} };
+            for (auto group = node.firstChildElement("group"); !group.isNull(); group = group.nextSiblingElement("group"))
+                contact.groups.append(group.text());
+            contacts.append(contact);
+        }
+    } else {
+        auto decoded = RosterCsv::decode(data);
+        if (!decoded) {
+            QMessageBox::critical(this, tr("Open error!"),
+                                  tr("Invalid roster. Use XML or comma-separated UTF-8 CSV with a JID column "
+                                     "and optional Name, Group 1, Group 2, ... columns."));
             return;
         }
-        QDomDocument doc;
-        if (!doc.setContent(&file)) {
-            QMessageBox::critical(this, tr("Open error!"), tr("File %1 is not xml file").arg(fileName));
-            return;
-        }
-        QDomNodeList domContacts = doc.documentElement().elementsByTagName("contact");
-        if (domContacts.isEmpty()) {
-            QMessageBox::warning(this, tr("Nothing to do.."), tr("No contacts found in file %1").arg(fileName));
-        }
-
-        QHash<QString, QString>     nicks;
-        QHash<QString, QStringList> groups;
-        QString                     jid, nick;
-        QStringList                 jids;
-        QStringList                 labelContent;
-        for (int i = 0; i < static_cast<int>(domContacts.length()); i++) {
-            QDomElement contact = domContacts.item(i).toElement();
-            jid                 = contact.attribute("jid");
-            jids.append(jid);
-            QDomNodeList props = contact.childNodes();
-            for (int j = 0; j < static_cast<int>(props.length()); j++) {
-                if (!props.item(j).isElement()) {
-                    continue;
-                }
-                QDomElement el = props.item(j).toElement();
-                if (el.tagName() == "nick") {
-                    nicks[jid] = el.text();
-                }
-                if (el.tagName() == "group") {
-                    groups[jid].append(el.text());
-                }
+        contacts = std::move(*decoded);
+        QSet<QString> seen;
+        for (int i = 0; i < contacts.size(); ++i) {
+            auto &contact = contacts[i];
+            const Jid address(contact.jid);
+            if (!address.isBare() || seen.contains(address.bare())) {
+                QMessageBox::warning(this, tr("Import error"),
+                                     tr("Invalid or duplicate bare JID in CSV record %1.").arg(i + 2));
+                return;
             }
-            labelContent.append(QString("%1 (%2)").arg(jid).arg(nicks[jid]));
+            contact.jid = address.bare();
+            seen.insert(contact.jid);
         }
+    }
+    if (contacts.isEmpty()) {
+        QMessageBox::warning(this, tr("Nothing to do.."), tr("No contacts found in file %1").arg(fileName));
+        return;
+    }
+    QStringList details;
+    for (const auto &contact : std::as_const(contacts))
+        details.append(QString("%1 (%2) %3").arg(contact.jid, contact.name, contact.groups.join(", ")));
 
-        QMessageBox confirmDlg(QMessageBox::Question, tr("Confirm contacts importing"),
-                               tr("Do you really want to import these contacts?"),
-                               QMessageBox::Cancel | QMessageBox::Yes);
-        confirmDlg.setDetailedText(labelContent.join("\n"));
-        if (confirmDlg.exec() == QMessageBox::Yes) {
-            um->startBatch();
-            um->clear();
-            for (const QString &jid : jids) {
-                JT_Roster *r = new JT_Roster(pa_->client()->rootTask());
-                r->set(Jid(jid), nicks[jid], groups[jid]);
-                r->go(true);
-            }
-            pa_->client()->rosterRequest(); // через ж.., но пускай пока так.
-        }
-        file.close();
+    QMessageBox confirmDlg(QMessageBox::Question, tr("Confirm contacts importing"),
+                           tr("Do you really want to import these contacts?"),
+                           QMessageBox::Cancel | QMessageBox::Yes, this);
+    confirmDlg.setDetailedText(details.join("\n"));
+    confirmDlg.setDefaultButton(QMessageBox::Cancel);
+    if (confirmDlg.exec() != QMessageBox::Yes)
+        return;
+    for (const auto &contact : std::as_const(contacts)) {
+        JT_Roster *r = new JT_Roster(pa_->client()->rootTask());
+        r->set(Jid(contact.jid), contact.name, contact.groups);
+        r->go(true);
     }
 }

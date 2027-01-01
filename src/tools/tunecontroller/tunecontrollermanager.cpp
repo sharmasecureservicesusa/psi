@@ -26,6 +26,7 @@
 #include "tunecontroller.h"
 #include "tunecontrollerplugin.h"
 
+#include <QLatin1Char>
 #include <QPluginLoader>
 #include <QtCore>
 
@@ -36,7 +37,8 @@
 
 TuneControllerManager::TuneControllerManager()
 {
-    for (QObject *plugin : QPluginLoader::staticInstances()) {
+    const auto &plugins = QPluginLoader::staticInstances();
+    for (QObject *plugin : plugins) {
         loadPlugin(plugin);
     }
 }
@@ -45,8 +47,9 @@ TuneControllerManager::~TuneControllerManager() { }
 
 void TuneControllerManager::updateControllers(const QStringList &blacklist)
 {
-    bool isInBlacklist;
-    for (const QString &name : plugins_.keys()) {
+    bool        isInBlacklist;
+    const auto &names = plugins_.keys();
+    for (const QString &name : names) {
         TuneControllerPtr c = controllers_.value(name);
         isInBlacklist       = blacklist.contains(name);
         if (!c && !isInBlacklist) {
@@ -67,7 +70,8 @@ void TuneControllerManager::updateControllers(const QStringList &blacklist)
 
 Tune TuneControllerManager::currentTune() const
 {
-    for (const TuneControllerPtr &c : controllers_.values()) {
+    const auto &controllers = controllers_.values();
+    for (const TuneControllerPtr &c : controllers) {
         Tune t = c->currentTune();
         if (!t.isNull() && checkTune(t)) {
             return t;
@@ -123,8 +127,8 @@ void TuneControllerManager::setTuneFilters(const QStringList &filters, const QSt
 bool TuneControllerManager::checkTune(const Tune &tune) const
 {
     if (!tuneTitleFilterPattern_.isEmpty() && !tune.name().isEmpty()) {
-        QRegExp tuneTitleFilter(tuneTitleFilterPattern_);
-        if (tuneTitleFilter.isValid() && tuneTitleFilter.exactMatch(tune.name())) {
+        QRegularExpression tuneTitleFilter(QLatin1Char('^') + tuneTitleFilterPattern_ + QLatin1Char('$'));
+        if (tuneTitleFilter.isValid() && tuneTitleFilter.match(tune.name()).hasMatch()) {
             return false;
         }
     }
@@ -144,6 +148,7 @@ bool TuneControllerManager::checkTune(const Tune &tune) const
 
 #ifdef TC_ITUNES
 Q_IMPORT_PLUGIN(ITunesPlugin)
+Q_IMPORT_PLUGIN(MacSpotifyPlugin)
 #endif
 
 #ifdef TC_WINAMP
@@ -152,6 +157,10 @@ Q_IMPORT_PLUGIN(WinAmpPlugin)
 
 #ifdef TC_AIMP
 Q_IMPORT_PLUGIN(AIMPPlugin)
+#endif
+
+#ifdef TC_SMTC
+Q_IMPORT_PLUGIN(SMTCPlugin)
 #endif
 
 #ifdef TC_PSIFILE

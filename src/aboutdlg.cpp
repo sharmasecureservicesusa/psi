@@ -19,6 +19,7 @@
 
 #include "aboutdlg.h"
 #include "applicationinfo.h"
+#include "fileutil.h"
 #include "iconset.h"
 
 #include <QFile>
@@ -29,19 +30,16 @@ AboutDlg::AboutDlg(QWidget *parent) : QDialog(parent)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     ui_.setupUi(this);
-#ifdef PSI_PLUS
-    setWindowIcon(IconsetFactory::icon("psi/psiplus_logo").icon());
-#else
-    setWindowIcon(IconsetFactory::icon("psi/logo_32").icon());
-#endif
+    ui_.lb_icon->setPixmap(IconsetFactory::iconPixmap("psi/main", 48));
+    setWindowIcon(IconsetFactory::icon("psi/main").icon());
 
     setModal(false);
 
-    ui_.lb_about->setText("<html><head/><body><p>" + tr("Cross-platform XMPP client aimed at experienced users.")
-                          + "<br/><br/>Copyright © 2001-2020 The Psi Team<br/></p></body></html>");
+    ui_.lb_about->setText("<html><head/><body><p>" + tr("Cross-platform XMPP client designed for experienced users.")
+                          + "<br/><br/>Copyright © 2001-2025 The Psi Team<br/></p></body></html>");
     ui_.lb_name->setText(QString("<h3><b>%1 v%2</b></h3>").arg(ApplicationInfo::name(), ApplicationInfo::version()));
 
-    ui_.te_license->setText(loadText(":/COPYING"));
+    ui_.te_license->setText(FileUtil::readFileText(":/COPYING"));
 
     QString lang_name = qApp->translate("@default", "language_name");
     if (lang_name == "language_name") // remove the translation tab, if no translation is used
@@ -57,53 +55,21 @@ AboutDlg::AboutDlg(QWidget *parent) : QDialog(parent)
     authors += details(QString::fromUtf8("Michail Pishchagin"), "", "", "", tr("Past Lead Widget Developer"));
     authors += details(QString::fromUtf8("Maciej Niedzielski"), "", "", "", tr("Developer"));
     authors += details(QString::fromUtf8("Martin Hostettler"), "", "", "", tr("Developer"));
-    authors += details(QString::fromUtf8("Evgeny Khryukin"), "wadealer@gmail.com", "", "", tr("Developer"));
-    authors += details(QString::fromUtf8("Aleksey Andreev"), "liuch@mail.ru", "", "", tr("Developer"));
+    authors += details(QString::fromUtf8("Evgeny Khryukin"), "wadealer@gmail.com", "", "",
+                       tr("Developer and Plugins Author"));
+    authors += details(QString::fromUtf8("Aleksey Andreev"), "liuch@mail.ru", "", "", tr("Developer and Plugins Author"));
     authors += details(QString::fromUtf8("Vitaly Tonkacheyev"), "thetvg@gmail.com", "", "", tr("Developer"));
-    authors += details(QString::fromUtf8("Boris Pek"), "tehnick-8@yandex.ru", "", "", tr("Developer and Maintainer"));
+    authors += details(QString::fromUtf8("Boris Pek"), "tehnick-8@yandex.ru", "", "",
+                       tr("Developer and Language Coordinator"));
+    authors += details(QString::fromUtf8("Ivan Romanov"), "", "", "", tr("Past Developer and Plugins Author"));
+    authors += details(QString::fromUtf8("Vladimir Shelukhin"), "vladimir.shelukhin@gmail.com", "", "",
+                       tr("Past Psi+ Developer"));
+    authors += details(QString::fromUtf8("Maksim A. Yakovenko"), "maksim.maj@gmail.com", "", "",
+                       tr("Past Psi+ Developer and Designer"));
     ui_.te_authors->setText(authors);
-
-#ifdef PSI_PLUS
-
-    // fill in About Psi+ tab...
-    QString psiplus;
-    psiplus += details(QString::fromUtf8("Psi+ Project"), "", "psi-dev@conference.jabber.ru", "https://psi-plus.com/",
-                       tr("Active project members are presents below:"));
-    psiplus += details(QString::fromUtf8("rion"), "rion4ik@gmail.com", "", "", tr("Founder and Lead Patcher"));
-    psiplus += details(QString::fromUtf8("zet"), "vladimir.shelukhin@gmail.com", "", "",
-                       tr("Founder, Patcher and former MS Windows Packager"));
-    psiplus += details(QString::fromUtf8("majik"), "maksim.maj@gmail.com", "", "",
-                       tr("Founder, Patcher and former Designer"));
-    psiplus += details(QString::fromUtf8("Dealer_WeARE"), "wadealer@gmail.com", "", "",
-                       tr("Lead Patcher and Plugins Writer; former macOS Packager"));
-    psiplus += details(QString::fromUtf8("liuch"), "", "", "", tr("Patcher and Plugins Writer"));
-    psiplus += details(QString::fromUtf8("tehnick"), "tehnick-8@yandex.ru", "", "",
-                       tr("Language coordinator; Patcher; Debian and Ubuntu Packager; MS Windows and macOS Packager"));
-    psiplus
-        += details(QString::fromUtf8("KukuRuzo"), "", "", "", tr("Patcher and Plugins Writer; MS Windows Packager"));
-    psiplus
-        += details(QString::fromUtf8("taurus"), "", "", "", tr("Patcher and Plugins Writer; former Fedora Packager"));
-    psiplus += details(QString::fromUtf8("ivan1986"), "", "", "", tr("Patcher and former Ubuntu Packager"));
-    psiplus += details(QString::fromUtf8("nexor (aka zerkalica)"), "", "", "", tr("former Ubuntu Packager"));
-    psiplus += details(QString::fromUtf8("Flint (aka Флинт)"), "", "", "", tr("former Mandriva Linux Packager"));
-    psiplus += details(QString::fromUtf8("ivan101"), "ivan101@users.sourceforge.net", "", "",
-                       tr("Patcher and former Russian translator"));
-    psiplus += details(QString::fromUtf8("Z_God"), "", "", "", tr("Psimedia Patcher and Wiki English localization"));
-    ui_.te_psiplus->setText(psiplus);
-    PsiIcon _icon = IconsetFactory::icon("psi/psiplus_logo");
-    ui_.lb_icon->setPsiIcon(&_icon, true);
-#else
-    for (int i = 0; i < ui_.tw_tabs->count(); ++i) {
-        if (ui_.tw_tabs->tabText(i).contains("psi+", Qt::CaseInsensitive))
-            ui_.tw_tabs->removeTab(i);
-    }
-    setWindowTitle(tr("About Psi"));
-#endif
 
     // fill in Thanks To tab...
     QString thanks;
-    thanks += details(QString::fromUtf8("Boris Pek"), "tehnick-8@yandex.ru", "", "",
-                      tr("Language coordinator, macOS port, miscellaneous assistance"));
     thanks += details(QString::fromUtf8("Frederik Schwarzer"), "schwarzerf@gmail.com", "", "",
                       tr("Former language coordinator, miscellaneous assistance"));
     thanks += details(QString::fromUtf8("Akito Nozaki"), "anpluto@usa.net", "", "",
@@ -121,6 +87,14 @@ AboutDlg::AboutDlg(QWidget *parent) : QDialog(parent)
     thanks += details(QString::fromUtf8("Hal Rottenberg"), "", "", "", tr("Webmaster, Marketing"));
     thanks += details(QString::fromUtf8("Mircea Bardac"), "", "", "", tr("Bug Tracker Management"));
     thanks += details(QString::fromUtf8("Jacek Tomasiak"), "", "", "", tr("Patches"));
+    thanks += details(QString::fromUtf8("Ivan Borzenkov (ivan1986)"), "", "", "",
+                      tr("Past Psi+ Developer and Ubuntu Packager"));
+    thanks += details(QString::fromUtf8("Ivan Tyumentsev (ivan101)"), "ivan101@users.sourceforge.net", "", "",
+                      tr("Russian Translator"));
+    thanks += details(QString::fromUtf8("nexor (aka zerkalica)"), "", "", "", tr("Past Psi+ Ubuntu Packager"));
+    thanks += details(QString::fromUtf8("Flint (aka Флинт)"), "", "", "", tr("Past Psi+ Mandriva Linux Packager"));
+    thanks += details(QString::fromUtf8("tux-den"), "", "", "", tr("Past Psi+ Designer"));
+    thanks += details(QString::fromUtf8("Z_God"), "", "", "", tr("Psimedia Developer"));
 
     // sponsor thanks
     thanks += details(QString::fromUtf8("Barracuda Networks, Inc."), "", "", "", tr("Sponsor"));
@@ -130,7 +104,8 @@ AboutDlg::AboutDlg(QWidget *parent) : QDialog(parent)
     thanks += details(QString::fromUtf8("Trolltech AS"), "", "", "", tr("Sponsor"));
     thanks += details(QString::fromUtf8("Google, Inc."), "", "", "", tr("Sponsor (Summer of Code)"));
 
-    for (QCA::Provider *p : QCA::providers()) {
+    const auto &providers = QCA::providers();
+    for (QCA::Provider *p : providers) {
         QString credit = p->credit();
         if (!credit.isEmpty()) {
             thanks += details(tr("Security plugin: %1").arg(p->name()), "", "", "", credit);
@@ -154,34 +129,15 @@ AboutDlg::AboutDlg(QWidget *parent) : QDialog(parent)
     ui_.te_translation->appendText(translation);
 }
 
-QString AboutDlg::loadText(const QString &fileName)
-{
-    QString text;
-
-    QFile f(fileName);
-    if (f.open(QIODevice::ReadOnly)) {
-        QTextStream t(&f);
-        while (!t.atEnd())
-            text += t.readLine() + '\n';
-        f.close();
-    }
-
-    return text;
-}
-
-QString AboutDlg::details(QString name, QString email, QString jabber, QString www, QString desc)
+QString AboutDlg::details(QString name, QString email, QString xmppAddress, QString www, QString desc)
 {
     QString       ret;
     const QString nbsp = "&nbsp;&nbsp;";
     ret += name + "<br>\n";
     if (!email.isEmpty())
         ret += nbsp + "E-mail: " + "<a href=\"mailto:" + email + "\">" + email + "</a><br>\n";
-    if (!jabber.isEmpty())
-#ifndef PSI_PLUS
-        ret += nbsp + "XMPP: " + "<a href=\"xmpp:" + jabber + "\">" + jabber + "</a><br>\n";
-#else
-        ret += nbsp + "XMPP: " + "<a href=\"xmpp:" + jabber + "?join\">" + jabber + "</a><br>\n";
-#endif
+    if (!xmppAddress.isEmpty())
+        ret += nbsp + "XMPP: " + "<a href=\"xmpp:" + xmppAddress + "\">" + xmppAddress + "</a><br>\n";
     if (!www.isEmpty())
         ret += nbsp + "WWW: " + "<a href=\"" + www + "\">" + www + "</a><br>\n";
     if (!desc.isEmpty())

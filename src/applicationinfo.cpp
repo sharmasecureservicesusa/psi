@@ -1,13 +1,10 @@
 #include "applicationinfo.h"
 
-#include "activeprofiles.h"
 #ifdef HAVE_CONFIG
-#include "config.h"
+#include "psi_config.h"
 #endif
 #include "profiles.h"
-#include "psiapplication.h"
 #include "systeminfo.h"
-#include "translationmanager.h"
 
 #include <QDesktopServices>
 #include <QDir>
@@ -18,7 +15,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QString>
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include <CoreServices/CoreServices.h>
 #include <sys/stat.h> // chmod
 #endif
@@ -48,7 +45,7 @@
 #define PROG_OPTIONS_NS "http://psi-im.org/options"
 #define PROG_STORAGE_NS "http://psi-im.org/storage"
 #define PROG_FILECACHE_NS "http://psi-im.org/filecache"
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #define PROG_APPCAST_URL "https://psi-im.org/appcast/psi-mac.xml"
 #else
 #define PROG_APPCAST_URL ""
@@ -86,8 +83,7 @@ QStringList ApplicationInfo::getCertificateStoreDirs()
 #if defined(Q_OS_LINUX) && defined(SHARE_SUFF)
         additionalPath,
 #endif
-        ApplicationInfo::resourcesDir() + "/certs",
-        ApplicationInfo::homeDir(ApplicationInfo::DataLocation) + "/certs"
+        ApplicationInfo::resourcesDir() + "/certs", ApplicationInfo::homeDir(ApplicationInfo::DataLocation) + "/certs"
     };
     return dirs;
 }
@@ -104,10 +100,7 @@ QStringList ApplicationInfo::dataDirs()
 #if defined(Q_OS_LINUX) && defined(SHARE_SUFF)
         additionalPath,
 #endif
-        ":",
-        ".",
-        homeDir(DataLocation),
-        resourcesDir()
+        ":", ".", homeDir(DataLocation), resourcesDir()
     };
     return dirs;
 }
@@ -124,8 +117,10 @@ QStringList ApplicationInfo::pluginDirs()
 #if defined(Q_OS_LINUX) && defined(SHARE_SUFF)
         additionalPath,
 #endif
-        ApplicationInfo::resourcesDir() + "/plugins",
-        homeDir(ApplicationInfo::DataLocation) + "/plugins",
+#ifdef Q_OS_MACOS
+        QDir(qApp->applicationDirPath() + "/../PlugIns/psi").absolutePath(),
+#endif
+        ApplicationInfo::resourcesDir() + "/plugins", homeDir(ApplicationInfo::DataLocation) + "/plugins",
         libDir() + "/plugins"
     };
     return dirs;
@@ -146,7 +141,7 @@ QString ApplicationInfo::resourcesDir()
 {
 #if defined(Q_OS_WIN) || defined(Q_OS_HAIKU)
     return qApp->applicationDirPath();
-#elif defined(Q_OS_MAC)
+#elif defined(Q_OS_MACOS)
     // FIXME: Clean this up (remko)
     // System routine locates resource files. We "know" that Psi.icns is
     // in the Resources directory.
@@ -166,7 +161,7 @@ QString ApplicationInfo::resourcesDir()
             resourcePath = resourcePathCString;
         } else { // CFStringGetCStringPtr failed; use fallback conversion
             CFIndex bufferLength        = CFStringGetLength(resourcePathStringRef) + 1;
-            char *  resourcePathCString = new char[bufferLength];
+            char   *resourcePathCString = new char[bufferLength];
             Boolean conversionSuccess
                 = CFStringGetCString(resourcePathStringRef, resourcePathCString, bufferLength, kCFStringEncodingASCII);
             if (conversionSuccess) {
@@ -208,7 +203,7 @@ QString ApplicationInfo::homeDir(ApplicationInfo::HomedirType type)
 
     if (configDir_.isEmpty()) {
         // Try the environment override first
-        configDir_ = QString::fromLocal8Bit(getenv("PSIDATADIR"));
+        configDir_ = qEnvironmentVariable("PSIDATADIR");
 
         if (configDir_.isEmpty()) {
 #if defined(Q_OS_WIN)
@@ -222,7 +217,11 @@ QString ApplicationInfo::homeDir(ApplicationInfo::HomedirType type)
                 }
                 dataDir_ = configDir_;
                 // prefer non-roaming data location for cache which is default for qds:DataLocation
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
                 cacheDir_ = QStandardPaths::writableLocation(QStandardPaths::DataLocation);
+#else
+                cacheDir_ = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+#endif
             } else {
                 configDir_ = dataDir_ = cacheDir_ = base + "/" + name();
             }
@@ -230,7 +229,7 @@ QString ApplicationInfo::homeDir(ApplicationInfo::HomedirType type)
             QDir configDir(configDir_);
             QDir cacheDir(cacheDir_);
             QDir dataDir(dataDir_);
-#elif defined(Q_OS_MAC)
+#elif defined(Q_OS_MACOS)
             QDir configDir(QDir::homePath() + "/Library/Application Support/" + name());
             QDir cacheDir(QDir::homePath() + "/Library/Caches/" + name());
             QDir dataDir(configDir);
@@ -319,7 +318,12 @@ QString ApplicationInfo::historyDir() { return makeSubprofilePath("history", App
 
 QString ApplicationInfo::vCardDir() { return makeSubprofilePath("vcard", ApplicationInfo::CacheLocation); }
 
-QString ApplicationInfo::bobDir() { return makeSubhomePath("bob", ApplicationInfo::CacheLocation); }
+QString ApplicationInfo::fileSharingTempDir()
+{
+    return makeSubprofilePath(QStringLiteral("sharing-tmp"), CacheLocation);
+}
+
+QString ApplicationInfo::bobDir() { return makeSubprofilePath("bob", ApplicationInfo::CacheLocation); }
 
 QString ApplicationInfo::documentsDir()
 {
@@ -339,13 +343,21 @@ QString ApplicationInfo::currentProfileDir(ApplicationInfo::HomedirType type)
     return pathToProfile(activeProfile, type);
 }
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 QString ApplicationInfo::desktopFileBaseName() { return QLatin1String(xstr(APP_BIN_NAME) ".desktop"); }
+#else
+QString ApplicationInfo::desktopFileBaseName() { return QLatin1String(xstr(APP_BIN_NAME)); }
+#endif
 
 QString ApplicationInfo::desktopFile()
 {
     QString dFile;
-    auto    _desktopFile = QString(xstr(APP_PREFIX) "/share/applications/") + desktopFileBaseName();
-    QFile   f(_desktopFile);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    auto _desktopFile = QString(xstr(APP_PREFIX) "/share/applications/") + desktopFileBaseName();
+#else
+    auto _desktopFile = QString(xstr(APP_PREFIX) "/share/applications/") + desktopFileBaseName() + ".desktop";
+#endif
+    QFile f(_desktopFile);
     if (f.open(QIODevice::ReadOnly)) {
         dFile = QString::fromUtf8(f.readAll());
     }

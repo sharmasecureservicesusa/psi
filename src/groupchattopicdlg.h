@@ -20,12 +20,14 @@ public:
     ~GroupchatTopicDlg();
     QMap<LanguageManager::LangId, QString> subjectMap() const;
     void                                   setSubjectMap(const QMap<LanguageManager::LangId, QString> &topics);
+    void                                   setEditable(bool editable);
+    void                                   setEncryptionSelected(bool selected);
 
 protected:
     void changeEvent(QEvent *e);
 
 private:
-    Ui::GroupchatTopicDlg *       m_ui;
+    Ui::GroupchatTopicDlg        *m_ui;
     Ui::GroupChatTopicAddLangDlg *m_addLangUi;
     QPointer<QDialog>             addLangDlg;
 

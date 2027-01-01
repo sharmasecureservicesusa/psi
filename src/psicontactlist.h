@@ -67,8 +67,8 @@ public:
     void            setAccountsOrder(QList<PsiAccount *> accounts);
 
     PsiAccount *createAccount(const QString &name, const Jid &j = "", const QString &pass = "", bool opt_host = false,
-                              const QString &host = "", int port = 5222, bool legacy_ssl_probe = true,
-                              UserAccount::SSLFlag ssl = UserAccount::SSL_Auto, QString proxyID = "",
+                              const QString &host = "", int port = 5222,
+                              UserAccount::SSLFlag ssl = UserAccount::TLS_Auto, QString proxyID = "",
                               const QString &tlsOverrideDomain = "", const QByteArray &tlsOverrideCert = QByteArray());
     void        createAccount(const UserAccount &);
     void        removeAccount(PsiAccount *);
@@ -136,6 +136,7 @@ signals:
      * existing one was removed altogether.
      */
     void saveAccounts();
+    void accountOrderChanged();
     /**
      * This signal is emitted when event queue of one account was changed
      * by adding or removing an event.
@@ -165,7 +166,7 @@ private:
     PsiAccount *loadAccount(const UserAccount &);
     PsiAccount *tryQueueLowestEventId(bool includeDND);
 
-    PsiCon *            psi_;
+    PsiCon             *psi_;
     QList<PsiAccount *> accounts_, enabledAccounts_;
     QList<PsiContact *> contacts_;
 

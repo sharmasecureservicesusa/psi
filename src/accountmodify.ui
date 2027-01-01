@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>765</width>
-    <height>655</height>
+    <width>1024</width>
+    <height>800</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -94,7 +94,27 @@
             <property name="spacing">
              <number>6</number>
             </property>
-            <item row="1" column="1">
+            <item row="0" column="0">
+             <widget class="QLabel" name="lb_jid">
+              <property name="text">
+               <string>XMPP Address:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QLineEdit" name="le_jid">
+              <property name="toolTip">
+               <string>Example: juliet@capulet.com</string>
+              </property>
+              <property name="inputMethodHints">
+               <set>Qt::ImhEmailCharactersOnly|Qt::ImhNoAutoUppercase|Qt::ImhPreferLatin|Qt::ImhPreferLowercase</set>
+              </property>
+              <property name="placeholderText">
+               <string extracomment="Like email">yourname@server.test</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="2">
              <widget class="QLabel" name="lb_example">
               <property name="enabled">
                <bool>false</bool>
@@ -104,53 +124,42 @@
               </property>
              </widget>
             </item>
-            <item row="0" column="0">
-             <widget class="QLabel" name="lb_jid">
-              <property name="text">
-               <string>XMPP Address:</string>
-              </property>
-             </widget>
-            </item>
-            <item row="0" column="1">
-             <widget class="QLineEdit" name="le_jid"/>
-            </item>
-           </layout>
-          </item>
-          <item>
-           <layout class="QHBoxLayout">
-            <property name="spacing">
-             <number>6</number>
-            </property>
-            <property name="leftMargin">
-             <number>0</number>
-            </property>
-            <property name="topMargin">
-             <number>0</number>
-            </property>
-            <property name="rightMargin">
-             <number>0</number>
-            </property>
-            <property name="bottomMargin">
-             <number>0</number>
-            </property>
-            <item>
+            <item row="1" column="0">
              <widget class="QLabel" name="textLabel1">
               <property name="text">
                <string>Password:</string>
               </property>
              </widget>
             </item>
-            <item>
+            <item row="1" column="1">
              <widget class="QLineEdit" name="le_pass">
+              <property name="inputMethodHints">
+               <set>Qt::ImhNoAutoUppercase|Qt::ImhNoPredictiveText|Qt::ImhPreferLatin|Qt::ImhSensitiveData</set>
+              </property>
               <property name="echoMode">
                <enum>QLineEdit::Password</enum>
               </property>
              </widget>
             </item>
-            <item>
+            <item row="1" column="2">
              <widget class="QPushButton" name="pb_changepw">
               <property name="text">
                <string>Change...</string>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="0" colspan="3">
+             <widget class="QCheckBox" name="ck_scram_salted_password">
+              <property name="toolTip">
+               <string>&lt;b&gt;Attention!&lt;/b&gt;
+                &lt;br/&gt;
+                When you enable this option you will not be able to find your password in config files. Only hash text will be there. So if you forget your password, it will be lost if you have not make a backup somewhere else.</string>
+              </property>
+              <property name="text">
+               <string>Store hash instead of plaintext password if server supports this feature.</string>
+              </property>
+              <property name="checked">
+               <bool>true</bool>
               </property>
              </widget>
             </item>
@@ -629,6 +638,40 @@
         </layout>
        </item>
        <item>
+        <layout class="QHBoxLayout" name="hboxSrvLookup">
+         <item>
+          <widget class="QLabel" name="lb_srvLookup">
+           <property name="text">
+            <string>SRV lookup:</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QComboBox" name="cb_srvLookup"/>
+         </item>
+         <item>
+          <spacer name="spacerSrvLookup">
+           <property name="orientation">
+            <enum>Qt::Horizontal</enum>
+           </property>
+           <property name="sizeHint" stdset="0">
+            <size>
+             <width>0</width>
+             <height>0</height>
+            </size>
+           </property>
+          </spacer>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="ck_useProxyForUpload">
+         <property name="text">
+          <string>Use this proxy server for HTTP file upload</string>
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="QCheckBox" name="ck_compress">
          <property name="text">
           <string>Compress traffic (if possible)</string>
@@ -694,14 +737,14 @@
           <widget class="QLineEdit" name="le_port">
            <property name="minimumSize">
             <size>
-             <width>56</width>
+             <width>80</width>
              <height>0</height>
             </size>
            </property>
            <property name="maximumSize">
             <size>
-             <width>56</width>
-             <height>32767</height>
+             <width>120</width>
+             <height>16777215</height>
             </size>
            </property>
           </widget>
@@ -879,22 +922,6 @@
           </spacer>
          </item>
         </layout>
-       </item>
-       <item>
-        <spacer>
-         <property name="orientation">
-          <enum>Qt::Vertical</enum>
-         </property>
-         <property name="sizeType">
-          <enum>QSizePolicy::Expanding</enum>
-         </property>
-         <property name="sizeHint" stdset="0">
-          <size>
-           <width>20</width>
-           <height>0</height>
-          </size>
-         </property>
-        </spacer>
        </item>
       </layout>
      </widget>
@@ -1173,34 +1200,6 @@
          </item>
         </layout>
        </item>
-       <item>
-        <widget class="QCheckBox" name="ck_scram_salted_password">
-         <property name="toolTip">
-          <string>&lt;b&gt;Attention!&lt;/b&gt;
-&lt;br/&gt;
-When you enable this option you will not be able to find your password in config files. Only hash text will be there. So if you forget your password, it will be lost if you have not make a backup somewhere else.</string>
-         </property>
-         <property name="text">
-          <string>Store hash instead of plaintext password if server supports this feature.</string>
-         </property>
-        </widget>
-       </item>
-       <item>
-        <spacer>
-         <property name="orientation">
-          <enum>Qt::Vertical</enum>
-         </property>
-         <property name="sizeType">
-          <enum>QSizePolicy::Expanding</enum>
-         </property>
-         <property name="sizeHint" stdset="0">
-          <size>
-           <width>460</width>
-           <height>0</height>
-          </size>
-         </property>
-        </spacer>
-       </item>
       </layout>
      </widget>
     </widget>
@@ -1221,8 +1220,10 @@ When you enable this option you will not be able to find your password in config
   <tabstop>le_jid</tabstop>
   <tabstop>le_pass</tabstop>
   <tabstop>pb_changepw</tabstop>
+  <tabstop>ck_scram_salted_password</tabstop>
   <tabstop>ck_auto</tabstop>
   <tabstop>ck_connectAfterSleep</tabstop>
+  <tabstop>ck_autoSameStatus</tabstop>
   <tabstop>ck_reconn</tabstop>
   <tabstop>ck_log</tabstop>
   <tabstop>pb_vcard</tabstop>
@@ -1230,23 +1231,31 @@ When you enable this option you will not be able to find your password in config
   <tabstop>pb_addBlock</tabstop>
   <tabstop>pb_removeBlock</tabstop>
   <tabstop>pb_privacy</tabstop>
+  <tabstop>cb_srvLookup</tabstop>
+  <tabstop>ck_useProxyForUpload</tabstop>
   <tabstop>ck_compress</tabstop>
   <tabstop>ck_keepAlive</tabstop>
   <tabstop>ck_enableSM</tabstop>
   <tabstop>ck_host</tabstop>
   <tabstop>le_host</tabstop>
-  <tabstop>le_port</tabstop>
   <tabstop>cb_ssl</tabstop>
+  <tabstop>le_port</tabstop>
   <tabstop>cb_plain</tabstop>
   <tabstop>ck_req_mutual</tabstop>
   <tabstop>cb_security_level</tabstop>
+  <tabstop>cb_resource</tabstop>
+  <tabstop>le_resource</tabstop>
+  <tabstop>cb_priority</tabstop>
+  <tabstop>sb_priority</tabstop>
+  <tabstop>ck_ibbOnly</tabstop>
   <tabstop>le_dtProxy</tabstop>
+  <tabstop>cb_stunHost</tabstop>
   <tabstop>le_stunUser</tabstop>
   <tabstop>le_stunPass</tabstop>
+  <tabstop>cb_onlyMyTurn</tabstop>
   <tabstop>ck_custom_auth</tabstop>
   <tabstop>le_authid</tabstop>
   <tabstop>le_realm</tabstop>
-  <tabstop>buttonBox</tabstop>
  </tabstops>
  <resources/>
  <connections>

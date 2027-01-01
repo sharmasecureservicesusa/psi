@@ -27,6 +27,7 @@
 #include <QObject>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 
 #include <functional>
@@ -50,11 +51,13 @@ class FeaturesContext;
 class Provider;
 class RtpSessionContext;
 class AudioRecorderContext;
+class SecureRtpProvider;
+class SecureRtpSessionContext;
 
 class Plugin {
 public:
     virtual ~Plugin() { }
-    virtual Provider *createProvider(const QVariantMap &param = QVariantMap()) = 0;
+    virtual Provider *createProvider(const QVariantMap &vm = QVariantMap()) = 0;
 };
 
 class QObjectInterface {
@@ -72,10 +75,30 @@ public:
         VideoIn   // video hw to get video packets from
     };
 
-    Type    type;
-    QString name;
-    QString id;
-    bool    isDefault = false;
+    struct _VideoCaps {
+        int width;
+        int height;
+        int framerate_numerator;
+        int framerate_denominator;
+    };
+    struct _AudioCaps {
+        int rate;
+        int channels;
+    };
+
+    struct Caps {
+        QString mime;
+        union {
+            _VideoCaps video;
+            _AudioCaps audio;
+        };
+    };
+
+    Type        type;
+    bool        isDefault = false;
+    QString     name;
+    QString     id;
+    QList<Caps> caps;
 };
 
 class PAudioParams {
@@ -127,22 +150,116 @@ public:
 
 class PRtpPacket {
 public:
-    QByteArray rawValue;
-    int        portOffset;
+    // Keep the historical int-sized 0/1 representation ABI-compatible with
+    // Provider 1.6 while removing transport topology from the source API.
+    enum class Type : int { Rtp = 0, Rtcp = 1 };
 
-    inline PRtpPacket() : portOffset(0) { }
+    QByteArray rawValue;
+    Type       type = Type::Rtp;
+};
+
+class PSecureRtpPacket {
+public:
+    // Always a protected SRTP/SRTCP network datagram. associationId/epoch fence
+    // queued packets against DTLS transport replacement.
+    QByteArray       associationId;
+    quint64          epoch = 0;
+    QByteArray       rawValue;
+    PRtpPacket::Type type = PRtpPacket::Type::Rtp;
+};
+
+class PSecureRtpEndpoint {
+public:
+    // Opaque identities chosen by the host. associationId identifies one
+    // authenticated DTLS/RTP group: bundled endpoints share it, standalone
+    // endpoints use distinct values. No Jingle/XMPP types cross the provider ABI.
+    QByteArray endpointId;
+    QByteArray associationId;
+    QString    media;
+
+    // Authenticated post-SRTP RTP demultiplexing metadata.
+    QByteArray     mid;
+    quint16        midExtensionId = 0;
+    QList<int>     incomingPayloadTypes;
+    QList<quint32> incomingSsrcs;
+    QList<quint32> localSsrcs;
+};
+
+class SecureRtpSessionContext : public QObjectInterface {
+public:
+    enum class Error : int {
+        None = 0,
+        NotReady,
+        UnsupportedProfile,
+        InvalidKey,
+        InvalidPacket,
+        Authentication,
+        Replay,
+        StaleEpoch,
+        StreamLimit,
+        KeyExpired,
+        IndexLimit,
+        LibraryFailure
+    };
+
+    using ProtectedPacketHandler = std::function<void(const PSecureRtpPacket &)>;
+    using RuntimeErrorHandler    = std::function<void(const QByteArray &associationId, quint64 epoch, Error error)>;
+
+    virtual ~SecureRtpSessionContext() { }
+
+    // The same QObject MUST also implement RtpSessionContext/1.6. Endpoint
+    // configuration describes all active RTP groups transactionally. Bundled
+    // endpoints share associationId; unbundled endpoints use independent IDs.
+    // Route changes are independent of crypto epochs.
+    virtual bool configureEndpoints(const QList<PSecureRtpEndpoint> &endpoints) = 0;
+
+    // Keys are borrowed only for this synchronous call. Implementations make
+    // private non-implicitly-shared copies as needed and wipe backend-owned
+    // material on replacement/destruction. Re-activating the same association
+    // and identical material may advance epoch without resetting ROC/replay or
+    // SRTCP index state.
+    virtual bool configureAssociation(const QByteArray &associationId, quint64 epoch, const QString &profile,
+                                      const QByteArray &localMasterKey, const QByteArray &localMasterSalt,
+                                      const QByteArray &remoteMasterKey, const QByteArray &remoteMasterSalt)
+        = 0;
+
+    // Stale invalidation is a no-op: identity and epoch must both match.
+    virtual void invalidateAssociation(const QByteArray &associationId, quint64 epoch) = 0;
+
+    virtual bool    associationReady(const QByteArray &associationId) const = 0;
+    virtual quint64 associationEpoch(const QByteArray &associationId) const = 0;
+    virtual Error   lastError(const QByteArray &associationId) const        = 0;
+
+    // Network I/O is protected-only. Every packet/callback carries the
+    // association identity and security epoch. Callbacks execute on the media
+    // session QObject thread and must be cleared before destruction/plugin unload.
+    virtual void setProtectedPacketHandler(ProtectedPacketHandler handler) = 0;
+    virtual void setRuntimeErrorHandler(RuntimeErrorHandler handler)       = 0;
+    virtual bool receiveProtectedPacket(const PSecureRtpPacket &packet)    = 0;
+};
+
+class SecureRtpProvider {
+public:
+    virtual ~SecureRtpProvider() { }
+
+    // Probe the actual packet engine/backend, not only compile-time constants.
+    virtual QStringList supportedSecureRtpProfiles() const = 0;
+
+    // Returns a parentless object owned by the caller. Its QObject also
+    // implements RtpSessionContext/1.6. Destroy it before provider/plugin
+    // unload, on its Qt owner thread.
+    virtual SecureRtpSessionContext *createSecureRtpSession() = 0;
 };
 
 class Provider : public QObjectInterface {
 public:
-    virtual bool init()                = 0;
     virtual bool isInitialized() const = 0;
 
     virtual QString creditName() const = 0;
     virtual QString creditText() const = 0;
 
-    virtual FeaturesContext *     createFeatures()      = 0;
-    virtual RtpSessionContext *   createRtpSession()    = 0;
+    virtual FeaturesContext      *createFeatures()      = 0;
+    virtual RtpSessionContext    *createRtpSession()    = 0;
     virtual AudioRecorderContext *createAudioRecorder() = 0;
 
     HINT_SIGNALS : HINT_METHOD(initialized())
@@ -250,6 +367,13 @@ public:
                    HINT_METHOD(error())
 };
 
+// Optional extension: independent codec/capture paths can join one RTP/SRTP
+// owner without creating a second crypto/replay or RTCP session for BUNDLE.
+class GroupedSecureRtpSessionContext : public QObjectInterface {
+public:
+    virtual bool shareSecureGroupsWith(QObject *owner) = 0;
+};
+
 class AudioRecorderContext : public QObjectInterface {
 public:
     enum Error { ErrorGeneric, ErrorSystem, ErrorCodec };
@@ -269,13 +393,17 @@ public:
     HINT_SIGNALS : HINT_METHOD(started()) HINT_METHOD(preferencesUpdated()) HINT_METHOD(stopped()) HINT_METHOD(paused())
                        HINT_METHOD(error())
 };
+
 }; // namespace PsiMedia
 
-Q_DECLARE_INTERFACE(PsiMedia::Plugin, "org.psi-im.psimedia.Plugin/1.5")
-Q_DECLARE_INTERFACE(PsiMedia::Provider, "org.psi-im.psimedia.Provider/1.5")
-Q_DECLARE_INTERFACE(PsiMedia::FeaturesContext, "org.psi-im.psimedia.FeaturesContext/1.4")
-Q_DECLARE_INTERFACE(PsiMedia::RtpChannelContext, "org.psi-im.psimedia.RtpChannelContext/1.5")
-Q_DECLARE_INTERFACE(PsiMedia::RtpSessionContext, "org.psi-im.psimedia.RtpSessionContext/1.4")
+Q_DECLARE_INTERFACE(PsiMedia::Plugin, "org.psi-im.psimedia.Plugin/1.6")
+Q_DECLARE_INTERFACE(PsiMedia::Provider, "org.psi-im.psimedia.Provider/1.6")
+Q_DECLARE_INTERFACE(PsiMedia::SecureRtpProvider, "org.psi-im.psimedia.SecureRtpProvider/1.0")
+Q_DECLARE_INTERFACE(PsiMedia::SecureRtpSessionContext, "org.psi-im.psimedia.SecureRtpSessionContext/1.0")
+Q_DECLARE_INTERFACE(PsiMedia::GroupedSecureRtpSessionContext, "org.psi-im.psimedia.GroupedSecureRtpSessionContext/1.0")
+Q_DECLARE_INTERFACE(PsiMedia::FeaturesContext, "org.psi-im.psimedia.FeaturesContext/1.6")
+Q_DECLARE_INTERFACE(PsiMedia::RtpChannelContext, "org.psi-im.psimedia.RtpChannelContext/1.6")
+Q_DECLARE_INTERFACE(PsiMedia::RtpSessionContext, "org.psi-im.psimedia.RtpSessionContext/1.6")
 Q_DECLARE_INTERFACE(PsiMedia::AudioRecorderContext, "org.psi-im.psimedia.AudioRecorderContext/1.4")
 
 #endif // PSIMEDIAPROVIDER_H

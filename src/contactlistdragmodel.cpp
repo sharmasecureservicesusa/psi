@@ -101,9 +101,9 @@ void ContactListModelOperationList::removeAccidentalContactMoveOperations()
         return;
 
     QList<PsiContact *> contacts = operations_.keys();
-    for (PsiContact *psiContact : contacts) {
+    for (PsiContact *psiContact : std::as_const(contacts)) {
         bool remove = false;
-        for (Operation op : operations_[psiContact]) {
+        for (const Operation &op : std::as_const(operations_[psiContact])) {
             if (psiContact->groups().contains(op.groupTo)) {
                 remove = true;
                 break;
@@ -159,7 +159,7 @@ QMimeData *ContactListDragModel::mimeData(const QModelIndexList &indexes) const
             continue;
 
         ContactListItem *item = toItem(index);
-        if (!item)
+        if (!item || item->specialGroupType() == ContactListItem::SpecialGroupType::PendingEvents)
             continue;
 
         items << item;
@@ -175,7 +175,8 @@ QModelIndexList ContactListDragModel::indexesFor(const QMimeData *data) const
     if (!selection.haveRosterSelection() || !contactList())
         return result;
 
-    for (ContactListModelSelection::Contact contact : selection.contacts()) {
+    const auto &contacts = selection.contacts();
+    for (const ContactListModelSelection::Contact &contact : contacts) {
         PsiAccount *account = contactList()->getAccount(contact.account);
         if (!account)
             continue;
@@ -192,7 +193,8 @@ QModelIndexList ContactListDragModel::indexesFor(const QMimeData *data) const
         result += indexes;
     }
 
-    for (ContactListModelSelection::Group group : selection.groups()) {
+    const auto &groups = selection.groups();
+    for (const ContactListModelSelection::Group &group : groups) {
         ContactListItem *item  = static_cast<ContactListItem *>(root())->findGroup(group.fullName);
         QModelIndex      index = this->toModelIndex(item);
         if (!result.contains(index))
@@ -233,7 +235,8 @@ bool ContactListDragModel::supportsMimeDataOnIndex(const QMimeData *data, const 
     if (group && !group->isEditable())
         return false;
 
-    for (const QModelIndex &index : indexesFor(data)) {
+    const auto &indexes = indexesFor(data);
+    for (const QModelIndex &index : indexes) {
         if (index == parent) {
             return false;
         }
@@ -273,7 +276,8 @@ bool ContactListDragModel::dropMimeData(const QMimeData *data, Qt::DropAction ac
     if (!selection.haveRosterSelection() || !contactList())
         return false;
 
-    for (const ContactListModelSelection::Contact &contact : selection.contacts()) {
+    const auto &contacts = selection.contacts();
+    for (const ContactListModelSelection::Contact &contact : contacts) {
         PsiAccount *account    = contactList()->getAccount(contact.account);
         PsiContact *psiContact = account ? account->findContact(contact.jid) : nullptr;
 

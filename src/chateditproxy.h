@@ -1,5 +1,5 @@
 /*
- * chateditproxy.h - abstraction to change ChatEdit type in runtime
+ * chateditproxy.h - chat editor and reply context
  * Copyright (C) 2007  Michail Pishchagin
  *
  * This program is free software; you can redistribute it and/or
@@ -21,10 +21,12 @@
 #define CHATEDITPROXY_H
 
 #include <QWidget>
+#include <QHash>
+#include "chatreply.h"
 
 class ChatEdit;
-class QLayout;
-class QTextEdit;
+class MessagePreview;
+class QTimer;
 
 class ChatEditProxy : public QWidget {
     Q_OBJECT
@@ -36,28 +38,24 @@ public:
      */
     ChatEdit *chatEdit() const { return textEdit_; }
     void      optionsChanged(const QString &option);
-
-signals:
-    /**
-     * Emitted when internal QTextEdit gets replaced with
-     * another one.
-     */
-    void textEditCreated(QTextEdit *textEdit);
-
-protected:
-    /**
-     * Returns true if line edit mode is enabled.
-     */
-    bool lineEditEnabled() const { return lineEditEnabled_; }
+    void      setFileSharingEnabled(bool enabled);
+    void setPlainQuotes(bool enabled);
+    void setReply(const ChatReply &);
+    void clearReply();
+    void applyReply(XMPP::Message &);
+    void insertAsQuote(const QString &text);
 
 private:
-    virtual ChatEdit *createTextEdit();
-    void              moveData(QTextEdit *newTextEdit, QTextEdit *oldTextEdit) const;
-    void              updateLayout();
+    bool eventFilter(QObject *target, QEvent *event) override;
+    void refreshReplyPreview();
+    void refreshReplyTimestamp();
 
-    bool      lineEditEnabled_;
-    ChatEdit *textEdit_;
-    QLayout * layout_;
+    ChatEdit *textEdit_ = nullptr;
+    MessagePreview *replyPreview_ = nullptr;
+    bool plainQuotes_ = false;
+    ChatReply reply_;
+    QTimer *replyTimestampTimer_ = nullptr;
+    QHash<QString, ChatReply> sentReplies_;
 };
 
 #endif // CHATEDITPROXY_H

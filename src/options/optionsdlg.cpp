@@ -6,6 +6,7 @@
 #include "opt_appearance.h"
 #include "opt_application.h"
 #include "opt_events.h"
+#include "opt_media.h"
 #include "opt_messages.h"
 #ifdef PSI_PLUGINS
 #include "opt_plugins.h"
@@ -15,6 +16,7 @@
 #include "opt_pluginwrapper.h"
 #include "opt_popups.h"
 #include "opt_roster.h"
+#include "opt_security.h"
 #include "opt_shortcuts.h"
 #include "opt_sound.h"
 #include "opt_status.h"
@@ -33,7 +35,7 @@ OptionsDlg::OptionsDlg(PsiCon *psi, QWidget *parent) : OptionsDlgBase(psi, paren
 
     // tabs - base
     /*tabs.append( new OptionsTabGeneral(this) );
-    //tabs.append( new OptionsTabBase(this, "general",  "", "psi/logo_16",    tr("General"),        tr("General
+    //tabs.append( new OptionsTabBase(this, "general",  "", "psi/main",    tr("General"),        tr("General
     preferences list")) ); tabs.append( new OptionsTabEvents(this) );
     //tabs.append( new OptionsTabBase(this, "events",   "", "psi/system",    tr("Events"),        tr("Change the events
     behaviour")) ); tabs.append( new OptionsTabPresence(this) );
@@ -49,6 +51,7 @@ OptionsDlg::OptionsDlg(PsiCon *psi, QWidget *parent) : OptionsDlgBase(psi, paren
     applicationTab->setHaveAutoUpdater(psi->haveAutoUpdater());
     tabs.append(applicationTab);
     tabs.append(new OptionsTabAccounts(this));
+    tabs.append(new OptionsTabSecurity(this));
     tabs.append(new OptionsTabRoster(this));
     tabs.append(new OptionsTabMessages(this));
     tabs.append(new OptionsTabEvents(this));
@@ -60,6 +63,7 @@ OptionsDlg::OptionsDlg(PsiCon *psi, QWidget *parent) : OptionsDlgBase(psi, paren
     // tabs.append( new OptionsTabIconsetEmoticons(this) );
     // tabs.append( new OptionsTabGroupchat(this) );
     tabs.append(new OptionsTabSound(this));
+    tabs.append(new OptionsTabMedia(this));
     tabs.append(new OptionsTabToolbars(this));
 #ifdef PSI_PLUGINS
     tabs.append(new OptionsTabPlugins(this));

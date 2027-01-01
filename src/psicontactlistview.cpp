@@ -30,11 +30,11 @@
 #include "psitooltip.h"
 
 #include <QApplication>
-#include <QDesktopWidget>
 #include <QFileInfo>
 #include <QHelpEvent>
 #include <QLayout>
 #include <QMimeData>
+#include <QScreen>
 #include <QTimer>
 
 static const int           recalculateTimerTimeout = 500;
@@ -84,7 +84,7 @@ private slots:
             topParent->layout()->setEnabled(false); // try to reduce some flicker
 
             const QRect topParentRect = topParent->frameGeometry();
-            const QRect desktop       = qApp->desktop()->availableGeometry(topParent);
+            const QRect desktop       = topParent->screen()->availableGeometry();
 
             int newHeight = topParent->height() + dh;
             if (newHeight > desktop.height()) {
@@ -123,7 +123,7 @@ private:
     bool determineAutoRosterSizeGrowSide()
     {
         const QRect topParent = lv->window()->frameGeometry();
-        const QRect desktop   = qApp->desktop()->availableGeometry(lv->window());
+        const QRect desktop   = lv->window()->screen()->availableGeometry();
 
         int top_offs    = abs(desktop.top() - topParent.top());
         int bottom_offs = abs(desktop.bottom() - topParent.bottom());
@@ -134,7 +134,7 @@ private:
 public:
     bool                allowAutoresize;
     PsiContactListView *lv;
-    QTimer *            recalculateSizeTimer;
+    QTimer             *recalculateSizeTimer;
 };
 
 PsiContactListView::PsiContactListView(QWidget *parent) : ContactListDragView(parent)
@@ -173,7 +173,11 @@ void PsiContactListView::showToolTip(const QModelIndex &index, const QPoint &glo
 
 bool PsiContactListView::acceptableDragOperation(QDropEvent *e)
 {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     ContactListItem *item = itemProxy(indexAt(e->pos()));
+#else
+    ContactListItem *item = itemProxy(indexAt(e->position().toPoint()));
+#endif
 
     if (!item)
         return false;
@@ -183,7 +187,8 @@ bool PsiContactListView::acceptableDragOperation(QDropEvent *e)
     if (!contact)
         return false;
 
-    for (const QUrl &url : e->mimeData()->urls()) {
+    const auto &urls = e->mimeData()->urls();
+    for (const QUrl &url : urls) {
         const QFileInfo fi(url.toLocalFile());
         if (!fi.isDir() && fi.exists()) {
             return true;
@@ -196,7 +201,11 @@ bool PsiContactListView::acceptableDragOperation(QDropEvent *e)
 void PsiContactListView::dragEnterEvent(QDragEnterEvent *e)
 {
     if (acceptableDragOperation(e)) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         setCurrentIndex(indexAt(e->pos()));
+#else
+        setCurrentIndex(indexAt(e->position().toPoint()));
+#endif
         e->acceptProposedAction();
         return;
     }
@@ -207,7 +216,11 @@ void PsiContactListView::dragEnterEvent(QDragEnterEvent *e)
 void PsiContactListView::dragMoveEvent(QDragMoveEvent *e)
 {
     if (acceptableDragOperation(e)) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         setCurrentIndex(indexAt(e->pos()));
+#else
+        setCurrentIndex(indexAt(e->position().toPoint()));
+#endif
         e->acceptProposedAction();
         return;
     }
@@ -217,7 +230,11 @@ void PsiContactListView::dragMoveEvent(QDragMoveEvent *e)
 
 void PsiContactListView::dropEvent(QDropEvent *e)
 {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     ContactListItem *item = itemProxy(indexAt(e->pos()));
+#else
+    ContactListItem *item = itemProxy(indexAt(e->position().toPoint()));
+#endif
 
     if (!item)
         return;
@@ -228,7 +245,8 @@ void PsiContactListView::dropEvent(QDropEvent *e)
         return;
 
     QStringList files;
-    for (const QUrl &url : e->mimeData()->urls()) {
+    const auto &urls = e->mimeData()->urls();
+    for (const QUrl &url : urls) {
         const QFileInfo fi(url.toLocalFile());
         if (!fi.isDir() && fi.exists()) {
             const QString fileName

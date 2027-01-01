@@ -28,7 +28,6 @@
 
 class PrivacyManager;
 class QString;
-class QStringList;
 class QWidget;
 
 class PrivacyDlg : public QDialog {
@@ -36,7 +35,7 @@ class PrivacyDlg : public QDialog {
 
 public:
     PrivacyDlg(const QString &, PrivacyManager *manager, QWidget *parent = nullptr);
-    ~PrivacyDlg() {};
+    ~PrivacyDlg() { };
 
 protected:
     void rememberSettings();

@@ -45,7 +45,7 @@ class IconLabel::Private : public QObject {
 
 public:
     IconLabel *label;
-    PsiIcon *  icon;
+    PsiIcon   *icon;
     bool       copyIcon;
 #ifdef WIDGET_PLUGIN
     QString iconName;
@@ -240,7 +240,7 @@ public:
 class FancyLabel::Private : public QObject {
 public:
     MyFancyFrame *frame;
-    IconLabel *   text, *help, *pix;
+    IconLabel    *text, *help, *pix;
     QColor        from, to, font;
     QString       textStr, helpStr;
     static int    smallFontSize;
@@ -249,17 +249,17 @@ public:
     {
         QHBoxLayout *mainbox = new QHBoxLayout(parent);
         mainbox->setSpacing(0);
-        mainbox->setMargin(0);
+        mainbox->setContentsMargins(0, 0, 0, 0);
 
         frame = new MyFancyFrame(parent, &from, &to);
         frame->setFrameShape(QFrame::StyledPanel);
         frame->setFrameShadow(QFrame::Raised);
 
         QHBoxLayout *frameLayout = new QHBoxLayout(frame);
-        frameLayout->setMargin(0);
+        frameLayout->setContentsMargins(0, 0, 0, 0);
         frameLayout->setSpacing(0);
         QVBoxLayout *layout = new QVBoxLayout;
-        layout->setMargin(0);
+        layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
         frameLayout->addLayout(layout);
 
@@ -334,11 +334,7 @@ const QString &FancyLabel::help() const { return d->helpStr; }
 
 QPixmap FancyLabel::pixmap() const
 {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     return d->pix->pixmap(Qt::ReturnByValue);
-#else
-    return *d->pix->pixmap();
-#endif
 }
 
 const QColor &FancyLabel::colorFrom() const { return d->from; }

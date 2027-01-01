@@ -85,13 +85,14 @@ void PsiTabBar::mousePressEvent(QMouseEvent *event)
 
 void PsiTabBar::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::MidButton && findTabUnder(event->pos()) != -1) {
+    if (event->button() == Qt::MiddleButton && findTabUnder(event->pos()) != -1) {
         emit mouseMiddleClickTab(findTabUnder(event->pos()));
         event->accept();
+        return;
     }
     TabBar::mouseReleaseEvent(event);
 
-    if (event->button() != Qt::MidButton) {
+    if (event->button() != Qt::MiddleButton) {
         this->setCurrentIndex(currentIndex());
     }
 };
@@ -111,12 +112,8 @@ void PsiTabBar::wheelEvent(QWheelEvent *event)
     if (PsiOptions::instance()->getOption("options.ui.tabs.disable-wheel-scroll").toBool())
         return;
 
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     auto numDegreesP = event->angleDelta() / 8;
     int  numDegrees  = numDegreesP.x() ? numDegreesP.x() : numDegreesP.y();
-#else
-    int numDegrees = event->delta() / 8;
-#endif
     int numSteps = numDegrees / 15;
 
     int newIndex = currentIndex() - numSteps;

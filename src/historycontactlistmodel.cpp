@@ -20,6 +20,8 @@
 #include "historycontactlistmodel.h"
 
 #include "eventdb.h"
+#include "bookmarkmanager.h"
+#include <QSet>
 #include "jidutil.h"
 #include "psiaccount.h"
 #include "psicontact.h"
@@ -143,12 +145,12 @@ void HistoryContactListModel::loadContacts(PsiCon *psi, const QString &acc_id)
     QList<PsiContact *> contactList;
     if (acc_id.isEmpty())
         contactList = psi->contactList()->contacts();
-    else
-        contactList = psi->contactList()->getAccount(acc_id)->contactList();
+    else if (auto *account = psi->contactList()->getAccount(acc_id))
+        contactList = account->contactList();
     QHash<QString, bool>       c_list;
     QHash<QString, TreeItem *> groups;
     // Roster contacts
-    for (PsiContact *contact : contactList) {
+    for (PsiContact *contact : std::as_const(contactList)) {
         if (contact->isConference() || contact->isPrivate())
             continue;
         QString cId = contact->account()->id() + "|" + contact->jid().bare();
@@ -166,10 +168,10 @@ void HistoryContactListModel::loadContacts(PsiCon *psi, const QString &acc_id)
                     groups[g] = groupItem;
                 }
             }
-            if (!groupItem)
-                groupItem = generalGroup;
         }
-        QString tooltipStr = makeContactToolTip(psi, acc_id, contact->jid(), true);
+        if (!groupItem)
+            groupItem = generalGroup;
+        QString tooltipStr = makeContactToolTip(psi, contact->account()->id(), contact->jid(), true);
         if (groupItem)
             groupItem->appendChild(new TreeItem(RosterContact, contact->name(), tooltipStr, cId));
         c_list[cId] = true;
@@ -182,7 +184,7 @@ void HistoryContactListModel::loadContacts(PsiCon *psi, const QString &acc_id)
             if (c_list.value(cId))
                 continue;
 
-            QString tooltipStr = makeContactToolTip(psi, acc_id, self->jid(), true);
+            QString tooltipStr = makeContactToolTip(psi, pa->id(), self->jid(), true);
             generalGroup->appendChild(new TreeItem(RosterContact, self->name(), tooltipStr, cId));
             c_list[cId] = true;
             if (!acc_id.isEmpty())
@@ -190,7 +192,8 @@ void HistoryContactListModel::loadContacts(PsiCon *psi, const QString &acc_id)
         }
     }
     // Not in roster list
-    for (const EDB::ContactItem &ci : psi->edb()->contacts(acc_id, EDB::Contact)) {
+    const auto &cis = psi->edb()->contacts(acc_id, EDB::Contact);
+    for (const EDB::ContactItem &ci : cis) {
         QString cId = ci.accId + "|" + ci.jid.bare();
         if (c_list.value(cId))
             continue;
@@ -199,19 +202,47 @@ void HistoryContactListModel::loadContacts(PsiCon *psi, const QString &acc_id)
             notInList = new TreeItem(Group, tr("Not in list"), "not-in-list", 10);
             rootItem->appendChild(notInList);
         }
-        QString tooltipStr = makeContactToolTip(psi, acc_id, ci.jid, true);
+        QString tooltipStr = makeContactToolTip(psi, ci.accId, ci.jid, true);
         notInList->appendChild(new TreeItem(NotInRosterContact, ci.jid.bare(), tooltipStr, cId));
         c_list[cId] = true;
     }
+    // Include bookmarked/joined rooms even when no messages were logged.
+    // History browsing must not join the room merely to list it.
+    TreeItem *roomGroup = nullptr;
+    QSet<QString> roomIds;
+    const auto addRoom = [&](const QString &account, const XMPP::Jid &jid, const QString &name) {
+        const QString id = account + QLatin1Char('|') + jid.bare();
+        if (jid.isEmpty() || roomIds.contains(id))
+            return;
+        roomIds.insert(id);
+        if (!roomGroup) {
+            roomGroup = new TreeItem(Group, tr("Group chats"), "group-chats", 11);
+            rootItem->appendChild(roomGroup);
+        }
+        roomGroup->appendChild(new TreeItem(NotInRosterContact, name.isEmpty() ? jid.bare() : name,
+                                           makeContactToolTip(psi, account, jid, true), id));
+    };
+    for (auto *account : psi->contactList()->accounts()) {
+        if (!acc_id.isEmpty() && account->id() != acc_id)
+            continue;
+        if (account->bookmarkManager())
+            for (const auto &bookmark : account->bookmarkManager()->conferences())
+                addRoom(account->id(), bookmark.jid(), bookmark.name());
+        for (const auto &room : account->groupchats())
+            addRoom(account->id(), XMPP::Jid(room), {});
+    }
+    for (const auto &room : psi->edb()->contacts(acc_id, EDB::GroupChat))
+        addRoom(room.accId, room.jid, {});
     // Private messages
     if (dispPrivateContacts) {
-        for (const EDB::ContactItem &ci : psi->edb()->contacts(acc_id, EDB::GroupChatContact)) {
+        const auto &cis = psi->edb()->contacts(acc_id, EDB::GroupChatContact);
+        for (const EDB::ContactItem &ci : cis) {
             if (!confPrivate) {
                 confPrivate = new TreeItem(Group, tr("Private messages"), "conf-private", 11);
                 rootItem->appendChild(confPrivate);
             }
             QString cId        = ci.accId + "|" + ci.jid.full();
-            QString tooltipStr = makeContactToolTip(psi, acc_id, ci.jid, false);
+            QString tooltipStr = makeContactToolTip(psi, ci.accId, ci.jid, false);
             confPrivate->appendChild(new TreeItem(NotInRosterContact, ci.jid.resource(), tooltipStr, cId));
         }
     }
@@ -249,7 +280,7 @@ QString HistoryContactListModel::makeContactToolTip(PsiCon *psi, const QString &
                                                     bool bare) const
 {
     PsiAccount *pa = psi->contactList()->getAccount(accId);
-    return QString("%1 [%2]").arg(JIDUtil::toString(jid, !bare)).arg((pa) ? pa->name() : tr("deleted"));
+    return QString("%1 [%2]").arg(JIDUtil::toString(jid, !bare), pa ? pa->name() : tr("Archived account %1").arg(accId));
 }
 
 HistoryContactListModel::TreeItem::TreeItem(ItemType type, const QString &text, const QString &id, int pos) :
@@ -259,8 +290,7 @@ HistoryContactListModel::TreeItem::TreeItem(ItemType type, const QString &text, 
 
 HistoryContactListModel::TreeItem::TreeItem(ItemType type, const QString &text, const QString &tooltip,
                                             const QString &id, int pos) :
-    _parent(nullptr),
-    _type(type), _text(text), _tooltip(tooltip), _id(id), _position(pos)
+    _parent(nullptr), _type(type), _text(text), _tooltip(tooltip), _id(id), _position(pos)
 {
 }
 

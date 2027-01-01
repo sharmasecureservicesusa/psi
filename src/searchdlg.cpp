@@ -18,21 +18,21 @@
  */
 
 #include "searchdlg.h"
-
-#include "common.h"
+#include "iconset.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_xdata.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "jidutil.h"
 #include "psiaccount.h"
 #include "textutil.h"
 #include "xdata_widget.h"
-#include "xmpp_client.h"
-#include "xmpp_tasks.h"
-#include "xmpp_xdata.h"
-#include "xmpp_xmlcommon.h"
 
 #include <QDomElement>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPointer>
+#include <QSplitter>
 
 using namespace XMPP;
 
@@ -113,10 +113,10 @@ public:
             jid  = 0;
             nick = 0;
 
-            int                                      i  = 0;
-            QList<XData::ReportField>::ConstIterator it = xdata_form.report().begin();
-            for (; it != xdata_form.report().end(); ++it, ++i) {
-                QString name = (*it).name;
+            int         i       = 0;
+            const auto &reports = xdata_form.report();
+            for (const auto &report : reports) {
+                QString name = report.name;
                 if (name == "jid")
                     jid = i;
 
@@ -125,7 +125,8 @@ public:
             }
         }
 
-        for (QTreeWidgetItem *i : dlg->lv_results->selectedItems()) {
+        const auto &items = dlg->lv_results->selectedItems();
+        for (QTreeWidgetItem *i : items) {
             NickAndJid nickJid;
             nickJid.jid  = XMPP::Jid(i->text(jid));
             nickJid.nick = i->text(nick);
@@ -135,21 +136,21 @@ public:
         return result;
     }
 
-    SearchDlg *          dlg;
-    PsiAccount *         pa = nullptr;
+    SearchDlg           *dlg;
+    PsiAccount          *pa = nullptr;
     Jid                  jid;
     Form                 form;
-    BusyWidget *         busy = nullptr;
+    BusyWidget          *busy = nullptr;
     QPointer<JT_XSearch> jt;
-    QWidget *            gr_form        = nullptr;
-    QGridLayout *        gr_form_layout = nullptr;
+    QWidget             *gr_form        = nullptr;
+    QGridLayout         *gr_form_layout = nullptr;
     int                  type           = 0;
 
     QList<QLabel *>    lb_field;
     QList<QLineEdit *> le_field;
-    XDataWidget *      xdata = nullptr;
+    XDataWidget       *xdata = nullptr;
     XData              xdata_form;
-    QScrollArea *      scrollArea = nullptr;
+    QScrollArea       *scrollArea = nullptr;
 };
 
 SearchDlg::SearchDlg(const Jid &jid, PsiAccount *pa) : QDialog(nullptr)
@@ -158,6 +159,11 @@ SearchDlg::SearchDlg(const Jid &jid, PsiAccount *pa) : QDialog(nullptr)
     d = new Private(this);
     setupUi(this);
     setModal(false);
+
+    searchSplitter->setChildrenCollapsible(false);
+    searchSplitter->setStretchFactor(0, 0);
+    searchSplitter->setStretchFactor(1, 1);
+    searchSplitter->setSizes({280, 360});
     d->pa  = pa;
     d->jid = jid;
     d->pa->dialogRegister(this, d->jid);
@@ -166,6 +172,7 @@ SearchDlg::SearchDlg(const Jid &jid, PsiAccount *pa) : QDialog(nullptr)
     d->scrollArea = scrollArea;
 
     setWindowTitle(windowTitle().arg(d->jid.full()));
+    setWindowIcon(IconsetFactory::icon("psi/search").icon());
 
     setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint
                    | Qt::CustomizeWindowHint);
@@ -190,7 +197,7 @@ SearchDlg::SearchDlg(const Jid &jid, PsiAccount *pa) : QDialog(nullptr)
     connect(pb_add, SIGNAL(clicked()), SLOT(doAdd()));
     connect(pb_info, SIGNAL(clicked()), SLOT(doInfo()));
 
-    resize(600, 440);
+    resize(640, 480);
 
     doSearchGet();
 }
@@ -339,10 +346,8 @@ void SearchDlg::jt_finished()
                 QString str = TextUtil::plain2rich(d->form.instructions());
                 lb_instructions->setText(str);
 
-                for (Form::ConstIterator it = d->form.begin(); it != d->form.end(); ++it) {
-                    const FormField &f = *it;
-
-                    QLabel *   lb = new QLabel(f.fieldName(), d->gr_form);
+                for (const auto &f : std::as_const(d->form)) {
+                    QLabel    *lb = new QLabel(f.fieldName(), d->gr_form);
                     QLineEdit *le = new QLineEdit(d->gr_form);
                     d->gr_form_layout->addWidget(lb); // FIXME
                     d->gr_form_layout->addWidget(le); // FIXME
@@ -360,9 +365,6 @@ void SearchDlg::jt_finished()
             d->gr_form->show();
             pb_search->setEnabled(true);
             show();
-
-            qApp->processEvents();
-            resize(sizeHint());
         } else {
             lv_results->setUpdatesEnabled(false);
 
@@ -371,8 +373,7 @@ void SearchDlg::jt_finished()
                 if (list.isEmpty())
                     QMessageBox::information(this, tr("Search Results"), tr("Search returned 0 results."));
                 else {
-                    for (QList<SearchResult>::ConstIterator it = list.begin(); it != list.end(); ++it) {
-                        const SearchResult &r = *it;
+                    for (const auto &r : list) {
                         addEntry(r.jid().full(), r.nick(), r.first(), r.last(), r.email());
                     }
                 }
@@ -391,7 +392,7 @@ void SearchDlg::jt_finished()
                 }
 
                 QStringList header_labels;
-                for (XData::ReportField report : form.report()) {
+                for (const XData::ReportField &report : form.report()) {
                     header_labels << report.label;
                 }
 
@@ -402,7 +403,7 @@ void SearchDlg::jt_finished()
                 for (XData::ReportItem ri : form.reportItems()) {
                     int              i   = 0;
                     QTreeWidgetItem *lvi = new QTreeWidgetItem(lv_results);
-                    for (XData::ReportField report : form.report()) {
+                    for (const XData::ReportField &report : form.report()) {
                         lvi->setText(i++, ri[report.name]);
                     }
                 }
@@ -471,7 +472,7 @@ void SearchDlg::doAdd()
     if (nicksAndJids.isEmpty())
         return;
 
-    for (Private::NickAndJid nickJid : nicksAndJids)
+    for (const Private::NickAndJid &nickJid : std::as_const(nicksAndJids))
         emit add(nickJid.jid, nickJid.nick, QStringList(), true);
 
     if (nicksAndJids.count() > 1) {
@@ -491,7 +492,7 @@ void SearchDlg::doInfo()
     if (nicksAndJids.isEmpty())
         return;
 
-    for (Private::NickAndJid nickJid : nicksAndJids)
+    for (const Private::NickAndJid &nickJid : std::as_const(nicksAndJids))
         emit aInfo(nickJid.jid);
 }
 

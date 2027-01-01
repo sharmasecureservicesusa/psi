@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>308</width>
-    <height>106</height>
+    <width>400</width>
+    <height>200</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -15,7 +15,7 @@
   </property>
   <property name="windowIcon">
    <iconset>
-    <normaloff>:/iconsets/system/default/vcard.png</normaloff>:/iconsets/system/default/vcard.png</iconset>
+    <normaloff>:/iconsets/system/default/vcard.svg</normaloff>:/iconsets/system/default/vcard.svg</iconset>
   </property>
   <property name="sizeGripEnabled">
    <bool>true</bool>
@@ -159,8 +159,5 @@
   <tabstop>pb_refresh</tabstop>
   <tabstop>pb_close</tabstop>
  </tabstops>
- <resources>
-  <include location="../iconsets.qrc"/>
- </resources>
  <connections/>
 </ui>

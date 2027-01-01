@@ -23,17 +23,21 @@
 #include "hoverabletreeview.h"
 
 #include <QPointer>
+#include <QPalette>
 
 class ContactListItem;
 class ContactListItemMenu;
 class ContactListModel;
 class QLineEdit;
 class QWidget;
+class PsiContact;
 
 class ContactListView : public HoverableTreeView {
     Q_OBJECT
 
 public:
+    enum ActivateAction { Activate, SignalSelected };
+
     ContactListView(QWidget *parent = nullptr);
 
     ContactListModel *realModel() const;
@@ -41,12 +45,13 @@ public:
     QModelIndex       realIndex(const QModelIndex &index) const;
     QModelIndexList   proxyIndexes(const QModelIndexList &indexes) const;
     QModelIndex       proxyIndex(const QModelIndex &index) const;
-    ContactListItem * itemProxy(const QModelIndex &index) const;
+    ContactListItem  *itemProxy(const QModelIndex &index) const;
     void              setEditingIndex(const QModelIndex &index, bool editing) const;
 
     void activate(const QModelIndex &index);
     void toggleExpandedState(const QModelIndex &index);
     void ensureVisible(const QModelIndex &index);
+    void setActivateAction(ActivateAction action) { activateAction = action; }
 
     // reimplemented
     void setModel(QAbstractItemModel *model) override;
@@ -58,10 +63,13 @@ signals:
     void realExpanded(const QModelIndex &);
     void realCollapsed(const QModelIndex &);
     void modelItemsUpdated();
+    void contactSelected(PsiContact *);
 
 protected:
     // reimplemented
     bool viewportEvent(QEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void closeEditor(QWidget *editor, QAbstractItemDelegate::EndEditHint hint) override;
 
     virtual void showToolTip(const QModelIndex &index, const QPoint &globalPos) const;
@@ -96,8 +104,18 @@ protected:
     virtual void updateContextMenu();
 
 private:
+    void updatePalette();
+    void schedulePaletteReconciliation(bool force = false);
+
+    QPalette lastDesktopPalette_;
+    QColor lastRosterBackground_;
+    bool paletteUpdateInProgress_ = false;
+    bool paletteRefreshScheduled_ = false;
+    bool forcePaletteRefresh_ = false;
+
     QPointer<ContactListItemMenu> contextMenu_;
     bool                          contextMenuActive_;
+    ActivateAction                activateAction = Activate;
 };
 
 #endif // CONTACTLISTVIEW_H

@@ -50,8 +50,9 @@ public:
 
     public:
         virtual ~ResourceLoader();
-        virtual QByteArray loadData(const QString &fileName)   = 0;
-        virtual bool       fileExists(const QString &fileName) = 0;
+        virtual QByteArray  loadData(const QString &fileName)   = 0;
+        virtual bool        fileExists(const QString &fileName) = 0;
+        virtual QStringList listAll()                           = 0;
     };
 
     enum class State : char { Invalid, NotLoaded, Loading, Loaded };
@@ -62,13 +63,14 @@ public:
     Theme &operator=(const Theme &other);
     virtual ~Theme();
 
-    bool  isValid() const;
-    State state() const;
+    bool   isValid() const;
+    inline operator bool() const { return isValid(); }
+    State  state() const;
 
     // previously virtual
     bool exists();
-    bool load();                                       // synchronous load
-    bool load(std::function<void(bool)> loadCallback); // asynchronous load
+    bool load(const QString &style);                                         // synchronous load
+    bool load(const QString &style, std::function<void(bool)> loadCallback); // asynchronous load
 
     bool     hasPreview() const;
     QWidget *previewWidget(); // this hack must be replaced with something widget based
@@ -80,20 +82,23 @@ public:
     static QByteArray loadData(const QString &fileName, const QString &themePath, bool caseInsensetive = false,
                                bool *loaded = nullptr);
     QByteArray        loadData(const QString &fileName, bool *loaded = nullptr) const;
-    ResourceLoader *  resourceLoader() const;
+    ResourceLoader   *resourceLoader() const;
 
     const QString      id() const;
     void               setId(const QString &id);
-    const QString &    name() const;
+    const QString     &name() const;
     void               setName(const QString &name);
-    const QString &    version() const;
-    const QString &    description() const;
+    const QString     &version() const;
+    const QString     &description() const;
     const QStringList &authors() const;
-    const QString &    creation() const;
-    const QString &    homeUrl() const;
+    const QString     &creation() const;
+    const QString     &homeUrl() const;
+    const QStringList &features() const;
+    const QStringList &stylesList() const;
+    const QString     &style() const;
 
-    PsiThemeProvider *            themeProvider() const;
-    const QString &               filePath() const;
+    PsiThemeProvider             *themeProvider() const;
+    const QString                &filePath() const;
     void                          setFilePath(const QString &f);
     const QHash<QString, QString> info() const;
     void                          setInfo(const QHash<QString, QString> &i);

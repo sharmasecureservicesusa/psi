@@ -20,13 +20,13 @@
 #ifndef WBITEM_H
 #define WBITEM_H
 
-#include "../sxe/sxesession.h"
-#include "iconaction.h"
+#include <iris/xmpp-im/jingle-sxe-document.h>
 
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSvgItem>
 #include <QMenu>
+#include <QTransform>
 
 class WbScene;
 class WbWidget;
@@ -64,7 +64,8 @@ public:
     /*! \brief Constructor
      *  Constructs a new whiteboard item that visualized \a node.
      */
-    WbItem(SxeSession *session, QSvgRenderer *renderer, QDomElement node, WbScene *scene, WbWidget *widget);
+    WbItem(XMPP::Jingle::SXE::Document *document, QSvgRenderer *renderer, QDomElement node, WbScene *scene,
+           WbWidget *widget);
     /*! \brief Destructor
      *  Makes sure that the item gets deleted from the underlying <svg/> document
      */
@@ -88,30 +89,19 @@ public:
     void resetPos();
 
     /*! \brief Returns a QTransform based on \a string provided in the SVG 'transform' attribute format.*/
-    static QMatrix parseSvgTransform(QString string);
+    static QTransform parseSvgTransform(QString string);
     /*! \brief Returns a QString in the SVG 'transform' attribute format based on \a matrix.*/
-    static QString toSvgTransform(const QMatrix &matrix);
+    static QString toSvgTransform(const QTransform &matrix);
 
-protected:
-    /*! \brief Constructs and popsup the default context menu.*/
-    virtual void contextMenuEvent(QGraphicsSceneContextMenuEvent *);
-    /*! \brief Implements the default item interaction behaviour.
-     *  The action depends on the mode of widget_;
-     */
-    virtual void mouseMoveEvent(QGraphicsSceneMouseEvent *);
-    /*! \brief Implements the default item interaction behaviour.
-     *  The action depends on the mode of widget_;
-     */
-    virtual void mouseReleaseEvent(QGraphicsSceneMouseEvent *);
+    /*! \brief Pops up the context menu of the item (z-order, grouping) at \a globalPos. */
+    void showContextMenu(const QPoint &globalPos);
 
 private:
     /*! \brief Construct a context menu with the default items.*/
     WbItemMenu *constructContextMenu();
-    /*! \brief Return the center of the item in item coordinates.*/
-    QPointF center();
 
     // The session that the item belongs to
-    SxeSession *session_;
+    XMPP::Jingle::SXE::Document *document_;
     // The WbScene that the item belongs to
     WbScene *scene_;
     // The WbWidget that shows the item

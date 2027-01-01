@@ -19,27 +19,20 @@
 
 #include "profiles.h"
 
-#include "advwidget.h"
 #include "applicationinfo.h"
-#include "atomicxmlfile/atomicxmlfile.h"
 #include "chatdlg.h"
 #include "common.h"
-#include "fancylabel.h"
 #include "optionstree.h"
-#ifdef HAVE_PGPUTIL
-#include "pgputil.h"
-#endif
 #ifdef PSI_PLUGINS
 #include "pluginmanager.h"
 #endif
+#include "iris/xmpp_xmlcommon.h"
 #include "psioptions.h"
 #include "psitoolbar.h"
 #include "shortcutmanager.h"
 #include "varlist.h"
-#include "xmpp_xmlcommon.h"
 
 #include <QApplication>
-#include <QDesktopWidget>
 #include <QDir>
 #include <QDomElement>
 #include <QFileInfo>
@@ -60,21 +53,24 @@ UserAccount::UserAccount() : lastStatus(XMPP::Status::Online) { reset(); }
 
 void UserAccount::reset()
 {
+    type = Type::Xmpp;
+    serverlessName.clear();
+    serverlessInterface.clear();
+    serverlessPort            = 0;
     id                        = QUuid::createUuid().toString();
     name                      = "Default";
     opt_enabled               = true;
-    opt_auto                  = false;
+    opt_auto                  = true;
     tog_offline               = true;
     tog_away                  = true;
     tog_hidden                = false;
     tog_agents                = true;
     tog_self                  = false;
     customAuth                = false;
-    storeSaltedHashedPassword = false;
+    storeSaltedHashedPassword = true;
     req_mutual_auth           = false;
-    legacy_ssl_probe          = false;
     security_level            = QCA::SL_None;
-    ssl                       = SSL_Auto;
+    ssl                       = TLS_Auto;
     jid                       = "";
     pass                      = "";
     scramSaltedHashPassword   = "";
@@ -91,10 +87,12 @@ void UserAccount::reset()
     opt_keepAlive             = true;
     opt_sm                    = true;
     allow_plain               = XMPP::ClientStream::AllowPlainOverTLS;
+    opt_useProxyForUpload     = true;
+    opt_remoteSrvLookup       = true;
     opt_compress              = true;
     opt_log                   = true;
     opt_reconn                = true;
-    opt_connectAfterSleep     = false;
+    opt_connectAfterSleep     = true;
     opt_autoSameStatus        = true;
     lastStatusWithPriority    = false;
     opt_ignoreSSLWarnings     = false;
@@ -107,28 +105,19 @@ void UserAccount::reset()
     proxy_pass  = "";
 
     stunHosts.clear();
-    stunHosts << "stun.l.google.com:19302"
-              << "stun.ekiga.net"
-              << "provserver.televolution.net"
-              << "stun1.voiceeclipse.net"
-              << "stun.callwithus.com"
-              << "stun.counterpath.net"
-              << "stun.endigovoip.com"
-              << "stun.ideasip.com"
-              << "stun.internetcalls.com"
-              << "stun.noc.ams-ix.net"
-              << "stun.phonepower.com"
-              << "stun.phoneserve.com"
-              << "stun.rnktel.com"
-              << "stun.softjoys.com"
-              << "stun.sipgate.net"
-              << "stun.sipgate.net:10000"
-              << "stun.stunprotocol.org"
-              << "stun.voipbuster.com"
-              << "stun.voxgratia.org";
+    stunHosts << "stun.l.google.com:19302" << "stun.ekiga.net" << "provserver.televolution.net"
+              << "stun1.voiceeclipse.net" << "stun.callwithus.com" << "stun.counterpath.net" << "stun.endigovoip.com"
+              << "stun.ideasip.com" << "stun.internetcalls.com" << "stun.noc.ams-ix.net" << "stun.phonepower.com"
+              << "stun.phoneserve.com" << "stun.rnktel.com" << "stun.softjoys.com" << "stun.sipgate.net"
+              << "stun.sipgate.net:10000" << "stun.stunprotocol.org" << "stun.voipbuster.com" << "stun.voxgratia.org";
 
     stunHost = stunHosts[0];
 
+    alwaysVisibleContacts.clear();
+    encryptionMethods.clear();
+    localMucBookmarks.clear();
+    ignoreMucBookmarks.clear();
+    mucHistoryRooms.clear();
     pgpKnownKeys.clear();
     pgpEnabledChats.clear();
     pgpDisabledChats.clear();
@@ -150,13 +139,22 @@ void UserAccount::fromOptions(OptionsTree *o, QString base)
 
     QStringList allSetOptions = o->getChildOptionNames(base, true, true);
 
+    type                = o->getOption(base + ".type", QStringLiteral("xmpp")).toString() == QLatin1String("serverless")
+                       ? Type::Serverless
+                       : Type::Xmpp;
+    serverlessName      = o->getOption(base + ".serverless.name", QString()).toString();
+    serverlessInterface = o->getOption(base + ".serverless.interface", QString()).toString();
+    const int listenPort = o->getOption(base + ".serverless.port", 0).toInt();
+    serverlessPort       = listenPort >= 0 && listenPort <= 65535 ? quint16(listenPort) : 0;
+
     opt_enabled            = o->getOption(base + ".enabled").toBool();
     opt_auto               = o->getOption(base + ".auto").toBool();
     opt_keepAlive          = o->getOption(base + ".keep-alive").toBool();
     opt_sm                 = o->getOption(base + ".enable-sm", true).toBool();
+    opt_useProxyForUpload  = o->getOption(base + ".use-proxy-for-upload", true).toBool();
+    opt_remoteSrvLookup    = o->getOption(base + ".remote-srv-lookup", true).toBool();
     opt_compress           = o->getOption(base + ".compress").toBool();
     req_mutual_auth        = o->getOption(base + ".require-mutual-auth").toBool();
-    legacy_ssl_probe       = o->getOption(base + ".legacy-ssl-probe").toBool();
     opt_automatic_resource = o->getOption(base + ".automatic-resource").toBool();
     priority_dep_on_status = o->getOption(base + ".priority-depends-on-status", false).toBool();
     ignore_global_actions  = o->getOption(base + ".ignore-global-actions").toBool();
@@ -198,15 +196,15 @@ void UserAccount::fromOptions(OptionsTree *o, QString base)
 
     tmp = o->getOption(base + ".ssl").toString();
     if (tmp == "no") {
-        ssl = SSL_No;
+        ssl = TLS_No;
     } else if (tmp == "yes") {
-        ssl = SSL_Yes;
+        ssl = TLS_Yes;
     } else if (tmp == "auto") {
-        ssl = SSL_Auto;
+        ssl = TLS_Auto;
     } else if (tmp == "legacy") {
-        ssl = SSL_Legacy;
+        ssl = Direct_TLS;
     } else {
-        ssl = SSL_Yes;
+        ssl = TLS_Yes;
     }
 
     host = o->getOption(base + ".host").toString();
@@ -243,7 +241,7 @@ void UserAccount::fromOptions(OptionsTree *o, QString base)
     }
 
     QStringList rosterCache = o->getChildOptionNames(base + ".roster-cache", true, true);
-    for (const QString &rbase : rosterCache) {
+    for (const QString &rbase : std::as_const(rosterCache)) {
         RosterItem ri;
         ri.setJid(Jid(o->getOption(rbase + ".jid").toString()));
         ri.setName(o->getOption(rbase + ".name").toString());
@@ -257,9 +255,9 @@ void UserAccount::fromOptions(OptionsTree *o, QString base)
 
     groupState.clear();
     QVariantList states = o->mapKeyList(base + ".group-state");
-    for (QVariant k : states) {
+    for (const QVariant &k : std::as_const(states)) {
         GroupData gd;
-        QString   sbase = o->mapLookup(base + ".group-state", k);
+        QString   sbase = *o->mapLookup(base + ".group-state", k);
         gd.open         = o->getOption(sbase + ".open").toBool();
         gd.rank         = o->getOption(sbase + ".rank").toInt();
         groupState.insert(k.toString(), gd);
@@ -267,9 +265,18 @@ void UserAccount::fromOptions(OptionsTree *o, QString base)
 
     proxyID = o->getOption(base + ".proxy-id").toString();
 
+    encryptionMethods.clear();
+    const QVariantList encryptionKeys = o->mapKeyList(base + ".encryption-methods");
+    for (const QVariant &key : encryptionKeys) {
+        auto methodBase = o->mapLookup(base + ".encryption-methods", key);
+        if (!methodBase)
+            continue;
+        encryptionMethods.insert(key.toString(), o->getOption(*methodBase + ".method").toString());
+    }
+
     pgpKnownKeys.fromOptions(o, base + ".pgp-key-bindings");
-    pgpEnabledChats  = o->getOption(base + ".pgp-enabled-chats").toStringList();
-    pgpDisabledChats = o->getOption(base + ".pgp-disabled-chats").toStringList();
+    pgpEnabledChats  = o->getOption(base + ".pgp-enabled-chats", QStringList()).toStringList();
+    pgpDisabledChats = o->getOption(base + ".pgp-disabled-chats", QStringList()).toStringList();
 
     dtProxy = o->getOption(base + ".bytestreams-proxy").toString();
     ibbOnly = o->getOption(base + ".ibb-only").toBool();
@@ -295,9 +302,10 @@ void UserAccount::fromOptions(OptionsTree *o, QString base)
         tlsOverrideDomain = o->getOption(base + ".tls.override-domain").toString();
     }
 
-    alwaysVisibleContacts = o->getOption(base + ".always-visible-contacts").toStringList();
-    localMucBookmarks     = o->getOption(base + ".muc-bookmarks").toStringList();
-    ignoreMucBookmarks    = o->getOption(base + ".muc-bookmarks-ignore").toStringList();
+    alwaysVisibleContacts = o->getOption(base + ".always-visible-contacts", QStringList()).toStringList();
+    localMucBookmarks     = o->getOption(base + ".muc-bookmarks", QStringList()).toStringList();
+    ignoreMucBookmarks    = o->getOption(base + ".muc-bookmarks-ignore", QStringList()).toStringList();
+    mucHistoryRooms       = o->getOption(base + ".muc-history-rooms", QStringList()).toStringList();
 }
 
 void UserAccount::toOptions(OptionsTree *o, QString base)
@@ -308,13 +316,21 @@ void UserAccount::toOptions(OptionsTree *o, QString base)
     // clear old data away
     o->removeOption(base, true);
 
+    o->setOption(base + ".type", type == Type::Serverless ? QStringLiteral("serverless") : QStringLiteral("xmpp"));
+    if (type == Type::Serverless) {
+        o->setOption(base + ".serverless.name", serverlessName);
+        o->setOption(base + ".serverless.interface", serverlessInterface);
+        o->setOption(base + ".serverless.port", serverlessPort);
+    }
+
     o->setOption(base + ".enabled", opt_enabled);
     o->setOption(base + ".auto", opt_auto);
     o->setOption(base + ".keep-alive", opt_keepAlive);
     o->setOption(base + ".enable-sm", opt_sm);
+    o->setOption(base + ".use-proxy-for-upload", opt_useProxyForUpload);
+    o->setOption(base + ".remote-srv-lookup", opt_remoteSrvLookup);
     o->setOption(base + ".compress", opt_compress);
     o->setOption(base + ".require-mutual-auth", req_mutual_auth);
-    o->setOption(base + ".legacy-ssl-probe", legacy_ssl_probe);
     o->setOption(base + ".automatic-resource", opt_automatic_resource);
     o->setOption(base + ".priority-depends-on-status", priority_dep_on_status);
     o->setOption(base + ".ignore-global-actions", ignore_global_actions);
@@ -349,16 +365,16 @@ void UserAccount::toOptions(OptionsTree *o, QString base)
     o->setOption(base + ".use-host", opt_host);
     o->setOption(base + ".security-level", security_level);
     switch (ssl) {
-    case SSL_No:
+    case TLS_No:
         o->setOption(base + ".ssl", "no");
         break;
-    case SSL_Yes:
+    case TLS_Yes:
         o->setOption(base + ".ssl", "yes");
         break;
-    case SSL_Auto:
+    case TLS_Auto:
         o->setOption(base + ".ssl", "auto");
         break;
-    case SSL_Legacy:
+    case Direct_TLS:
         o->setOption(base + ".ssl", "legacy");
         break;
     default:
@@ -388,7 +404,7 @@ void UserAccount::toOptions(OptionsTree *o, QString base)
     }
 
     int idx = 0;
-    for (RosterItem ri : roster) {
+    for (const RosterItem &ri : std::as_const(roster)) {
         QString rbase = base + ".roster-cache.a" + QString::number(idx++);
         o->setOption(rbase + ".jid", ri.jid().full());
         o->setOption(rbase + ".name", ri.name());
@@ -407,24 +423,26 @@ void UserAccount::toOptions(OptionsTree *o, QString base)
     groupList << qApp->translate("ContactProfile", "Agents/Transports");
 
     // first, add all groups' names to groupList
-    for (RosterItem i : roster) {
+    for (const RosterItem &i : std::as_const(roster)) {
         groupList += i.groups();
     }
 
     // now, check if there's groupState name entry in groupList
-    for (const QString &group : groupState.keys()) {
+    const auto &groups = groupState.keys();
+    for (const QString &group : groups) {
         if (!groupList.contains(group)) {
             removeList << group;
         }
     }
 
     // remove redundant groups
-    for (const QString &group : removeList) {
+    for (const QString &group : std::as_const(removeList)) {
         groupState.remove(group);
     }
 
     // and finally, save the data
-    for (const QString &group : groupState.keys()) {
+    const auto &keys = groupState.keys();
+    for (const QString &group : keys) {
         QString groupBase = o->mapPut(base + ".group-state", group);
         o->setOption(groupBase + ".open", groupState[group].open);
         o->setOption(groupBase + ".rank", groupState[group].rank);
@@ -432,9 +450,17 @@ void UserAccount::toOptions(OptionsTree *o, QString base)
 
     o->setOption(base + ".proxy-id", proxyID);
 
+    o->removeOption(base + ".encryption-methods", true);
+    for (auto it = encryptionMethods.cbegin(); it != encryptionMethods.cend(); ++it) {
+        const QString methodBase = o->mapPut(base + ".encryption-methods", it.key());
+        o->setOption(methodBase + ".method", it.value());
+    }
+
     pgpKnownKeys.toOptions(o, base + ".pgp-key-bindings");
-    o->setOption(base + ".pgp-enabled-chats", pgpEnabledChats);
-    o->setOption(base + ".pgp-disabled-chats", pgpDisabledChats);
+    if (!pgpEnabledChats.isEmpty())
+        o->setOption(base + ".pgp-enabled-chats", pgpEnabledChats);
+    if (!pgpDisabledChats.isEmpty())
+        o->setOption(base + ".pgp-disabled-chats", pgpDisabledChats);
 
     o->setOption(base + ".bytestreams-proxy", dtProxy.full());
     o->setOption(base + ".ibb-only", ibbOnly);
@@ -449,9 +475,14 @@ void UserAccount::toOptions(OptionsTree *o, QString base)
     o->setOption(base + ".tls.override-domain", tlsOverrideDomain);
     saveLastStatus(o, base);
 
-    o->setOption(base + ".always-visible-contacts", alwaysVisibleContacts);
-    o->setOption(base + ".muc-bookmarks", localMucBookmarks);
-    o->setOption(base + ".muc-bookmarks-ignore", ignoreMucBookmarks);
+    if (!alwaysVisibleContacts.isEmpty())
+        o->setOption(base + ".always-visible-contacts", alwaysVisibleContacts);
+    if (!localMucBookmarks.isEmpty())
+        o->setOption(base + ".muc-bookmarks", localMucBookmarks);
+    if (!ignoreMucBookmarks.isEmpty())
+        o->setOption(base + ".muc-bookmarks-ignore", ignoreMucBookmarks);
+    if (!mucHistoryRooms.isEmpty())
+        o->setOption(base + ".muc-history-rooms", mucHistoryRooms);
 }
 
 int UserAccount::defaultPriority(const XMPP::Status &s)
@@ -491,7 +522,7 @@ void OptionsMigration::lateMigration()
 #ifdef PSI_PLUGINS
         PluginManager *pm      = PluginManager::instance();
         QStringList    plugins = pm->availablePlugins();
-        for (const QString &plugin : plugins) {
+        for (const QString &plugin : std::as_const(plugins)) {
             pluginsKeys << plugin + "-plugin";
         }
 #endif
@@ -499,21 +530,10 @@ void OptionsMigration::lateMigration()
         chatToolbar.on = PsiOptions::instance()->getOption("options.ui.chat.central-toolbar").toBool();
         PsiOptions::instance()->removeOption("options.ui.chat.central-toolbar");
         chatToolbar.name = "Chat";
-        chatToolbar.keys << "chat_clear"
-                         << "chat_find"
-                         << "chat_html_text"
-                         << "chat_add_contact"
-                         << "chat_share_files";
+        chatToolbar.keys << "chat_clear" << "chat_find" << "chat_html_text" << "chat_add_contact" << "chat_share_files";
         chatToolbar.keys += pluginsKeys;
-        chatToolbar.keys << "spacer"
-                         << "chat_icon"
-                         << "chat_file"
-                         << "chat_pgp"
-                         << "chat_info"
-                         << "chat_history"
-                         << "chat_voice"
-                         << "chat_active_contacts"
-                         << "chat_templates";
+        chatToolbar.keys << "spacer" << "chat_icon" << "chat_file" << "chat_pgp" << "chat_info" << "chat_history"
+                         << "chat_voice" << "chat_whiteboard" << "chat_active_contacts" << "chat_templates";
 
         if (PsiOptions::instance()->getOption("options.ui.chat.disable-paste-send").toBool()) {
             chatToolbar.keys.removeAt(chatToolbar.keys.indexOf("chat_ps"));
@@ -523,16 +543,10 @@ void OptionsMigration::lateMigration()
         groupchatToolbar.on = chatToolbar.on;
 
         groupchatToolbar.name = "Groupchat";
-        groupchatToolbar.keys << "gchat_info"
-                              << "gchat_clear"
-                              << "gchat_find"
-                              << "gchat_html_text"
-                              << "gchat_configure"
-                              << "gchat_share_files"
-                              << "gchat_templates";
+        groupchatToolbar.keys << "gchat_info" << "gchat_clear" << "gchat_find" << "gchat_html_text" << "gchat_configure"
+                              << "gchat_share_files" << "gchat_templates";
         groupchatToolbar.keys += pluginsKeys;
-        groupchatToolbar.keys << "spacer"
-                              << "gchat_icon";
+        groupchatToolbar.keys << "spacer" << "gchat_encryption" << "gchat_icon";
 
         if (PsiOptions::instance()->getOption("options.ui.chat.disable-paste-send").toBool()) {
             groupchatToolbar.keys.removeAt(groupchatToolbar.keys.indexOf("gchat_ps"));
@@ -544,7 +558,7 @@ void OptionsMigration::lateMigration()
 
         QStringList toolbarBases
             = PsiOptions::instance()->getChildOptionNames("options.ui.contactlist.toolbars", true, true);
-        for (const QString &base : toolbarBases) {
+        for (const QString &base : std::as_const(toolbarBases)) {
             ToolbarPrefs tb;
             tb.id   = PsiOptions::instance()->getOption(base + ".key").toString();
             tb.name = PsiOptions::instance()->getOption(base + ".name").toString();
@@ -564,9 +578,25 @@ void OptionsMigration::lateMigration()
 
         PsiOptions::instance()->removeOption("options.ui.contactlist.toolbars", true);
 
-        for (ToolbarPrefs tb : toolbars) {
+        for (ToolbarPrefs tb : std::as_const(toolbars)) {
             tb.locked = true;
             PsiToolBar::structToOptions(PsiOptions::instance(), tb);
+        }
+    }
+
+    // The old event_notifier toolbar action no longer exists. The live
+    // EventNotifier is a roster widget, not a toolbar. Remove stale entries
+    // from existing profiles, including toolbars renamed by the user.
+    PsiOptions *options = PsiOptions::instance();
+    const auto toolbarBases = options->getChildOptionNames("options.ui.contactlist.toolbars", true, true);
+    for (const QString &base : toolbarBases) {
+        QStringList actions = options->getOption(base + ".actions").toStringList();
+        if (!actions.removeAll(QStringLiteral("event_notifier")))
+            continue;
+        if (actions.isEmpty()) {
+            options->removeOption(base, true);
+        } else {
+            options->setOption(base + ".actions", actions);
         }
     }
 
@@ -627,11 +657,9 @@ QStringList getProfilesList()
 
 bool profileExists(const QString &_name)
 {
-    QString name = _name.toLower();
-
-    QStringList list = getProfilesList();
-    for (QStringList::ConstIterator it = list.begin(); it != list.end(); ++it) {
-        if ((*it).toLower() == name)
+    const QStringList &list = getProfilesList();
+    for (const auto &profile : list) {
+        if (profile.toLower() == _name.toLower())
             return true;
     }
     return false;
@@ -705,7 +733,7 @@ bool profileRename(const QString &oldname, const QString &name)
         return false;
 
     // and if all ok we may rename it.
-    for (const QString &path : paths) {
+    for (const QString &path : std::as_const(paths)) {
         QDir d(path);
         if (!d.exists() || !d.exists(oldname))
             continue;
@@ -716,46 +744,14 @@ bool profileRename(const QString &oldname, const QString &name)
     return true;
 }
 
-static bool folderRemove(const QDir &_d)
-{
-    QDir d = _d;
-
-    QStringList entries = d.entryList();
-    for (QStringList::Iterator it = entries.begin(); it != entries.end(); ++it) {
-        if (*it == "." || *it == "..")
-            continue;
-        QFileInfo info(d, *it);
-        if (info.isDir()) {
-            if (!folderRemove(QDir(info.filePath())))
-                return false;
-        } else {
-            // printf("deleting [%s]\n", info.filePath().latin1());
-            d.remove(info.fileName());
-        }
-    }
-    QString name = d.dirName();
-    if (!d.cdUp())
-        return false;
-    // printf("removing folder [%s]\n", d.filePath(name).latin1());
-    d.rmdir(name);
-
-    return true;
-}
-
 bool profileDelete(const QStringList &paths)
 {
-    bool ret = true;
     for (const QString &path : paths) {
-        QDir d(path);
-        if (!d.exists())
-            continue;
-
-        ret = folderRemove(QDir(path));
-        if (!ret) {
-            break;
-        }
+        QDir dir(path);
+        if (dir.exists() && !dir.removeRecursively())
+            return false;
     }
-    return ret;
+    return true;
 }
 
 QString activeProfile;

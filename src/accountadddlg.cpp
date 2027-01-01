@@ -18,6 +18,7 @@
  */
 
 #include "accountadddlg.h"
+#include "iconset.h"
 
 #include "accountregdlg.h"
 #include "psiaccount.h"
@@ -35,6 +36,7 @@ AccountAddDlg::AccountAddDlg(PsiCon *_psi, QWidget *parent) : QDialog(parent)
     psi->dialogRegister(this);
 
     setWindowTitle(CAP(windowTitle()));
+    setWindowIcon(IconsetFactory::icon("psi/account").icon());
 
     connect(pb_close, SIGNAL(clicked()), SLOT(close()));
     connect(pb_add, SIGNAL(clicked()), SLOT(add()));
@@ -105,8 +107,8 @@ void AccountAddDlg::add()
 
         delete w;
 
-        newAccount = psi->createAccount(le_name->text(), jid, pass, opt_host, host, port, false, ssl, proxy,
-                                        tlsOverrideDomain, tlsOverrideCert);
+        newAccount = psi->createAccount(le_name->text(), jid, pass, opt_host, host, port, ssl, proxy, tlsOverrideDomain,
+                                        tlsOverrideCert);
     } else {
         newAccount = psi->createAccount(le_name->text());
     }

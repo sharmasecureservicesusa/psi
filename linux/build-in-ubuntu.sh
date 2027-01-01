@@ -17,21 +17,23 @@ LDFLAGS="$(dpkg-buildflags --get LDFLAGS) -Wl,--as-needed"
     ENABLE_PLUGINS="ON" || \
     ENABLE_PLUGINS="OFF"
 
-[ "${ENABLE_WEBKIT}" = "OFF" ] && \
-    CHAT_TYPE="basic" || \
-    CHAT_TYPE="webkit"
+[ "${ENABLE_DEV_PLUGINS}" != "ON" ] && \
+    ENABLE_DEV_PLUGINS="OFF"
+
+[ "${ENABLE_PSIMEDIA}" != "ON" ] && \
+    ENABLE_PSIMEDIA="OFF"
 
 BUILD_OPTIONS="-DCMAKE_INSTALL_PREFIX=/usr \
                -DCMAKE_BUILD_TYPE=Release \
+                              -DBUILD_DEV_PLUGINS=${ENABLE_DEV_PLUGINS} \
+               -DBUILD_PSIMEDIA=${ENABLE_PSIMEDIA} \
                -DENABLE_PLUGINS=${ENABLE_PLUGINS} \
-               -DCHAT_TYPE=${CHAT_TYPE} \
                -DUSE_HUNSPELL=ON \
                -DUSE_KEYCHAIN=ON \
-               -DUSE_SPARKLE=OFF \
-               -DUSE_QJDNS=OFF \
-               -DBUNDLED_QCA=OFF \
-               -DBUNDLED_USRSCTP=ON \
-               -DBUILD_DEV_PLUGINS=OFF \
+               -DBUNDLED_KEYCHAIN=OFF \
+               -DBUNDLED_OMEMO_C_ALL=ON \
+               -DIRIS_BUNDLED_QCA=OFF \
+               -DIRIS_BUNDLED_USRSCTP=ON \
                -DVERBOSE_PROGRAM_NAME=ON \
                "
 

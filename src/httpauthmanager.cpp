@@ -19,12 +19,12 @@
 
 #include "httpauthmanager.h"
 
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_message.h"
+#include "iris/xmpp_stream.h"
+#include "iris/xmpp_task.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "psihttpauthrequest.h"
-#include "xmpp_client.h"
-#include "xmpp_message.h"
-#include "xmpp_stream.h"
-#include "xmpp_task.h"
-#include "xmpp_xmlcommon.h"
 
 class HttpAuthListener : public XMPP::Task {
     Q_OBJECT
@@ -75,7 +75,7 @@ void HttpAuthListener::reply(bool confirm, const PsiHttpAuthRequest &req)
     if (s.kind() == XMPP::Stanza::Message) {
         XMPP::Message m(s.from());
         if (!confirm) {
-            m.setType("error");
+            m.setType(XMPP::Message::Type::Error);
             m.setError(XMPP::HttpAuthRequest::denyError);
         }
         m.setHttpAuthRequest(req);

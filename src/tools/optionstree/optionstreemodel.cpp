@@ -26,7 +26,7 @@
 // Enable this if you have Trolltech Labs' ModelTest and are not going
 // to distribute the source or binary. You need to include modeltest.pri
 // somewhere too.
-//#define HAVE_MODELTEST
+// #define HAVE_MODELTEST
 #ifdef HAVE_MODELTEST
 #include <modeltest.h>
 #endif
@@ -135,6 +135,13 @@ QVariant OptionsTreeModel::data(const QModelIndex &index, int role) const
 
     QString option  = indexToOptionName(index);
     Section section = Section(index.column());
+    if (role == SearchRole) {
+        if (section == Name)
+            return option;
+        if (section == Value && !tree_->isInternalNode(option))
+            return tree_->getOption(option).toString();
+        return {};
+    }
     if ((role == Qt::DisplayRole) || (role == Qt::EditRole)) {
         if (section == Name) {
             if (flat_) {
@@ -238,11 +245,19 @@ bool OptionsTreeModel::setData(const QModelIndex &index, const QVariant &value, 
     }
     QVariant current = tree_->getOption(option);
     QVariant newval  = value;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     if (!newval.canConvert(int(current.type()))) {
+#else
+    if (!newval.canConvert(current.metaType())) {
+#endif
         qWarning("Sorry don't know how to do that!");
         return false;
     }
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     newval.convert(int(current.type()));
+#else
+    newval.convert(current.metaType());
+#endif
     tree_->setOption(option, newval);
     return true;
 }
@@ -256,7 +271,7 @@ void OptionsTreeModel::optionAboutToBeInserted(const QString &option)
         flatCache = options;
         int row   = options.indexOf(option);
 
-        emit beginInsertRows(QModelIndex(), row, row);
+        beginInsertRows(QModelIndex(), row, row);
         return;
     }
 
@@ -271,7 +286,7 @@ void OptionsTreeModel::optionAboutToBeInserted(const QString &option)
     children.sort();
     int row = children.indexOf(option);
 
-    emit beginInsertRows(parent, row, row);
+    beginInsertRows(parent, row, row);
 }
 
 void OptionsTreeModel::optionInserted(const QString &option)
@@ -287,7 +302,7 @@ void OptionsTreeModel::optionAboutToBeRemoved(const QString &option)
         auto row     = options.indexOf(option);
         if (row != -1) {
             realRemove.push(true);
-            emit beginRemoveRows(QModelIndex(), row, row);
+            beginRemoveRows(QModelIndex(), row, row);
             flatCache.removeAt(row);
         } else {
             realRemove.push(false);
@@ -304,7 +319,7 @@ void OptionsTreeModel::optionAboutToBeRemoved(const QString &option)
 
     if (row != -1) {
         realRemove.push(true);
-        emit beginRemoveRows(parent, row, row);
+        beginRemoveRows(parent, row, row);
     } else {
         realRemove.push(false);
     }
@@ -339,4 +354,7 @@ int OptionsTreeModel::nameToIndex(QString name) const
     }
 }
 
-QString OptionsTreeModel::indexToOptionName(QModelIndex idx) const { return indexMap[int(idx.internalId())]; }
+QString OptionsTreeModel::indexToOptionName(QModelIndex idx) const
+{
+    return idx.isValid() ? indexMap.value(int(idx.internalId())) : QString();
+}

@@ -20,16 +20,17 @@
 #include "fancypopup.h"
 
 #include "fancylabel.h"
-//#include "iconlabel.h"
+// #include "iconlabel.h"
 #include "iconset.h"
 #include "psioptions.h"
 #include "psitooltip.h"
 #include "ui_fancypopup.h"
 
 #include <QApplication>
-#include <QDesktopWidget>
+// #include <QDesktopWidget>
 #include <QList>
 #include <QMouseEvent>
+#include <QScreen>
 #include <QStyle>
 #include <QTimer>
 
@@ -109,7 +110,7 @@ public:
     QList<FancyPopup *> prevPopups;
     // QBoxLayout *layout;
     FancyPopup *popup;
-    QTimer *    hideTimer;
+    QTimer     *hideTimer;
     Ui::Frame   ui_;
 };
 
@@ -136,7 +137,7 @@ void FancyPopup::Private::popupDestroyed(QObject *obj)
 
 QPoint FancyPopup::Private::position()
 {
-    QRect geom = qApp->desktop()->availableGeometry(popup);
+    QRect geom = popup->screen()->availableGeometry();
     bool  topToBottom
         = PsiOptions::instance()->getOption("options.ui.notifications.passive-popups.top-to-bottom").toBool();
     bool atLeft = PsiOptions::instance()->getOption("options.ui.notifications.passive-popups.at-left-corner").toBool();
@@ -162,7 +163,7 @@ QPoint FancyPopup::Private::position()
     if (destination.y() < 0)
         destination.setY(0);
 
-    for (FancyPopup *p : prevPopups)
+    for (FancyPopup *p : std::as_const(prevPopups))
         destination.setY(destination.y() + popupLayout * p->height());
 
     return destination;
@@ -261,7 +262,7 @@ void FancyPopup::show()
 
     // QLabels with rich contents don't propagate mouse clicks
     QList<QLabel *> labels = findChildren<QLabel *>();
-    for (QLabel *label : labels)
+    for (QLabel *label : std::as_const(labels))
         label->installEventFilter(d);
 
     // position popup

@@ -22,9 +22,9 @@
 #include "ahcexecutetask.h"
 #include "ahcformdlg.h"
 #include "busywidget.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "psiaccount.h"
-#include "xmpp_client.h"
-#include "xmpp_xmlcommon.h"
 
 #include <QComboBox>
 #include <QLabel>
@@ -105,7 +105,7 @@ bool JT_AHCGetList::take(const QDomElement &e)
 class AHCExecuteTaskWrapper : public QObject {
     Q_OBJECT
 
-    PsiCon *        psi;
+    PsiCon         *psi;
     AHCExecuteTask *task;
 
 public:
@@ -160,7 +160,7 @@ void AHCommandDlg::refreshCommands()
 void AHCommandDlg::listReceived()
 {
     JT_AHCGetList *task_list = static_cast<JT_AHCGetList *>(sender());
-    for (AHCommandItem i : task_list->commands()) {
+    for (const AHCommandItem &i : task_list->commands()) {
         ui_.cb_commands->addItem(i.name);
         commands_.append(i);
     }

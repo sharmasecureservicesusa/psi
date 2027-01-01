@@ -87,6 +87,9 @@ public:
 
     void invalidateLayout();
 
+    bool pendingFirst() const;
+    void setPendingFirst(bool enabled);
+
     bool groupsEnabled() const;
     void setGroupsEnabled(bool enabled);
 
@@ -101,7 +104,7 @@ public:
 
     void renameSelectedItem();
 
-    PsiContact *    contactFor(const QModelIndex &index) const;
+    PsiContact     *contactFor(const QModelIndex &index) const;
     QModelIndexList indexesFor(const PsiContact *contact) const;
 
     // reimplemented
@@ -132,7 +135,7 @@ protected slots:
     void rosterRequestFinished();
 
 private:
-    void updateItem(ContactListItem *item);
+    void updateItem(ContactListItem *item, bool notifyModel = true);
 
     class Private;
     Private *d;

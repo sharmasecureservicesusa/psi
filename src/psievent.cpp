@@ -18,18 +18,21 @@
  */
 
 #include "psievent.h"
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+#include <atomic>
+#endif
 
 #include "applicationinfo.h"
 #include "atomicxmlfile/atomicxmlfile.h"
 #include "avcall/avcall.h"
 #include "dummystream.h"
-#include "filetransfer.h"
-#include "jingle-session.h"
+#include "iris/filetransfer.h"
+#include "iris/jingle-session.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "psiaccount.h"
 #include "psicon.h"
 #include "psicontactlist.h"
 #include "psioptions.h"
-#include "xmpp_xmlcommon.h"
 
 #include <QCoreApplication>
 #include <QDomElement>
@@ -167,37 +170,97 @@ QString PluginEvent::description() const { return descr_; }
 // MessageEvent
 //----------------------------------------------------------------------------
 
-MessageEvent::MessageEvent(PsiAccount *acc) : PsiEvent(acc) { v_sentToChatWindow = false; }
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+namespace {
+std::atomic<int> liveHistoryCommits { 0 };
+std::atomic<int> liveMessageEvents { 0 };
+}
+MessageHistoryCommit::MessageHistoryCommit() { ++liveHistoryCommits; }
+MessageHistoryCommit::~MessageHistoryCommit() { --liveHistoryCommits; }
+int MessageHistoryCommit::rcLiveCount() { return liveHistoryCommits.load(); }
+int MessageEvent::rcLiveCount() { return liveMessageEvents.load(); }
+#endif
 
-MessageEvent::MessageEvent(const XMPP::Message &m, PsiAccount *acc) : PsiEvent(acc)
+void MessageHistoryCommit::begin()
 {
+    pending_ = true;
+    eventId_ = 0;
+    sessionOnly_ = false;
+}
+
+void MessageHistoryCommit::finish(qint64 eventId, bool sessionOnly)
+{
+    pending_ = false;
+    eventId_ = eventId;
+    sessionOnly_ = sessionOnly && eventId <= 0;
+    emit finished(eventId_, sessionOnly_);
+}
+
+MessageHistoryCommit::Ptr MessageEvent::beginHistoryCommit()
+{
+    if (!historyCommit_)
+        historyCommit_ = MessageHistoryCommit::Ptr::create();
+    historyCommit_->begin();
+    return historyCommit_;
+}
+
+void MessageEvent::finishHistoryCommit(qint64 id, bool sessionOnly)
+{
+    if (!historyCommit_)
+        historyCommit_ = MessageHistoryCommit::Ptr::create();
+    historyCommit_->finish(id, sessionOnly);
+}
+
+MessageEvent::MessageEvent(PsiAccount *acc) : PsiEvent(acc)
+{
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    ++liveMessageEvents;
+#endif
+    v_sentToChatWindow = false;
+}
+
+MessageEvent::MessageEvent(const XMPP::Message &m, PsiAccount *acc, const QString &ciphertextIdentity) :
+    PsiEvent(acc), ciphertextIdentity_(ciphertextIdentity)
+{
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    ++liveMessageEvents;
+#endif
     v_sentToChatWindow = false;
     setMessage(m);
 }
 
 MessageEvent::MessageEvent(const MessageEvent &from) :
-    PsiEvent(from), v_m(from.v_m), v_sentToChatWindow(from.v_sentToChatWindow)
+    PsiEvent(from), v_m(from.v_m), v_sentToChatWindow(from.v_sentToChatWindow), ciphertextIdentity_(from.ciphertextIdentity_),
+    mucAuthor_(from.mucAuthor_)
 {
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    ++liveMessageEvents;
+#endif
 }
 
-MessageEvent::~MessageEvent() { }
+MessageEvent::~MessageEvent()
+{
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    --liveMessageEvents;
+#endif
+}
 
 int MessageEvent::type() const { return Message; }
 
 Jid MessageEvent::from() const
 {
 #ifdef GROUPCHAT
-    if (v_m.type() == "groupchat")
-        return v_m.from().bare();
+    if (v_m.displayMessage().type() == Message::Type::Groupchat)
+        return v_m.displayJid().bare();
 #endif
-    return v_m.carbonDirection() == XMPP::Message::Sent ? v_m.to() : v_m.from();
+    return v_m.displayJid();
 }
 
 void MessageEvent::setFrom(const Jid &j) { v_m.setFrom(j); }
 
-QString MessageEvent::nick() const { return v_m.nick(); }
+QString MessageEvent::nick() const { return v_m.displayMessage().nick(); }
 
-void MessageEvent::setNick(const QString &nick) { v_m.setNick(nick); }
+void MessageEvent::setNick(const QString &nick) { v_m.displayMessage().setNick(nick); }
 
 bool MessageEvent::sentToChatWindow() const { return v_sentToChatWindow; }
 
@@ -207,6 +270,7 @@ void MessageEvent::setSentToChatWindow(bool b) { v_sentToChatWindow = b; }
 
 void MessageEvent::setMessage(const XMPP::Message &m)
 {
+    mucAuthor_.clear();
     v_m = m;
     setTimeStamp(v_m.timeStamp());
     setLate(v_m.spooled());
@@ -248,9 +312,9 @@ bool MessageEvent::fromXml(PsiCon *psi, PsiAccount *account, const QDomElement *
 
 int MessageEvent::priority() const
 {
-    if (v_m.type() == "headline")
+    if (v_m.displayMessage().type() == Message::Type::Headline)
         return eventPriorityHeadline;
-    else if (v_m.type() == "chat")
+    else if (v_m.displayMessage().type() == Message::Type::Chat)
         return eventPriorityChat;
 
     return eventPriorityMessage;
@@ -258,12 +322,14 @@ int MessageEvent::priority() const
 
 QString MessageEvent::description() const
 {
-    QStringList result;
-    if (!v_m.subject().isEmpty())
-        result << v_m.subject();
-    if (!v_m.body().isEmpty())
-        result << v_m.body();
-    for (Url url : v_m.urlList()) {
+    QStringList         result;
+    const XMPP::Message d_m = v_m.displayMessage();
+    if (!d_m.subject().isEmpty())
+        result << d_m.subject();
+    if (!d_m.body().isEmpty())
+        result << d_m.body();
+    const auto &urls = d_m.urlList();
+    for (const Url &url : urls) {
         QString text = url.url();
         if (!url.desc().isEmpty())
             text += QString("(%1)").arg(url.desc());
@@ -428,8 +494,7 @@ QString HttpAuthEvent::description() const { return tr("HTTP Authentication Requ
 // RosterExchangeEvent
 //----------------------------------------------------------------------------
 RosterExchangeEvent::RosterExchangeEvent(const Jid &j, const RosterExchangeItems &i, const QString &text,
-                                         PsiAccount *acc) :
-    PsiEvent(acc)
+                                         PsiAccount *acc) : PsiEvent(acc)
 {
     v_from  = j;
     v_items = i;
@@ -648,6 +713,20 @@ int EventQueue::nextId() const
 
 int EventQueue::count() const { return list_.count(); }
 
+QHash<QString, int> EventQueue::groupChatCounts() const
+{
+    QHash<QString, int> counts;
+    for (const auto *item : list_) {
+        const auto event = item->event();
+        if (event->type() != PsiEvent::Message)
+            continue;
+        const auto message = event.staticCast<MessageEvent>();
+        if (message->message().displayMessage().type() == Message::Type::Groupchat)
+            ++counts[message->from().bare()];
+    }
+    return counts;
+}
+
 int EventQueue::contactCount() const
 {
     QSet<QString> set;
@@ -676,7 +755,7 @@ void EventQueue::enqueue(const PsiEvent::Ptr &e)
     bool found = false;
 
     // skip all with higher or equal priority
-    for (EventItem *ei : list_) {
+    for (EventItem *ei : std::as_const(list_)) {
         if (ei && ei->event()->priority() < prior) {
             list_.insert(list_.indexOf(ei), i);
             found = true;
@@ -696,7 +775,7 @@ void EventQueue::dequeue(const PsiEvent::Ptr &e)
     if (!e)
         return;
 
-    for (EventItem *i : list_) {
+    for (EventItem *i : std::as_const(list_)) {
         if (e == i->event()) {
             list_.removeAll(i);
             emit queueChanged();
@@ -706,9 +785,17 @@ void EventQueue::dequeue(const PsiEvent::Ptr &e)
     }
 }
 
+bool EventQueue::contains(const PsiEvent::Ptr &e) const
+{
+    for (const EventItem *i : std::as_const(list_))
+        if (e == i->event())
+            return true;
+    return false;
+}
+
 PsiEvent::Ptr EventQueue::dequeue(const Jid &j, bool compareRes)
 {
-    for (EventItem *i : list_) {
+    for (EventItem *i : std::as_const(list_)) {
         PsiEvent::Ptr e = i->event();
         Jid           j2(e->jid());
         if (j.compare(j2, compareRes)) {
@@ -767,7 +854,7 @@ PsiEvent::Ptr EventQueue::peekFirstChat(const Jid &j, bool compareRes) const
         PsiEvent::Ptr e = i->event();
         if (e->type() == PsiEvent::Message) {
             MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-            if (j.compare(me->from(), compareRes) && me->message().type() == "chat")
+            if (j.compare(me->from(), compareRes) && me->message().displayMessage().type() == Message::Type::Chat)
                 return e;
         }
     }
@@ -787,8 +874,12 @@ void EventQueue::extractChats(QList<PsiEvent::Ptr> *el, const Jid &j, bool compa
         bool          extract = false;
         if (e->type() == PsiEvent::Message) {
             MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-            if (j.compare(me->from(), compareRes)
-                && me->message().type() == "chat") { // FIXME: refactor-refactor-refactor
+            // Auto-selecting an ordinary device must never drain a queued
+            // private chat for another occupant or another account.
+            const auto from = me->from();
+            if (me->account() == account_ && j.compare(from, compareRes)
+                && (compareRes || !account_ || !account_->isRoomPrivatePeer(from) || j.compare(from))
+                && me->message().displayMessage().type() == Message::Type::Chat) {
                 extract = true;
             }
         }
@@ -856,14 +947,17 @@ void EventQueue::printContent() const
     }
 }
 
-void EventQueue::clear()
+QSet<QString> EventQueue::clear()
 {
+    QSet<QString> affected;
     while (!list_.isEmpty()) {
         EventItem *i = list_.takeFirst();
+        affected.insert(i->event()->jid().full());
         delete i;
     }
 
     emit queueChanged();
+    return affected;
 }
 
 // this function removes all events associated with the input jid
@@ -912,7 +1006,7 @@ bool EventQueue::fromXml(const QDomElement *q)
     if (q->attribute("version") != "1.0")
         return false;
 
-    QString progver = subTagText(*q, "progver");
+    [[maybe_unused]] QString progver = subTagText(*q, "progver");
 
     for (QDomNode n = q->firstChild(); !n.isNull(); n = n.nextSibling()) {
         QDomElement e = n.toElement();
@@ -949,7 +1043,7 @@ QList<EventQueue::PsiEventId> EventQueue::eventsFor(const XMPP::Jid &jid, bool c
 {
     QList<PsiEventId> result;
 
-    for (EventItem *i : list_) {
+    for (EventItem *i : std::as_const(list_)) {
         if (i->event()->from().compare(jid, compareRes))
             result << QPair<int, PsiEvent::Ptr>(i->id(), i->event());
     }

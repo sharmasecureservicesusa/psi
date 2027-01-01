@@ -9,11 +9,18 @@ HEADERS += \
     $$psi_plugins_include_dir/iqnamespacefilter.h \
     $$psi_plugins_include_dir/iqfilteringhost.h \
     $$psi_plugins_include_dir/eventfilter.h \
+    $psi_plugins_include_dir/directmessageaccessor.h \
+    $psi_plugins_include_dir/encryptionmethodaccessinghost.h \
+    $$psi_plugins_include_dir/encryptionmethodaccessor.h \
+    $$psi_plugins_include_dir/encryptionmethodprovider.h \
+    $$psi_plugins_include_dir/contactsettingsaccessor.h \
+    $$psi_plugins_include_dir/historyaccessor.h \
     $$psi_plugins_include_dir/optionaccessor.h \
     $$psi_plugins_include_dir/optionaccessinghost.h \
     $$psi_plugins_include_dir/popupaccessor.h \
     $$psi_plugins_include_dir/popupaccessinghost.h \
     $$psi_plugins_include_dir/psimediaprovider.h \
+    $$psi_plugins_include_dir/psimediascreencapture.h \
     $$psi_plugins_include_dir/psimediaaccessor.h \
     $$psi_plugins_include_dir/psimediahost.h \
     $$psi_plugins_include_dir/shortcutaccessor.h \
@@ -36,12 +43,11 @@ HEADERS += \
     $$psi_plugins_include_dir/psiaccountcontrollinghost.h \
     $$psi_plugins_include_dir/eventcreatinghost.h \
     $$psi_plugins_include_dir/eventcreator.h \
-    $$psi_plugins_include_dir/contactinfoaccessor.h \
+    $psi_plugins_include_dir/contactcapabilitiesaccessor.h \
+    $psi_plugins_include_dir/contactinfoaccessor.h \
     $$psi_plugins_include_dir/contactinfoaccessinghost.h \
     $$psi_plugins_include_dir/soundaccessor.h \
     $$psi_plugins_include_dir/soundaccessinghost.h \
-    $$psi_plugins_include_dir/chattabaccessor.h \
-    $$psi_plugins_include_dir/webkitaccessor.h \
-    $$psi_plugins_include_dir/webkitaccessinghost.h
+    $psi_plugins_include_dir/chattabaccessor.h
 
 OTHER_FILES += $$PWD/psiplugin.pri

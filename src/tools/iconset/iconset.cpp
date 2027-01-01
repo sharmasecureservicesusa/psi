@@ -45,11 +45,10 @@
 #include <QLocale>
 #include <QObject>
 #include <QPainter>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QSharedData>
 #include <QSharedDataPointer>
 #include <QSvgRenderer>
-#include <QTextCodec>
 #include <QThread>
 #include <QTimer>
 #ifdef ICONSET_SOUND
@@ -204,8 +203,7 @@ class IconSharedObject : public QObject {
 public:
     IconSharedObject()
 #ifdef ICONSET_SOUND
-        :
-        QObject(qApp)
+        : QObject(qApp)
 #endif
     {
         setObjectName("IconSharedObject");
@@ -236,7 +234,7 @@ static IconSharedObject *iconSharedObject = nullptr;
  * Icons can contain animation, associated sound files, its own names.
  *
  * For implementing emoticon functionality, PsiIcon can have associated text
- * values and QRegExp for easy searching.
+ * values and QRegularExpression for easy searching.
  */
 
 //! \if _hide_doc_
@@ -247,14 +245,13 @@ public:
     {
         moveToMainThread(this);
 
-        anim           = nullptr;
         icon           = nullptr;
         activatedCount = 0;
     }
 
     ~Private()
     {
-        unloadAnim();
+        anim.reset();
         if (icon) {
             delete icon;
         }
@@ -265,26 +262,18 @@ public:
     {
         moveToMainThread(this);
 
-        name           = from.name;
-        mime           = from.mime;
-        regExp         = from.regExp;
-        text           = from.text;
-        sound          = from.sound;
-        impix          = from.impix;
-        rawData        = from.rawData;
-        scalable       = from.scalable;
-        svgRenderer    = from.svgRenderer;
-        anim           = from.anim ? new Anim(*from.anim) : nullptr;
+        name        = from.name;
+        mime        = from.mime;
+        regExp      = from.regExp;
+        text        = from.text;
+        sound       = from.sound;
+        impix       = from.impix;
+        rawData     = from.rawData;
+        scalable    = from.scalable;
+        svgRenderer = from.svgRenderer;
+        anim.reset(from.anim ? new Anim(*from.anim) : nullptr);
         icon           = nullptr;
         activatedCount = from.activatedCount;
-    }
-
-    void unloadAnim()
-    {
-        if (anim) {
-            delete anim;
-        }
-        anim = nullptr;
     }
 
     void connectInstance(PsiIcon *icon)
@@ -326,16 +315,16 @@ public slots:
     void animUpdate() { emit pixmapChanged(); }
 
 public:
-    QString         name;
-    QRegExp         regExp;
-    QList<IconText> text;
-    QString         sound;
-    QString         mime;
+    QString            name;
+    QRegularExpression regExp;
+    QList<IconText>    text;
+    QString            sound;
+    QString            mime;
 
-    Impix                         impix;
-    Anim *                        anim = nullptr;
+    mutable Impix                 impix;
+    std::unique_ptr<Anim>         anim;
     std::shared_ptr<QSvgRenderer> svgRenderer;
-    QIcon *                       icon = nullptr;
+    QIcon                        *icon = nullptr;
     mutable QByteArray            rawData;
     bool                          scalable = false;
 
@@ -416,14 +405,15 @@ QImage PsiIcon::image(const QSize &desiredSize) const
 
     auto img = d->impix.image();
     if (d->svgRenderer) {
-        QSize sz = d->svgRenderer->defaultSize().scaled(desiredSize, Qt::KeepAspectRatio);
+        QSize sz = d->svgRenderer->defaultSize();
+        if (!desiredSize.isEmpty())
+            sz.scale(desiredSize, Qt::KeepAspectRatio);
         if (!img.isNull() && img.size() == sz)
             return img;
         img = QImage(sz, QImage::Format_ARGB32_Premultiplied);
         img.fill(Qt::transparent);
         QPainter p(&img);
         d->svgRenderer->render(&p);
-        // d->impix.setImage(img); // we need some mutable member to chache this.
     }
     return img;
 }
@@ -432,7 +422,14 @@ QImage PsiIcon::image(const QSize &desiredSize) const
  * Returns Impix of first animation frame.
  * \sa setImpix()
  */
-const Impix &PsiIcon::impix() const { return d->impix; }
+const Impix &PsiIcon::impix() const
+{
+    // Legacy consumers (alerts, file transfers) request the first frame without a size.
+    // Keep this fallback separate from the scalable engine used by QIcon.
+    if (d->svgRenderer && d->impix.isNull())
+        d->impix.setImage(image());
+    return d->impix;
+}
 
 /**
  * Returns Impix of current animation frame.
@@ -443,7 +440,7 @@ const Impix &PsiIcon::frameImpix() const
     if (d->anim) {
         return d->anim->frameImpix();
     }
-    return d->impix;
+    return impix();
 }
 
 /**
@@ -484,7 +481,7 @@ QSize PsiIcon::size(const QSize &desiredSize) const
 {
     if (d->scalable) {
         QSize origSize = d->svgRenderer ? d->svgRenderer->defaultSize() : d->impix.size();
-        if (!desiredSize.width() && !desiredSize.height())
+        if (!desiredSize.isValid() || desiredSize.isNull())
             return origSize;
         if (!desiredSize.width()) {
             return origSize.scaled(origSize.width(), desiredSize.height(), Qt::KeepAspectRatio);
@@ -498,6 +495,9 @@ QSize PsiIcon::size(const QSize &desiredSize) const
 }
 
 bool PsiIcon::isScalable() const { return d->scalable; }
+
+// Icon packs may mark raster assets as scalable too.
+bool PsiIcon::isVector() const { return bool(d->svgRenderer); }
 
 const QString &PsiIcon::mimeType() const { return d->mime; }
 
@@ -524,7 +524,7 @@ void PsiIcon::setImpix(const Impix &impix, bool doDetach)
 /**
  * Returns pointer to Anim object, or \a 0 if PsiIcon doesn't contain an animation.
  */
-const Anim *PsiIcon::anim() const { return d->anim; }
+const Anim *PsiIcon::anim() const { return d->anim.get(); }
 
 /**
  * Sets the animation for icon to \a anim. Also sets Impix to be the first frame of animation.
@@ -537,16 +537,14 @@ void PsiIcon::setAnim(const Anim &anim, bool doDetach)
         detach();
     }
 
-    d->unloadAnim();
-    d->anim = new Anim(anim);
+    d->anim.reset(new Anim(anim));
 
     if (d->anim->numFrames() > 0) {
         setImpix(d->anim->frame(0));
     }
 
     if (d->anim->numFrames() < 2) {
-        delete d->anim;
-        d->anim = nullptr;
+        d->anim.reset();
     }
 
     if (d->anim && d->activatedCount > 0) {
@@ -575,8 +573,7 @@ void PsiIcon::removeAnim(bool doDetach)
     d->activatedCount = 0;
     stop();
 
-    delete d->anim;
-    d->anim = nullptr;
+    d->anim.reset();
 
     emit d->pixmapChanged();
     // emit d->iconModified();
@@ -613,17 +610,17 @@ void PsiIcon::setName(const QString &name)
 }
 
 /**
- * Returns PsiIcon's QRegExp. It is used to store information for emoticons.
+ * Returns PsiIcon's QRegularExpression. It is used to store information for emoticons.
  * \sa setRegExp()
  */
-const QRegExp &PsiIcon::regExp() const { return d->regExp; }
+const QRegularExpression &PsiIcon::regExp() const { return d->regExp; }
 
 /**
- * Sets the PsiIcon QRegExp to \a regExp.
+ * Sets the PsiIcon QRegularExpression to \a regExp.
  * \sa regExp()
  * \sa text()
  */
-void PsiIcon::setRegExp(const QRegExp &regExp)
+void PsiIcon::setRegExp(const QRegularExpression &regExp)
 {
     detach();
 
@@ -666,7 +663,7 @@ QString PsiIcon::defaultText() const
     QString               str;
     QStringList::Iterator it = lang.begin();
     for (; it != lang.end(); ++it) {
-        for (IconText t : text()) {
+        for (const IconText &t : text()) {
             if (t.lang == *it) {
                 str = t.text;
                 break;
@@ -676,7 +673,7 @@ QString PsiIcon::defaultText() const
 
     // if all fails, just get the first text
     if (str.isEmpty()) {
-        for (IconText t : text()) {
+        for (const IconText &t : text()) {
             if (!t.text.isEmpty()) {
                 str = t.text;
                 break;
@@ -722,6 +719,10 @@ bool PsiIcon::loadFromData(const QString &mime, const QByteArray &ba, bool isAni
         return ret;
 
     detach();
+    delete d->icon;
+    d->icon        = nullptr;
+    d->impix       = Impix();
+    d->anim.reset();
     d->rawData     = ba;
     d->scalable    = isScalable;
     d->svgRenderer = nullptr;
@@ -839,16 +840,11 @@ void PsiIcon::stripFirstAnimFrame()
 //! \if _hide_doc_
 class IconsetFactoryPrivate : public QObject {
 private:
-    IconsetFactoryPrivate() : QObject(QCoreApplication::instance()), iconsets_(nullptr), emptyPixmap_(nullptr) { }
+    IconsetFactoryPrivate() : QObject(QCoreApplication::instance()), emptyPixmap_(nullptr) { }
 
     ~IconsetFactoryPrivate()
     {
-        if (iconsets_) {
-            while (!iconsets_->empty())
-                delete iconsets_->takeFirst();
-            delete iconsets_;
-            iconsets_ = nullptr;
-        }
+        iconsets_.clear();
 
         if (emptyPixmap_) {
             delete emptyPixmap_;
@@ -857,8 +853,8 @@ private:
     }
 
     static IconsetFactoryPrivate *instance_;
-    QList<Iconset *> *            iconsets_;
-    mutable QPixmap *             emptyPixmap_;
+    QList<Iconset>                iconsets_;
+    mutable QPixmap              *emptyPixmap_;
 
 public:
     const QPixmap &emptyPixmap() const
@@ -873,8 +869,8 @@ public:
     {
         QStringList list;
 
-        for (const Iconset *iconset : *iconsets_) {
-            QListIterator<PsiIcon *> it = iconset->iterator();
+        for (const Iconset &iconset : iconsets_) {
+            QListIterator<PsiIcon *> it = iconset.iterator();
             while (it.hasNext()) {
                 list << it.next()->name();
             }
@@ -883,8 +879,8 @@ public:
         return list;
     }
 
-    void registerIconset(const Iconset *);
-    void unregisterIconset(const Iconset *);
+    void registerIconset(const Iconset &);
+    void unregisterIconset(const Iconset &);
 
 public:
     static IconsetFactoryPrivate *instance()
@@ -907,36 +903,20 @@ public:
 
 IconsetFactoryPrivate *IconsetFactoryPrivate::instance_ = nullptr;
 
-void IconsetFactoryPrivate::registerIconset(const Iconset *i)
+void IconsetFactoryPrivate::registerIconset(const Iconset &i)
 {
-    if (!iconsets_) {
-        iconsets_ = new QList<Iconset *>;
-    }
-
-    if (!iconsets_->contains(const_cast<Iconset *>(i))) {
-        iconsets_->append(const_cast<Iconset *>(i));
+    if (!iconsets_.contains(i)) {
+        iconsets_.append(i);
     }
 }
 
-void IconsetFactoryPrivate::unregisterIconset(const Iconset *i)
-{
-    if (iconsets_ && iconsets_->contains(const_cast<Iconset *>(i))) {
-        iconsets_->removeAll(const_cast<Iconset *>(i));
-    }
-}
+void IconsetFactoryPrivate::unregisterIconset(const Iconset &i) { iconsets_.removeAll(i); }
 
 const PsiIcon *IconsetFactoryPrivate::icon(const QString &name) const
 {
-    if (!iconsets_) {
-        return nullptr;
-    }
-
     const PsiIcon *out = nullptr;
-    for (const Iconset *const iconset : *iconsets_) {
-        if (iconset) {
-            out = iconset->icon(name);
-        }
-
+    for (const Iconset &iconset : iconsets_) {
+        out = iconset.icon(name);
         if (out) {
             break;
         }
@@ -1153,15 +1133,15 @@ public:
                 QString tmp = "<br>&nbsp;&nbsp;";
                 if (!e.attribute("email").isEmpty()) {
                     QString s = e.attribute("email");
-                    n += tmp + QString("Email: <a href='mailto:%1'>%2</a>").arg(s).arg(s);
+                    n += tmp + QString("Email: <a href='mailto:%1'>%2</a>").arg(s, s);
                 }
                 if (!e.attribute("jid").isEmpty()) {
                     QString s = e.attribute("jid");
-                    n += tmp + QString("JID: <a href='xmpp:%1'>%2</a>").arg(s).arg(s);
+                    n += tmp + QString("JID: <a href='xmpp:%1'>%2</a>").arg(s, s);
                 }
                 if (!e.attribute("www").isEmpty()) {
                     QString s = e.attribute("www");
-                    n += tmp + QString("WWW: <a href='%1'>%2</a>").arg(s).arg(s);
+                    n += tmp + QString("WWW: <a href='%1'>%2</a>").arg(s, s);
                 }
                 authors += n;
             } else if (tag == "creation") {
@@ -1240,13 +1220,13 @@ public:
         // construct RegExp
         if (text.count()) {
             QStringList regexp;
-            for (PsiIcon::IconText t : text) {
-                regexp += QRegExp::escape(t.text);
+            for (const PsiIcon::IconText &t : std::as_const(text)) {
+                regexp += QRegularExpression::escape(t.text);
             }
 
             // make sure there is some form of whitespace on at least one side of the text string
             // regexp = QString("(\\b(%1))|((%2)\\b)").arg(regexp).arg(regexp);
-            icon.setRegExp(QRegExp(regexp.join("|")));
+            icon.setRegExp(QRegularExpression(regexp.join("|")));
         }
         size = icon.size();
 
@@ -1302,7 +1282,7 @@ public:
                     }
                 }
             }
-            // leaved for compatibility with old JEP
+            // leaved for compatibility with old XEP
             else if (tag == "graphic") {
                 graphic[e.attribute("mime")] = e.text();
             } else if (tag == "sound") {
@@ -1361,66 +1341,75 @@ public:
             return false;
         });
 
-        std::any_of(preferredSound.begin(), preferredSound.end(), [&, this](const auto &mime) {
-            QFileInfo fi(dir);
-            QString   fileName = sound[mime];
-            if (!fi.isDir()) { // it is a .zip file then
 #ifdef ICONSET_SOUND
-                if (!iconSharedObject) {
-                    iconSharedObject = new IconSharedObject();
-                }
+        loadSuccess = loadSuccess
+            && (sound.isEmpty()
+                || std::any_of(preferredSound.begin(), preferredSound.end(), [&, this](const auto &mime) {
+                       QFileInfo fi(dir);
+                       QString   fileName = sound[mime];
+                       if (!fi.isDir()) { // it is a .zip file then
+                           if (!iconSharedObject) {
+                               iconSharedObject = new IconSharedObject();
+                           }
 
-                QString path = iconSharedObject->unpackPath;
-                if (path.isEmpty()) {
-                    qDebug("Iconset::load(): Couldn't load %s (%s) audio for the %s icon for the %s iconset. "
-                           "unpack path is empty",
-                           qPrintable(mime), qPrintable(fileName), qPrintable(name), qPrintable(this->name));
-                    return false;
-                }
+                           QString path = iconSharedObject->unpackPath;
+                           if (path.isEmpty()) {
+                               qDebug(
+                                   "Iconset::load(): Couldn't load %s (%s) audio for the %s icon for the %s iconset. "
+                                   "unpack path is empty",
+                                   qPrintable(mime), qPrintable(fileName), qPrintable(name), qPrintable(this->name));
+                               return false;
+                           }
 
-                QFileInfo ext(fileName);
-                path += "/" + QCA::Hash("sha1").hashToString(QString(fi.absoluteFilePath() + '/' + fileName).toUtf8())
-                    + '.' + ext.suffix();
+                           QFileInfo ext(fileName);
+                           path += "/"
+                               + QCA::Hash("sha1").hashToString(
+                                   QString(fi.absoluteFilePath() + '/' + fileName).toUtf8())
+                               + '.' + ext.suffix();
 
-                QFile file(path);
-                file.open(QIODevice::WriteOnly);
-                QDataStream out(&file);
+                           QFile file(path);
+                           if (!file.open(QIODevice::WriteOnly)) {
+                               qWarning("failed to open %s: %s", qPrintable(path), qPrintable(file.errorString()));
+                               return false;
+                           }
+                           QDataStream out(&file);
 
-                QByteArray data = this->loadData(fileName, dir); // "this" for compatibility with old gcc
-                if (data.isEmpty()) {
-                    qDebug("Iconset::load(): Couldn't load %s (%s) audio for the %s icon for the %s iconset. "
-                           "file is empty",
-                           qPrintable(mime), qPrintable(fileName), qPrintable(name), qPrintable(this->name));
-                    return false;
-                }
+                           QByteArray data = this->loadData(fileName, dir); // "this" for compatibility with old gcc
+                           if (data.isEmpty()) {
+                               qDebug(
+                                   "Iconset::load(): Couldn't load %s (%s) audio for the %s icon for the %s iconset. "
+                                   "file is empty",
+                                   qPrintable(mime), qPrintable(fileName), qPrintable(name), qPrintable(this->name));
+                               return false;
+                           }
 
-                out.writeRawData(data, data.size());
-                icon.setSound(path);
-                return true;
+                           out.writeRawData(data, data.size());
+                           icon.setSound(path);
+                           return true;
+                       } else {
+                           QString absFN = fi.absoluteFilePath() + '/' + fileName;
+                           if (QFileInfo(absFN).isReadable()) {
+                               icon.setSound(absFN);
+                               return true;
+                           }
+                           qDebug("Iconset::load(): Couldn't load %s (%s) audio for the %s icon for the %s iconset. "
+                                  "not readable",
+                                  qPrintable(mime), qPrintable(fileName), qPrintable(name), qPrintable(this->name));
+                           return false;
+                       }
+                   }));
 #endif
-            } else {
-                QString absFN = fi.absoluteFilePath() + '/' + fileName;
-                if (QFileInfo(absFN).isReadable()) {
-                    icon.setSound(absFN);
-                    return true;
-                }
-                qDebug("Iconset::load(): Couldn't load %s (%s) audio for the %s icon for the %s iconset. "
-                       "not readable",
-                       qPrintable(mime), qPrintable(fileName), qPrintable(name), qPrintable(this->name));
-                return false;
-            }
-        });
 
         // construct RegExp
         if (text.count()) {
             QStringList regexp;
-            for (PsiIcon::IconText t : text) {
-                regexp += QRegExp::escape(t.text);
+            for (const PsiIcon::IconText &t : std::as_const(text)) {
+                regexp += QRegularExpression::escape(t.text);
             }
 
             // make sure there is some form of whitespace on at least one side of the text string
             // regexp = QString("(\\b(%1))|((%2)\\b)").arg(regexp).arg(regexp);
-            icon.setRegExp(QRegExp(regexp.join("|")));
+            icon.setRegExp(QRegularExpression(regexp.join("|")));
         }
 
         icon.blockSignals(false);
@@ -1539,7 +1528,7 @@ Iconset::Iconset(const Iconset &from)
 /**
  * Destroys Iconset, and frees all allocated Icons.
  */
-Iconset::~Iconset() { IconsetFactoryPrivate::instance()->unregisterIconset(this); }
+Iconset::~Iconset() = default;
 
 /**
  * Copies all Icons as well as additional information from Iconset \a from.
@@ -1551,22 +1540,22 @@ Iconset &Iconset::operator=(const Iconset &from)
     return *this;
 }
 
-Iconset Iconset::copy() const
-{
-    Iconset is;
-    is.d = new Private(*this->d.data());
+// Iconset Iconset::copy() const
+// {
+//     Iconset is;
+//     is.d = new Private(*this->d.data());
 
-    return is;
-}
+//     return is;
+// }
 
-void Iconset::detach() { d.detach(); }
+// void Iconset::detach() { d.detach(); }
 
 /**
  * Appends icons from Iconset \a from to this Iconset.
  */
 Iconset &Iconset::operator+=(const Iconset &i)
 {
-    detach();
+    // detach();
 
     QListIterator<PsiIcon *> it(i.d->list);
     while (it.hasNext()) {
@@ -1582,7 +1571,7 @@ Iconset &Iconset::operator+=(const Iconset &i)
  */
 void Iconset::clear()
 {
-    detach();
+    // detach();
 
     d->clear();
 }
@@ -1591,6 +1580,8 @@ void Iconset::clear()
  * Returns the number of Icons in Iconset.
  */
 int Iconset::count() const { return d->list.count(); }
+
+bool Iconset::isEmpty() const { return d->list.isEmpty(); }
 
 /**
  * Loads Icons and additional information from directory \a dir. Directory can usual directory,
@@ -1603,7 +1594,7 @@ bool Iconset::load(const QString &dir, Format format)
     }
     Q_ASSERT(!dir.isEmpty());
 
-    detach();
+    // detach();
 
     // make it run okay on windows 9.x (where the pixmap memory is limited)
     // QPixmap::Optimization optimization = QPixmap::defaultOptimization();
@@ -1630,7 +1621,11 @@ bool Iconset::load(const QString &dir, Format format)
     ba = d->loadData(fileName, dir);
     if (!ba.isEmpty()) {
         QDomDocument doc;
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
         if (doc.setContent(ba, false)) {
+#else
+        if (doc.setContent(ba)) {
+#endif
             if ((format == Format::Psi && d->load(doc, dir))
                 || (format == Format::KdeEmoticons && d->loadKdeEmoticons(doc, dir))) {
                 d->filename = dir;
@@ -1669,7 +1664,7 @@ const PsiIcon *Iconset::icon(const QString &name) const
  */
 void Iconset::setIcon(const QString &name, const PsiIcon &icon)
 {
-    detach();
+    // detach();
 
     PsiIcon *newIcon = new PsiIcon(icon);
 
@@ -1682,7 +1677,7 @@ void Iconset::setIcon(const QString &name, const PsiIcon &icon)
  */
 void Iconset::removeIcon(const QString &name)
 {
-    detach();
+    // detach();
 
     d->remove(name);
 }
@@ -1696,6 +1691,11 @@ const QString &Iconset::id() const { return d->id; }
  * Returns the Iconset name.
  */
 const QString &Iconset::name() const { return d->name; }
+
+/**
+ * Sets Iconset name (used for dynamic iconsets).
+ */
+void Iconset::setName(const QString &name) { d->name = name; }
 
 /**
  * Returns the icons size from Iconset.
@@ -1752,7 +1752,7 @@ void Iconset::setFileName(const QString &f) { d->filename = f; }
  */
 void Iconset::setInformation(const Iconset &from)
 {
-    detach();
+    // detach();
     d->setInformation(*(from.d));
 }
 
@@ -1771,12 +1771,12 @@ void Iconset::setInfo(const QHash<QString, QString> &i) { d->info = i; }
 /**
  * Adds Iconset to IconsetFactory.
  */
-void Iconset::addToFactory() const { IconsetFactoryPrivate::instance()->registerIconset(this); }
+void Iconset::addToFactory() const { IconsetFactoryPrivate::instance()->registerIconset(*this); }
 
 /**
  * Removes Iconset from IconsetFactory.
  */
-void Iconset::removeFromFactory() const { IconsetFactoryPrivate::instance()->unregisterIconset(this); }
+void Iconset::removeFromFactory() const { IconsetFactoryPrivate::instance()->unregisterIconset(*this); }
 
 bool Iconset::isSourceAllowed(const QFileInfo &fi)
 {

@@ -18,6 +18,7 @@
  */
 
 #include "typeaheadfind.h"
+#include "MamChatWidget.h"
 
 #include "iconaction.h"
 #include "psioptions.h"
@@ -50,6 +51,10 @@ public:
     // setup search and react to search results
     void doFind(bool backward = false)
     {
+        if (native) {
+            updateFoundStyle(native->findText(text, backward, caseSensitive));
+            return;
+        }
         QTextDocument::FindFlags options;
 
         if (caseSensitive)
@@ -58,16 +63,10 @@ public:
         if (backward) {
             options |= QTextDocument::FindBackward;
 
-            if (widgetType == TypeAheadFindBar::Type::WebView) {
-                // FIXME make it work with web
-            } else {
-                // move cursor before currect selection
-                // to prevent finding the same occurence again
-                QTextCursor cursor = te->textCursor();
-                cursor.setPosition(cursor.selectionStart());
-                cursor.movePosition(QTextCursor::Left);
-                te->setTextCursor(cursor);
-            }
+            QTextCursor cursor = te->textCursor();
+            cursor.setPosition(cursor.selectionStart());
+            cursor.movePosition(QTextCursor::Left);
+            te->setTextCursor(cursor);
         }
         find(text, options);
     }
@@ -77,30 +76,6 @@ public:
     void find(const QString &str, QTextDocument::FindFlags options,
               QTextCursor::MoveOperation start = QTextCursor::NoMove)
     {
-        if (widgetType == TypeAheadFindBar::Type::WebView) {
-#ifdef WEBKIT
-#ifdef WEBENGINE
-            QWebEnginePage::FindFlags wkOptions;
-            wkOptions
-                |= options & QTextDocument::FindBackward ? QWebEnginePage::FindBackward : QWebEnginePage::FindFlags();
-            wkOptions |= options & QTextDocument::FindCaseSensitively ? QWebEnginePage::FindCaseSensitively
-                                                                      : QWebEnginePage::FindFlags();
-            wv->findText(str, wkOptions, [this](bool found) { updateFoundStyle(found); });
-#else
-            QWebPage::FindFlags wkOptions;
-            wkOptions |= options & QTextDocument::FindBackward ? QWebPage::FindBackward : (QWebPage::FindFlags)0;
-            wkOptions |= options & QTextDocument::FindCaseSensitively ? QWebPage::FindCaseSensitively
-                                                                      : (QWebPage::FindFlags)0;
-            updateFoundStyle(wv->findText(str, wkOptions));
-#endif
-#else
-            Q_UNUSED(str);
-#endif
-            return;
-        }
-
-        // If we are here then it's not webkit/engine.
-
         if (start != QTextCursor::NoMove) {
             QTextCursor cursor = te->textCursor();
             cursor.movePosition(start);
@@ -118,15 +93,12 @@ public:
 
     QString                text;
     bool                   caseSensitive;
-    TypeAheadFindBar::Type widgetType;
 
-    QTextEdit *te;
-#ifdef WEBKIT
-    WebView *wv;
-#endif
+    QTextEdit *te = nullptr;
+    MamChatWidget *native = nullptr;
     QLineEdit *le_find;
-    QAction *  act_prev;
-    QAction *  act_next;
+    QAction   *act_prev;
+    QAction   *act_next;
     QCheckBox *cb_case;
 };
 
@@ -139,20 +111,17 @@ public:
 TypeAheadFindBar::TypeAheadFindBar(QTextEdit *textedit, const QString &title, QWidget *parent) : QToolBar(title, parent)
 {
     d             = new Private();
-    d->widgetType = Type::TextEdit;
     d->te         = textedit;
     init();
 }
 
-#ifdef WEBKIT
-TypeAheadFindBar::TypeAheadFindBar(WebView *webView, const QString & /*title*/, QWidget * /*parent*/)
+TypeAheadFindBar::TypeAheadFindBar(MamChatWidget *timeline, const QString &title, QWidget *parent)
+    : QToolBar(title, parent)
 {
-    d             = new Private();
-    d->widgetType = Type::WebView;
-    d->wv         = webView;
+    d = new Private();
+    d->native = timeline;
     init();
 }
-#endif
 
 void TypeAheadFindBar::init()
 {
@@ -167,6 +136,14 @@ void TypeAheadFindBar::init()
     d->le_find->setToolTip(tr("Search"));
     connect(d->le_find, SIGNAL(textEdited(const QString &)), SLOT(textChanged(const QString &)));
     addWidget(d->le_find);
+    if (d->native) {
+        connect(d->native, &MamChatWidget::textSearchCompleted, this, [this](bool found) {
+            d->le_find->setStyleSheet(found ? QString() : QStringLiteral("QLineEdit { background: #ff6666; color: #ffffff }"));
+        });
+        connect(this, &TypeAheadFindBar::visibilityChanged, d->native, &MamChatWidget::setFindBarOpen);
+        connect(d->native, &MamChatWidget::closeFindBarRequested, this, &TypeAheadFindBar::close);
+        connect(this, &QObject::destroyed, d->native, [timeline = d->native] { timeline->setFindBarOpen(false); });
+    }
 
     d->act_prev = new IconAction(tr("Find previous"), "psi/arrowUp", "", 0, this);
     d->act_prev->setEnabled(false);
@@ -181,7 +158,25 @@ void TypeAheadFindBar::init()
     addAction(d->act_next);
 
     d->cb_case = new QCheckBox(tr("&Case sensitive"), this);
-    connect(d->cb_case, SIGNAL(stateChanged(int)), SLOT(caseToggled(int)));
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
+    connect(d->cb_case, &QCheckBox::stateChanged, this,
+            [this](int state) {
+                d->caseSensitive = (state == Qt::Checked);
+                if (d->native && !d->text.isEmpty()) {
+                    d->native->clearTextSearch();
+                    d->doFind();
+                }
+            });
+#else
+    connect(d->cb_case, &QCheckBox::checkStateChanged, this,
+            [this](Qt::CheckState state) {
+                d->caseSensitive = (state == Qt::Checked);
+                if (d->native && !d->text.isEmpty()) {
+                    d->native->clearTextSearch();
+                    d->doFind();
+                }
+            });
+#endif
     addWidget(d->cb_case);
 
     addWidget(new StretchWidget(this));
@@ -226,6 +221,8 @@ void TypeAheadFindBar::open()
  */
 void TypeAheadFindBar::close()
 {
+    if (d->native)
+        d->native->clearTextSearch();
     hide();
     emit visibilityChanged(false);
 }
@@ -236,9 +233,8 @@ void TypeAheadFindBar::close()
 void TypeAheadFindBar::toggleVisibility()
 {
     if (isVisible())
-        hide();
+        close();
     else
-        // show();
         open();
 }
 
@@ -247,33 +243,32 @@ void TypeAheadFindBar::toggleVisibility()
  */
 void TypeAheadFindBar::textChanged(const QString &str)
 {
-    QTextCursor cursor;
-    if (d->widgetType == Type::TextEdit) {
-        cursor = d->te->textCursor();
+    if (d->native) {
+        d->text = str;
+        d->native->clearTextSearch();
+        d->act_prev->setEnabled(!str.isEmpty());
+        d->act_next->setEnabled(!str.isEmpty());
+        d->le_find->setStyleSheet("");
+        if (!str.isEmpty())
+            d->doFind();
+        return;
     }
+    QTextCursor cursor;
+    cursor = d->te->textCursor();
 
     if (str.isEmpty()) {
         d->act_prev->setEnabled(false);
         d->act_next->setEnabled(false);
         d->le_find->setStyleSheet("");
-        if (d->widgetType == Type::WebView) {
-#ifdef WEBKIT
-            d->wv->page()->findText(""); // its buggy in qt-4.6.0
-#endif
-        } else { // TextEditType
-            cursor.clearSelection();
-            d->te->setTextCursor(cursor);
-        }
+        cursor.clearSelection();
+        d->te->setTextCursor(cursor);
         d->le_find->setStyleSheet("");
     } else {
         d->act_prev->setEnabled(true);
         d->act_next->setEnabled(true);
-
-        if (d->widgetType == Type::TextEdit) {
-            // don't jump to next word occurence after appending new charater
-            cursor.setPosition(cursor.selectionStart());
-            d->te->setTextCursor(cursor);
-        }
+        // don't jump to next word occurence after appending new charater
+        cursor.setPosition(cursor.selectionStart());
+        d->te->setTextCursor(cursor);
 
         d->text = str;
         d->doFind();
@@ -289,8 +284,3 @@ void TypeAheadFindBar::findNext() { d->doFind(); }
  * \brief Private slot activated when find-prev is requested.
  */
 void TypeAheadFindBar::findPrevious() { d->doFind(true); }
-
-/**
- * \brief Private slot activated when case-sensitive box is toggled.
- */
-void TypeAheadFindBar::caseToggled(int state) { d->caseSensitive = (state == Qt::Checked); }

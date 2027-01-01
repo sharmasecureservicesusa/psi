@@ -45,8 +45,8 @@ public:
     ~Private();
 
 private:
-    PsiActionList *            list;
-    PsiCon *                   psi;
+    PsiActionList             *list;
+    PsiCon                    *psi;
     QPointer<ActionList>       statusActionList;
     map<QString, IconAction *> actionmap;
 
@@ -117,7 +117,7 @@ PsiActionList::Private::Private(PsiActionList *_list, PsiCon *_psi)
         auto chatActions  = list->actionList(trPlugins, Actions_Chat);
         auto groupActions = list->actionList(trPlugins, Actions_Groupchat);
 
-        auto pluginName = pm->pluginName(shortName);
+        [[maybe_unused]] auto pluginName = pm->pluginName(shortName);
         if (chatActions) {
             auto action = chatActions->action(shortName + "-plugin");
             delete action;
@@ -136,8 +136,7 @@ PsiActionList::Private::~Private() { list->clear(); }
 
 ActionList *PsiActionList::Private::createActionList(QString name, int id, ActionNames *actionlist)
 {
-    static const QStringList skipList = QStringList() << "separator"
-                                                      << "spacer";
+    static const QStringList skipList = QStringList() << "separator" << "spacer";
 
     ActionList *actions = new ActionList(name, id, false);
 
@@ -205,7 +204,11 @@ void PsiActionList::Private::createMainWin()
                                                    tr("Show Status Messages"), 0, viewGroups, nullptr, true);
         showSelf->setToolTip(tr("Toggles visibility of status messages of contacts"));
 
-        ActionNames actions[] = { { "view_groups", viewGroups },
+        auto *activity = new IconAction(tr("Activity"), "psi/time", tr("Activity"), 0, this, nullptr, true);
+        activity->setToolTip(tr("Show pending events and recent chats. Click again to return to the roster."));
+
+        ActionNames actions[] = { { "show_activity", activity },
+                                  { "view_groups", viewGroups },
                                   { "enable_groups", actEnableGroups },
                                   { "show_offline", showOffline },
                                   //{ "show_away",    showAway    },
@@ -228,9 +231,6 @@ void PsiActionList::Private::createMainWin()
         statusButton->setToolTip(tr("Provides a convenient way to change and to get information about current status"));
         statusButton->setSizePolicy(QSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding));
 
-        IconAction *eventNotifier = new EventNotifierAction(this, "EventNotifierAction");
-        eventNotifier->setToolTip(tr("Special item that displays number of pending events"));
-
         IconAction *actActiveContacts
             = new IconAction(tr("Active contacts"), "psi/jabber", tr("Active contacts"), 0, this);
         actActiveContacts->setToolTip(tr("Simple way to find contacts with opened chats"));
@@ -238,22 +238,24 @@ void PsiActionList::Private::createMainWin()
         ActionNames actions[] = { { "button_options", optionsButton },
                                   { "button_status", statusButton },
                                   { "active_contacts", actActiveContacts },
-                                  { "event_notifier", eventNotifier },
                                   { "", nullptr } };
 
         createActionList(tr("Buttons"), Actions_MainWin, actions);
     }
 
     {
+        auto accountAction = [this](const char *icon, const QString &text, MAction::Command command) {
+            return new MAction(IconsetFactory::icon(icon), text, command, psi, this);
+        };
         IconAction *add_act = nullptr;
         if (!PsiOptions::instance()->getOption("options.ui.contactlist.lockdown-roster").toBool())
-            add_act = new MAction(IconsetFactory::icon("psi/addContact"), tr("&Add a Contact"), 0, psi, this);
+            add_act = accountAction("psi/addContact", tr("&Add a Contact"), MAction::AddContact);
 
-        IconAction *lw_act = new MAction(IconsetFactory::icon("psi/xml"), tr("&XML Console"), 2, psi, this);
+        auto *lw_act = accountAction("psi/xml", tr("&XMPP Console"), MAction::XmlConsole);
 
         IconAction *actDisco = nullptr;
         if (!PsiOptions::instance()->getOption("options.ui.contactlist.disable-service-discovery").toBool())
-            actDisco = new MAction(IconsetFactory::icon("psi/disco"), tr("Service &Discovery"), 3, psi, this);
+            actDisco = accountAction("psi/disco", tr("Service &Discovery"), MAction::ServiceDiscovery);
 
         //        IconAction *actReadme = new IconAction (tr("ReadMe"), tr("&ReadMe"), 0, this);
         //        actReadme->setToolTip (tr("Show ReadMe file"));
@@ -267,22 +269,20 @@ void PsiActionList::Private::createMainWin()
         //        IconAction *actBugReport = new IconAction (tr("Report a Bug"), tr("Report a &Bug"), 0, this);
         //        actBugReport->setToolTip (tr("Report a Bug"));
 
-        IconAction *actNewMessage
-            = new IconAction(tr("New Blank Message"), "psi/sendMessage", tr("New &Blank Message"), 0, this);
-        IconAction *actJoinGroupchat
-            = new IconAction(tr("Join Groupchat"), "psi/groupChat", tr("Join &Groupchat"), 0, this);
+        auto *actNewMessage = accountAction("psi/sendMessage", tr("New &Blank Message"), MAction::NewMessage);
+        auto *actJoinGroupchat = accountAction("psi/groupChat", tr("Join &Groupchat"), MAction::JoinGroupchat);
 
         IconAction *actOptions = new IconAction(tr("Options"), "psi/options", tr("&Options"), 0, this);
         actOptions->setMenuRole(QAction::PreferencesRole);
 
         IconAction *actToolbars
             = new IconAction(tr("Configure Toolbars"), "psi/toolbars", tr("Configure Tool&bars"), 0, this);
+        IconAction *actAccounts = new IconAction(tr("Manage Accounts"), "psi/account", tr("&Manage Accounts"), 0, this);
         IconAction *actChangeProfile
             = new IconAction(tr("Change Profile"), "psi/profile", tr("&Change Profile"), 0, this);
 
         IconAction *actPlaySounds
-            = new IconAction(tr("Play Sounds"), "psi/playSounds", tr("Play &Sounds"), 0, this, nullptr, true);
-        actPlaySounds->setToolTip(tr("Toggles whether sound should be played or not"));
+            = new IconAction(QString(), "psi/playSounds", tr("Play &Sounds"), 0, this, nullptr, true);
 
         IconAction *actQuit = new IconAction(tr("Quit"), "psi/quit", tr("&Quit"), 0, this);
         actQuit->setMenuRole(QAction::QuitRole);
@@ -300,6 +300,7 @@ void PsiActionList::Private::createMainWin()
                                   { "menu_options", actOptions },
                                   { "menu_file_transfer", actFileTrans },
                                   { "menu_toolbars", actToolbars },
+                                  { "menu_accounts", actAccounts },
                                   { "menu_xml_console", lw_act },
                                   { "menu_change_profile", actChangeProfile },
                                   { "menu_play_sounds", actPlaySounds },
@@ -412,42 +413,23 @@ void PsiActionList::Private::createMainWin()
         IconAction *actOnlineHome = new IconAction(tr("Home Page (Online)"), tr("&Home Page (Online)"), 0, this);
         actOnlineHome->setToolTip(tr("Home Page (Online)"));
 
-        IconAction *actOnlineForum = new IconAction(
-#ifdef PSI_PLUS
-            tr("Psi+ Forum (Online)"), tr("Psi+ &Forum (Online)")
-#else
-            tr("Psi Forum (Online)"), tr("Psi &Forum (Online)")
-#endif
-                                           ,
-            0, this);
-        actOnlineForum->setToolTip(
-#ifdef PSI_PLUS
-            tr("Psi+ Forum (Online)")
-#else
-            tr("Psi Forum (Online)")
-#endif
-        );
+        IconAction *actOnlineForum = new IconAction(tr("Psi Forum (Online)"), tr("Psi &Forum (Online)"), 0, this);
+        actOnlineForum->setToolTip(tr("Psi Forum (Online)"));
 
-        IconAction *actPsiMUC = new IconAction(
-#ifdef PSI_PLUS
-            tr("Join Psi+ Discussion Room (Online)"), tr("&Join Psi+ Discussion Room (Online)")
-#else
-            tr("Join Psi Discussion Room (Online)"), tr("&Join Psi Discussion Room (Online)")
-#endif
-                                                          ,
-            0, this);
+        IconAction *actPsiMUC = new IconAction(tr("Join Psi Discussion Room (Online)"),
+                                               tr("&Join Psi Discussion Room (Online)"), 0, this);
         actOnlineHome->setToolTip(tr("Join Psi Discussion Room (Online)"));
 
         IconAction *actBugReport = new IconAction(tr("Report a Bug (Online)"), tr("Report a &Bug (Online)"), 0, this);
         actBugReport->setToolTip(tr("Report a Bug (Online)"));
 
-        IconAction *actAbout = new IconAction(tr("About"), "psi/logo_32", tr("&About"), 0, this);
+        IconAction *actAbout = new IconAction(tr("About"), "psi/main", tr("&About"), 0, this);
         actAbout->setMenuRole(QAction::AboutRole);
 
         IconAction *actAboutQt = new IconAction(tr("About Qt"), tr("About &Qt"), 0, this);
         actAboutQt->setMenuRole(QAction::AboutQtRole);
 
-        IconAction *actAboutPsiMedia = new IconAction(tr("About GStreamer"), tr("About &GStreamer"), 0, this);
+        IconAction *actAboutPsiMedia = new IconAction(tr("About PsiMedia"), tr("About Psi&Media"), 0, this);
         // no role otherwise it may conflict with About Psi
         actAboutPsiMedia->setMenuRole(QAction::NoRole);
 
@@ -490,10 +472,13 @@ void PsiActionList::Private::createChat()
         IconAction *actAddContact
             = new IconAction(tr("Add Contact To Roster"), "psi/addContact", tr("Add Contact"), 0, this);
         IconAction *actIcon  = new IconAction(tr("Select Icon"), "psi/smile", tr("Select Icon"), 0, this);
+        auto *actRtt = new IconAction(tr("Real-time Text"), "psi/action_templates_edit", tr("Real-time Text"), 0, this);
+        auto *actWhiteboard = new IconAction(tr("Whiteboard"), "psi/whiteboard", tr("Whiteboard"), 0, this);
         IconAction *actVoice = new IconAction(tr("Voice Call"), "psi/avcall", tr("Voice Call"), 0, this);
         IconAction *actFile  = new IconAction(tr("Send File"), "psi/upload", tr("Send File"), 0, this);
-        IconAction *actPgp
-            = new IconAction(QString("OpenPGP"), "psi/cryptoYes", QString("OpenPGP"), 0, this, nullptr, true);
+        // Keep the historical action id "chat_pgp" for existing toolbar
+        // configurations, but the action is now the generic encryption selector.
+        IconAction *actPgp = new IconAction(tr("Encryption"), "psi/cryptoNo", tr("Encryption"), 0, this, nullptr, true);
         IconAction *actInfo    = new IconAction(tr("User Info"), "psi/vCard", tr("User Info"), 0, this);
         IconAction *actHistory = new IconAction(tr("Message History"), "psi/history", tr("Message History"), 0, this);
         IconAction *actCompact
@@ -503,6 +488,8 @@ void PsiActionList::Private::createChat()
         IconAction *actShareFiles = new IconAction(tr("Share Files"), "psi/share_file", tr("Share Files"), 0, this);
         IconAction *actPinTab     = new IconAction(tr("Pin/UnPin Tab"), "psi/pin", tr("Pin/UnPin Tab"), 0, this);
         IconAction *actTemplates  = new IconAction(tr("Templates"), "psi/action_templates", tr("Templates"), 0, this);
+        IconAction *actPasteSend
+            = new IconAction(tr("Paste and Send"), "psi/action_paste_and_send", tr("Paste and Send"), 0, this);
 
         ActionNames actions[] = { { "chat_clear", actClear },
                                   { "chat_find", actFind },
@@ -510,6 +497,8 @@ void PsiActionList::Private::createChat()
                                   { "chat_add_contact", actAddContact },
                                   { "chat_icon", actIcon },
                                   { "chat_voice", actVoice },
+                                  { "chat_whiteboard", actWhiteboard },
+                                  { "chat_rtt", actRtt },
                                   { "chat_file", actFile },
                                   { "chat_pgp", actPgp },
                                   { "chat_info", actInfo },
@@ -519,6 +508,7 @@ void PsiActionList::Private::createChat()
                                   { "chat_share_files", actShareFiles },
                                   { "chat_pin_tab", actPinTab },
                                   { "chat_templates", actTemplates },
+                                  { "chat_paste_send", actPasteSend },
                                   { "", nullptr } };
 
         createActionList(tr("Chat basic buttons"), Actions_Chat, actions);
@@ -541,12 +531,15 @@ void PsiActionList::Private::createGroupchat()
         IconAction *actShareFiles = new IconAction(tr("Share Files"), "psi/share_file", tr("Share Files"), 0, this);
         IconAction *actPinTab     = new IconAction(tr("Pin/UnPin Tab"), "psi/pin", tr("Pin/UnPin Tab"), 0, this);
         IconAction *actTemplates  = new IconAction(tr("Templates"), "psi/action_templates", tr("Templates"), 0, this);
+        IconAction *actPasteSend
+            = new IconAction(tr("Paste and Send"), "psi/action_paste_and_send", tr("Paste and Send"), 0, this);
 
-        QString     setTopicText = tr("Set Topic");
-        IconAction *actSetTopic  = new IconAction(setTopicText, QLatin1String("psi/topic"), setTopicText, 0, this);
-        actSetTopic->setToolTip(setTopicText);
+        IconAction *actSetTopic = new IconAction(tr("Set Topic"), QLatin1String("psi/topic"), tr("Set Topic"), 0, this);
 
-        ActionNames actions[] = { { "gchat_info", actInfo },
+        IconAction *actEncryption = new IconAction(tr("Encryption"), "psi/cryptoNo", tr("Encryption"), 0,
+                                                    this, nullptr, true);
+        ActionNames actions[] = { { "gchat_encryption", actEncryption },
+                                  { "gchat_info", actInfo },
                                   { "gchat_clear", actClear },
                                   { "gchat_find", actFind },
                                   { "gchat_html_text", actHtmlText },
@@ -556,6 +549,7 @@ void PsiActionList::Private::createGroupchat()
                                   { "gchat_pin_tab", actPinTab },
                                   { "gchat_templates", actTemplates },
                                   { "gchat_set_topic", actSetTopic },
+                                  { "gchat_paste_send", actPasteSend },
                                   { "", nullptr } };
 
         createActionList(tr("Groupchat basic buttons"), Actions_Groupchat, actions);
@@ -579,6 +573,7 @@ void PsiActionList::Private::optionsChanged()
     Q_ASSERT(!statusActionList.isNull());
     if (statusActionList.isNull())
         return;
+    actionmap.at("menu_new_message")->setVisible(PsiOptions::singleMessagesEnabled());
     statusActionList->action("status_chat")
         ->setVisible(PsiOptions::instance()->getOption("options.ui.menu.status.chat").toBool());
     statusActionList->action("status_xa")

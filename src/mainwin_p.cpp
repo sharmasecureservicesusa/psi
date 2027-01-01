@@ -22,6 +22,9 @@
 #include "alerticon.h"
 #include "icontoolbutton.h"
 #include "iconwidget.h"
+#ifdef GROUPCHAT
+#include "mucjoindlg.h"
+#endif
 #include "psiaccount.h"
 #include "psicontactlist.h"
 #include "psitoolbar.h"
@@ -35,7 +38,7 @@
 #include <QObject>
 #include <QPixmap>
 #include <QPixmapCache>
-#include <QSignalMapper>
+#include <QPointer>
 #include <QStyle>
 #include <QTimer>
 #include <QtAlgorithms>
@@ -47,7 +50,7 @@
 class PopupActionButton : public QPushButton {
     Q_OBJECT
 public:
-    PopupActionButton(QWidget *parent = nullptr, const char *name = nullptr);
+    explicit PopupActionButton(QToolBar *toolbar);
     ~PopupActionButton();
 
     void setIcon(PsiIcon *, bool showText);
@@ -70,10 +73,13 @@ private:
     QString  label;
 };
 
-PopupActionButton::PopupActionButton(QWidget *parent, const char *name) :
-    QPushButton(parent), icon(nullptr), showText(true)
+PopupActionButton::PopupActionButton(QToolBar *toolbar) : QPushButton(toolbar), icon(nullptr), showText(true)
 {
-    setObjectName(name);
+    setIconSize(toolbar->iconSize());
+    connect(toolbar, &QToolBar::iconSizeChanged, this, [this](const QSize &size) {
+        setIconSize(size);
+        pixmapUpdated();
+    });
 }
 
 PopupActionButton::~PopupActionButton()
@@ -142,16 +148,11 @@ void PopupActionButton::updateText()
 
 void PopupActionButton::pixmapUpdated()
 {
-    QPixmap pix;
-    if (icon) {
-        auto fs = fontInfo().pixelSize();
-        pix     = icon->pixmap(QSize(int(fs * BiggerTextIconK + .5), int(fs * BiggerTextIconK + .5)));
-        if (pix.height() > fs * HugeIconButtonK) {
-            pix = pix.scaledToHeight(int(fs * BiggerTextIconK + .5), Qt::SmoothTransformation);
-        }
-    }
+    // Animated frames can ignore the requested size. Keep the same slot as the SVG status.
+    QPixmap pix = icon ? icon->pixmap(iconSize()) : QPixmap();
+    if (!pix.isNull() && pix.size() != iconSize())
+        pix = pix.scaled(iconSize(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
     QPushButton::setIcon(pix);
-    QPushButton::setIconSize(pix.size());
 }
 
 void PopupActionButton::paintEvent(QPaintEvent *p)
@@ -163,7 +164,7 @@ void PopupActionButton::paintEvent(QPaintEvent *p)
 
     if (showText) {
         QStyleOptionButton style_option;
-        style_option.init(this);
+        style_option.initFrom(this);
         QRect r = style()->subElementRect(QStyle::SE_PushButtonContents, &style_option, this);
 
         if (menu())
@@ -175,11 +176,7 @@ void PopupActionButton::paintEvent(QPaintEvent *p)
         QFontMetrics fm(font());
 
         // w1 = width of button text, w2 = width of text area
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         int w1 = fm.horizontalAdvance(label);
-#else
-        int w1 = fm.width(label);
-#endif
         int w2 = r.width();
 
         // backup original text
@@ -193,11 +190,7 @@ void PopupActionButton::paintEvent(QPaintEvent *p)
             QString newtext;
             int     n;
             for (n = oldtext.length(); n > 0; --n) {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
                 if (fm.horizontalAdvance(oldtext, n) < w2) {
-#else
-                if (fm.width(oldtext, n) < w2) {
-#endif
                     found = true;
                     break;
                 }
@@ -233,7 +226,7 @@ class PopupAction::Private : public QObject {
 public:
     QSizePolicy                size;
     QList<PopupActionButton *> buttons;
-    PsiIcon *                  icon;
+    PsiIcon                   *icon;
     bool                       showText;
 
     Private(QObject *parent) : QObject(parent)
@@ -284,7 +277,7 @@ void PopupAction::setIcon(const PsiIcon *icon, bool showText, bool alert)
         IconAction::setIcon(QIcon());
     }
 
-    for (PopupActionButton *btn : d->buttons) {
+    for (PopupActionButton *btn : std::as_const(d->buttons)) {
         btn->setIcon(d->icon, showText);
     }
 
@@ -295,7 +288,7 @@ void PopupAction::setIcon(const PsiIcon *icon, bool showText, bool alert)
 
 void PopupAction::setText(const QString &text)
 {
-    for (PopupActionButton *btn : d->buttons) {
+    for (PopupActionButton *btn : std::as_const(d->buttons)) {
         btn->setLabel(text);
     }
 }
@@ -304,7 +297,7 @@ bool PopupAction::addTo(QWidget *w)
 {
     QToolBar *toolbar = dynamic_cast<QToolBar *>(w);
     if (toolbar) {
-        PopupActionButton *btn = new PopupActionButton(w);
+        PopupActionButton *btn = new PopupActionButton(toolbar);
         btn->setObjectName(objectName() + QString("_action_button"));
         d->buttons.append(btn);
         btn->setMenu(menu());
@@ -327,7 +320,7 @@ void PopupAction::objectDestroyed() { d->buttons.removeAll(static_cast<PopupActi
 void PopupAction::setEnabled(bool e)
 {
     IconAction::setEnabled(e);
-    for (PopupActionButton *btn : d->buttons) {
+    for (PopupActionButton *btn : std::as_const(d->buttons)) {
         btn->setEnabled(e);
     }
 }
@@ -353,55 +346,20 @@ PopupAction &PopupAction::operator=(const PopupAction &from)
 }
 
 //----------------------------------------------------------------------------
-// MLabel -- a clickable label
-//----------------------------------------------------------------------------
-
-MLabel::MLabel(QWidget *parent, const char *name) : QLabel(parent)
-{
-    setObjectName(name);
-    setMinimumWidth(48);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    setFrameStyle(QFrame::Panel | QFrame::Sunken);
-}
-
-void MLabel::mouseReleaseEvent(QMouseEvent *e)
-{
-    emit clicked(int(e->button()));
-    e->ignore();
-}
-
-void MLabel::mouseDoubleClickEvent(QMouseEvent *e)
-{
-    if (e->button() == Qt::LeftButton)
-        emit doubleClicked();
-
-    e->ignore();
-}
-
-//----------------------------------------------------------------------------
 // MAction
 //----------------------------------------------------------------------------
 
-MAction::MAction(PsiIcon i, const QString &s, int id, PsiCon *psi, QObject *parent) : IconActionGroup(parent)
+MAction::MAction(PsiIcon i, const QString &name, Command command, PsiCon *psi, QObject *parent) :
+    IconActionGroup(parent), command_(command), controller_(psi)
 {
-    init(s, i, id, psi);
-}
-
-MAction::MAction(const QString &s, int id, PsiCon *psi, QObject *parent) : IconActionGroup(parent)
-{
-    init(s, PsiIcon(), id, psi);
-}
-
-void MAction::init(const QString &name, PsiIcon i, int id, PsiCon *psi)
-{
-    id_         = id;
-    controller_ = psi;
-
     setText(name);
     setStatusTip(name);
     setPsiIcon(&i);
+    setMenu(nullptr);
 
     connect(controller_, SIGNAL(accountCountChanged()), SLOT(numAccountsChanged()));
+    if (command_ != XmlConsole)
+        connect(controller_, &PsiCon::accountActivityChanged, this, &MAction::numAccountsChanged, Qt::QueuedConnection);
     connect(this, SIGNAL(triggered()), SLOT(slotActivated()));
     numAccountsChanged();
 }
@@ -412,40 +370,69 @@ bool MAction::addTo(QWidget *widget)
     return true;
 }
 
-QList<PsiAccount *> MAction::accounts() const { return controller_->contactList()->enabledAccounts(); }
+QList<PsiAccount *> MAction::accounts() const
+{
+    // The XML console must be available before login to capture the handshake.
+    const auto &enabled = controller_->contactList()->enabledAccounts();
+    if (command_ == XmlConsole)
+        return enabled;
+    QList<PsiAccount *> online;
+    for (auto *account : enabled) {
+        if (account->isAvailable())
+            online.append(account);
+    }
+    return online;
+}
 
 void MAction::slotActivated()
 {
-    if (accounts().count() > 0) {
-        emit activated(accounts().first(), id_);
-    }
+    // Use the same guarded target as the menu, even if a disconnect is queued.
+    if (auto *first = findChild<QAction *>(QString(), Qt::FindDirectChildrenOnly))
+        first->trigger();
 }
 
-void MAction::actionActivated()
+void MAction::dispatch(PsiAccount *account)
 {
-    QAction *action = static_cast<QAction *>(sender());
-    int      num    = action->property("id").toInt();
-    if (num >= 0 && num < accounts().count()) {
-        emit activated(accounts().at(num), id_);
+    switch (command_) {
+    case AddContact:
+        account->openAddUserDlg();
+        break;
+    case XmlConsole:
+        account->showXmlConsole();
+        break;
+    case ServiceDiscovery:
+        account->doDisco();
+        break;
+    case NewMessage:
+        account->actionSendMessage("");
+        break;
+    case JoinGroupchat:
+#ifdef GROUPCHAT
+        (new MUCJoinDlg(controller_, account))->show();
+#endif
+        break;
     }
 }
 
 void MAction::numAccountsChanged()
 {
-    setEnabled(accounts().count() > 0);
-
+    const auto candidates = accounts();
+    setEnabled(!candidates.isEmpty());
     qDeleteAll(findChildren<QAction *>());
-
-    for (PsiAccount *account : accounts()) {
-        QAction *act = new QAction(account->name(), this);
-        act->setProperty("id", accounts().indexOf(account));
-        connect(act, SIGNAL(triggered()), SLOT(actionActivated()));
+    for (auto *account : candidates) {
+        auto *action = new QAction(account->name(), this);
+        // An account may disconnect while the menu is open. Never redirect
+        // a stale selection to the account that now occupies its old index.
+        connect(action, &QAction::triggered, this, [this, target = QPointer<PsiAccount>(account)] {
+            if (target && accounts().contains(target.data()))
+                dispatch(target.data());
+        });
     }
 }
 
 IconAction *MAction::copy() const
 {
-    MAction *act = new MAction(text(), id_, controller_, nullptr);
+    MAction *act = new MAction(PsiIcon(), text(), command_, controller_, nullptr);
 
     *act = *this;
 
@@ -495,12 +482,7 @@ IconAction *SpacerAction::copy() const { return new SpacerAction(nullptr); }
 // SeparatorAction
 //----------------------------------------------------------------------------
 
-SeparatorAction::SeparatorAction(QObject *parent, const char *name) :
-    IconAction(tr("<Separator>"), tr("<Separator>"), 0, parent, name)
-{
-    setSeparator(true);
-    setToolTip(tr("Separator"));
-}
+SeparatorAction::SeparatorAction(QObject *parent, const char *name) : IconAction(parent, name) { setSeparator(true); }
 
 SeparatorAction::~SeparatorAction() { }
 
@@ -513,135 +495,5 @@ bool SeparatorAction::addTo(QWidget *w)
 }
 
 IconAction *SeparatorAction::copy() const { return new SeparatorAction(nullptr); }
-
-//----------------------------------------------------------------------------
-// EventNotifierAction
-//----------------------------------------------------------------------------
-
-class EventNotifierAction::Private {
-public:
-    Private() = default;
-
-    QList<MLabel *> labels;
-    bool            hide = false;
-    QString         message;
-};
-
-EventNotifierAction::EventNotifierAction(QObject *parent, const char *name) : IconAction(parent, name)
-{
-    d = new Private;
-    setText(tr("<Event notifier>"));
-    d->hide = true;
-}
-
-EventNotifierAction::~EventNotifierAction() { delete d; }
-
-bool EventNotifierAction::addTo(QWidget *w)
-{
-    if (w) {
-        MLabel *label = new MLabel(w, "EventNotifierAction::MLabel");
-        label->setText(d->message);
-        d->labels.append(label);
-        connect(label, SIGNAL(destroyed()), SLOT(objectDestroyed()));
-        connect(label, SIGNAL(doubleClicked()), SIGNAL(triggered()));
-        connect(label, SIGNAL(clicked(int)), SIGNAL(clicked(int)));
-
-        QToolBar *toolbar = dynamic_cast<QToolBar *>(w);
-        if (!toolbar) {
-            QLayout *layout = w->layout();
-            if (layout)
-                layout->addWidget(label);
-        } else {
-            toolbar->addWidget(label);
-        }
-
-        if (d->hide)
-            hide();
-
-        return true;
-    }
-
-    return false;
-}
-
-void EventNotifierAction::setMessage(const QString &m)
-{
-    d->message = m;
-
-    for (MLabel *label : d->labels) {
-        label->setText(d->message);
-    }
-}
-
-void EventNotifierAction::objectDestroyed()
-{
-    MLabel *label = static_cast<MLabel *>(sender());
-    d->labels.removeAll(label);
-}
-
-void EventNotifierAction::hide()
-{
-    d->hide = true;
-
-    for (MLabel *label : d->labels) {
-        label->hide();
-        PsiToolBar *toolBar = dynamic_cast<PsiToolBar *>(label->parent());
-        if (toolBar) {
-            int found = 0;
-            for (QWidget *widget : toolBar->findChildren<QWidget *>()) {
-                if (!widget->objectName().startsWith("qt_")
-                    && !QString(widget->metaObject()->className()).startsWith("QToolBar")
-                    && !QString(widget->metaObject()->className()).startsWith("QMenu")
-                    && QString(widget->metaObject()->className()) != "Oxygen::TransitionWidget") // dirty hack
-                {
-                    found++;
-                }
-            }
-
-            if (found == 1) // only MLabel is on ToolBar
-                // We should not hide toolbar, if it should be visible (user set `enabled` in options)
-                // toolBar->hide();
-                toolBar->updateVisibility();
-        }
-    }
-}
-
-void EventNotifierAction::show()
-{
-    d->hide = false;
-
-    for (MLabel *label : d->labels) {
-        label->show();
-        QToolBar *toolBar = dynamic_cast<QToolBar *>(label->parent());
-        if (toolBar)
-            toolBar->show();
-    }
-}
-
-void EventNotifierAction::updateVisibility()
-{
-    if (d->hide)
-        hide();
-    else
-        show();
-}
-
-IconAction *EventNotifierAction::copy() const
-{
-    EventNotifierAction *act = new EventNotifierAction(nullptr);
-
-    *act = *this;
-
-    return act;
-}
-
-EventNotifierAction &EventNotifierAction::operator=(const EventNotifierAction &from)
-{
-    *(static_cast<IconAction *>(this)) = from;
-
-    d->hide = from.d->hide;
-
-    return *this;
-}
 
 #include "mainwin_p.moc"

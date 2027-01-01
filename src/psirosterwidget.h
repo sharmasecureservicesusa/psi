@@ -27,25 +27,34 @@ class ContactListDragModel;
 class PsiContactList;
 class PsiContactListView;
 class PsiFilteredContactListView;
+class PsiContact;
 class QLineEdit;
 class QMimeData;
+class QPushButton;
 class QSortFilterProxyModel;
 class QStackedWidget;
 
 class PsiRosterWidget : public QWidget {
     Q_OBJECT
 public:
-    PsiRosterWidget(QWidget *parent);
+    PsiRosterWidget(QWidget *parent = nullptr);
     ~PsiRosterWidget();
 
     void setContactList(PsiContactList *contactList);
 
+    void                setPickContactMode(bool);
+    QList<PsiContact *> selectedContacts() const;
+signals:
+    void contactPick(PsiContact *);
+
 public slots:
+    void setActivityMode(bool active);
     void filterEditTextChanged(const QString &);
     void quitFilteringMode();
     void updateFilterMode();
     void setFilterModeEnabled(bool enabled);
     void clearFilterEdit();
+    void setShowStatusMsg(bool);
 
 private slots:
     void optionChanged(const QString &option);
@@ -53,22 +62,28 @@ private slots:
     void showHiddenChanged(bool);
     void showSelfChanged(bool);
     void showOfflineChanged(bool);
-    void setShowStatusMsg(bool);
 
 protected:
     bool eventFilter(QObject *obj, QEvent *e);
 
 private:
-    QPointer<PsiContactList>    contactList_;
-    QStackedWidget *            stackedWidget_;
-    QWidget *                   contactListPage_;
-    QWidget *                   filterPage_;
-    PsiContactListView *        contactListPageView_;
-    PsiFilteredContactListView *filterPageView_;
-    QLineEdit *                 filterEdit_;
+    void updateStartChat();
+    void startChat();
+    PsiContactListView *rosterView() const;
+    PsiContactListView *activityView_ = nullptr;
 
-    ContactListDragModel * contactListModel_;
+    QPointer<PsiContactList>    contactList_;
+    QStackedWidget             *stackedWidget_;
+    QWidget                    *contactListPage_;
+    QWidget                    *filterPage_;
+    PsiContactListView         *contactListPageView_;
+    PsiFilteredContactListView *filterPageView_;
+    QLineEdit                  *filterEdit_;
+    QPushButton                *startChatButton_;
+
+    ContactListDragModel  *contactListModel_;
     QSortFilterProxyModel *filterModel_;
+    bool                   pickContactMode_ = false;
 };
 
 #endif // PSIROSTERWIDGET_H

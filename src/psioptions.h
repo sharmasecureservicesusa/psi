@@ -36,16 +36,23 @@ class PsiOptions : public OptionsTree //, QObject
 {
     Q_OBJECT
 public:
-    static PsiOptions *      instance();
+    static PsiOptions       *instance();
     static const PsiOptions *defaults();
     static void              reset();
 
     static bool exists(QString fileName);
+    static bool singleMessagesEnabled() { return instance()->getOption("options.ui.message.enabled").toBool(); }
+    static bool defaultToSingleMessage()
+    {
+        return singleMessagesEnabled()
+            && instance()->getOption("options.messages.default-outgoing-message-type").toString() == QLatin1String("message");
+    }
     ~PsiOptions();
     bool load(QString file);
     void load(XMPP::Client *client);
     bool newProfile();
     bool save(QString file);
+    bool saveNow() { return !autoFile_.isEmpty() && save(autoFile_); }
     void autoSave(bool autoSave, QString autoFile = "");
     void resetOption(const QString &name);
 
@@ -58,7 +65,7 @@ private slots:
 
 private:
     QString            autoFile_;
-    QTimer *           autoSaveTimer_;
+    QTimer            *autoSaveTimer_;
     static PsiOptions *instance_;
     static PsiOptions *defaults_;
 };

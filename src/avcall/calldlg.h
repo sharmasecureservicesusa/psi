@@ -26,6 +26,9 @@ class PsiAccount;
 
 namespace XMPP {
 class Jid;
+namespace Jingle { namespace SXE {
+    class Application;
+}}
 }
 
 class CallDlg : public QDialog {
@@ -36,7 +39,15 @@ public:
     ~CallDlg() override;
 
     void setOutgoing(const XMPP::Jid &jid);
+    // An outgoing session with only a whiteboard.
+    void setOutgoingWhiteboard(const XMPP::Jid &jid);
     void setIncoming(AvCall *sess);
+    // An incoming session with only a whiteboard.
+    void setIncomingWhiteboard(XMPP::Jingle::SXE::Application *whiteboard);
+    // An incoming whiteboard proposal (XEP-0353); the session follows after it is accepted.
+    void setIncomingWhiteboardProposal(const XMPP::Jid &peer, const QString &proposalId);
+    // Accepts the incoming call or whiteboard as the window's Accept button does.
+    void acceptIncoming();
 
 private:
     class Private;

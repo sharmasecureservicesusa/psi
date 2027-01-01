@@ -11,11 +11,15 @@ list(APPEND PLUGINS_INCLUDES
     ${CMAKE_CURRENT_LIST_DIR}/include/applicationinfoaccessor.h
     ${CMAKE_CURRENT_LIST_DIR}/include/chattabaccessor.h
     ${CMAKE_CURRENT_LIST_DIR}/include/commandexecutor.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/contactcapabilitiesaccessor.h
     ${CMAKE_CURRENT_LIST_DIR}/include/contactinfoaccessinghost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/contactinfoaccessor.h
     ${CMAKE_CURRENT_LIST_DIR}/include/contactstateaccessinghost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/contactstateaccessor.h
-    ${CMAKE_CURRENT_LIST_DIR}/include/encryptionsupport.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/directmessageaccessor.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/encryptionmethodaccessinghost.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/encryptionmethodaccessor.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/encryptionmethodprovider.h
     ${CMAKE_CURRENT_LIST_DIR}/include/eventcreatinghost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/eventcreator.h
     ${CMAKE_CURRENT_LIST_DIR}/include/eventfilter.h
@@ -26,7 +30,11 @@ list(APPEND PLUGINS_INCLUDES
     ${CMAKE_CURRENT_LIST_DIR}/include/iqfilteringhost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/iqnamespacefilter.h
     ${CMAKE_CURRENT_LIST_DIR}/include/menuaccessor.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/nativechatrenderer.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/nativechatthemeprovider.h
     ${CMAKE_CURRENT_LIST_DIR}/include/optionaccessinghost.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/contactsettingsaccessor.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/historyaccessor.h
     ${CMAKE_CURRENT_LIST_DIR}/include/optionaccessor.h
     ${CMAKE_CURRENT_LIST_DIR}/include/pluginaccessinghost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/pluginaccessor.h
@@ -36,6 +44,7 @@ list(APPEND PLUGINS_INCLUDES
     ${CMAKE_CURRENT_LIST_DIR}/include/psiaccountcontroller.h
     ${CMAKE_CURRENT_LIST_DIR}/include/psiaccountcontrollinghost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/psimediaprovider.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/psimediascreencapture.h
     ${CMAKE_CURRENT_LIST_DIR}/include/psimediaaccessor.h
     ${CMAKE_CURRENT_LIST_DIR}/include/psimediahost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/psiplugin.h
@@ -47,8 +56,6 @@ list(APPEND PLUGINS_INCLUDES
     ${CMAKE_CURRENT_LIST_DIR}/include/stanzasender.h
     ${CMAKE_CURRENT_LIST_DIR}/include/stanzasendinghost.h
     ${CMAKE_CURRENT_LIST_DIR}/include/toolbariconaccessor.h
-    ${CMAKE_CURRENT_LIST_DIR}/include/webkitaccessor.h
-    ${CMAKE_CURRENT_LIST_DIR}/include/webkitaccessinghost.h
 )
 list(APPEND HEADERS
     ${PLUGINS_INCLUDES}

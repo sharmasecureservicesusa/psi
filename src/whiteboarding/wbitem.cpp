@@ -21,13 +21,16 @@
 
 #include "wbscene.h"
 #include "wbwidget.h"
+#include <iconaction.h>
 
+#include <QActionGroup>
 #include <QDebug>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QSvgRenderer>
+
 #include <math.h>
 
-static QMatrix parseTransformationMatrix(const QString &value);
+static QTransform parseTransformationMatrix(const QString &value);
 
 /*
  *    WbItemMenu
@@ -37,8 +40,9 @@ WbItemMenu::WbItemMenu(QWidget *parent) : QMenu(parent) { connect(this, SIGNAL(a
 
 WbItemMenu::~WbItemMenu()
 {
-    for (QActionGroup *g : groups_) {
-        for (QAction *a : g->actions()) {
+    for (QActionGroup *g : std::as_const(groups_)) {
+        const auto &acts = g->actions();
+        for (QAction *a : acts) {
             a->deleteLater();
         }
         g->deleteLater();
@@ -57,11 +61,11 @@ void WbItemMenu::destructSelf() { deleteLater(); }
  *   WbItem
  */
 
-WbItem::WbItem(SxeSession *session, QSvgRenderer *renderer, QDomElement node, WbScene *scene, WbWidget *widget) :
-    QGraphicsSvgItem()
+WbItem::WbItem(XMPP::Jingle::SXE::Document *document, QSvgRenderer *renderer, QDomElement node, WbScene *scene,
+               WbWidget *widget) : QGraphicsSvgItem()
 {
     // Store a pointer to the underlying session, scene and node
-    session_ = session;
+    document_ = document;
     scene_   = scene;
     widget_  = widget;
     node_    = node;
@@ -73,12 +77,8 @@ WbItem::WbItem(SxeSession *session, QSvgRenderer *renderer, QDomElement node, Wb
         return;
     }
 
-    // Make the item selectable and movable
+    // The widget selects and transforms items itself.
     setFlag(QGraphicsItem::ItemIsSelectable);
-    setFlag(QGraphicsItem::ItemIsMovable);
-
-    // Enable drag-n-drop
-    setAcceptDrops(true);
 
     // Don't cache the SVG
     setCachingEnabled(false);
@@ -99,118 +99,18 @@ QString WbItem::id() { return node_.toElement().attribute("id"); }
 
 QDomNode WbItem::node() { return node_; }
 
-void WbItem::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
-{
-    constructContextMenu()->exec(event->screenPos());
-}
+void WbItem::showContextMenu(const QPoint &globalPos) { constructContextMenu()->exec(globalPos); }
 
-void WbItem::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
-{
-    event->accept();
-
-    if (isSelected()) {
-        if (widget_->mode() == WbWidget::Mode::Translate) {
-
-            // Translate each selected item
-            for (QGraphicsItem *graphicsitem : scene()->selectedItems()) {
-                if (!graphicsitem->parentItem() || !graphicsitem->parentItem()->isSelected()) {
-                    QPointF d = graphicsitem->mapFromScene(event->scenePos())
-                        - graphicsitem->mapFromScene(event->lastScenePos());
-                    graphicsitem->setTransform(QTransform::fromTranslate(d.x(), d.y()), true);
-                    // qDebug() QString("Translated %1 by %2 %3").arg((unsigned int)
-                    // graphicsitem).arg(d.x()).arg(d.y()).toLatin1();
-
-                    // Regenerate the SVG transformation matrix later
-                    WbItem *wbitem = dynamic_cast<WbItem *>(graphicsitem);
-                    if (wbitem)
-                        scene_->queueTransformationRegeneration(wbitem);
-                }
-            }
-
-        } else if (widget_->mode() == WbWidget::Mode::Rotate) {
-
-            // Rotate each selected item
-            // get center coordinates of selected items in scene coordinates
-            QPointF scenePivot = scene_->selectionCenter();
-            // Determine the direction relative to the center
-            // Divide the sum by two to reduce the "speed" of rotation
-            QPointF difference = event->scenePos() - event->lastScenePos();
-            //          qDebug() << QString("d: %1 %2 = %3 %4 + %5
-            //          %6").arg(difference.x()).arg(difference.y()).arg(event->scenePos().x()).arg(event->scenePos().y()).arg(event->lastScenePos().x()).arg(event->lastScenePos().y());
-            QPointF p = event->scenePos();
-            QMatrix delta;
-            if (p.x() >= scenePivot.x() && p.y() >= scenePivot.y()) {
-                delta.rotate((-difference.x() + difference.y()) / 2);
-            } else if (p.x() < scenePivot.x() && p.y() >= scenePivot.y()) {
-                delta.rotate((-difference.x() - difference.y()) / 2);
-            } else if (p.x() < scenePivot.x() && p.y() < scenePivot.y()) {
-                delta.rotate((difference.x() - difference.y()) / 2);
-            } else if (p.x() >= scenePivot.x() && p.y() < scenePivot.y()) {
-                delta.rotate((difference.x() + difference.y()) / 2);
-            }
-
-            for (QGraphicsItem *graphicsitem : scene()->selectedItems()) {
-                if (!graphicsitem->parentItem() || !graphicsitem->parentItem()->isSelected()) {
-                    QMatrix translation;
-                    // get center coordinates of selected items in item coordinates
-                    QPointF itemPivot = graphicsitem->mapFromScene(scenePivot);
-                    // translates the the item's center to the origin of the item coordinates
-                    translation.translate(-itemPivot.x(), -itemPivot.y());
-                    // set the matrix
-                    graphicsitem->setTransform(QTransform(translation * delta * translation.inverted()), true);
-
-                    // Regenerate the SVG transformation matrix later
-                    WbItem *wbitem = dynamic_cast<WbItem *>(graphicsitem);
-                    if (wbitem)
-                        scene_->queueTransformationRegeneration(wbitem);
-                }
-            }
-
-        } else if (widget_->mode() == WbWidget::Mode::Scale) {
-
-            // Scale each selected item
-            for (QGraphicsItem *graphicsitem : scene()->selectedItems()) {
-                if (!graphicsitem->parentItem() || !graphicsitem->parentItem()->isSelected()) {
-
-                    // get center coordinates in item coordinates
-                    QPointF c = center();
-                    QMatrix translation, delta;
-                    // translates the the item's center to the origin of the item coordinates
-                    translation.translate(-c.x(), -c.y());
-                    // Scale.
-                    // Moving mouse up enlarges, down shrinks, y axis.
-                    // Moving mouse right enlarges, left shrinks, x axis.
-                    QPointF difference = event->scenePos() - event->lastScenePos();
-                    // Note: the y axis points downwards in scene coordinates
-                    delta.scale(1 + difference.x() / 50, 1 - difference.y() / 50);
-                    // set the matrix
-                    setTransform(QTransform(translation * delta * translation.inverted()), true);
-
-                    // Regenerate the SVG transformation matrix later
-                    scene_->queueTransformationRegeneration(dynamic_cast<WbItem *>(graphicsitem));
-                }
-            }
-        }
-    }
-}
-
-void WbItem::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
-{
-    QGraphicsSvgItem::mouseReleaseEvent(event);
-
-    scene_->regenerateTransformations();
-}
-
-QMatrix WbItem::parseSvgTransform(QString string)
+QTransform WbItem::parseSvgTransform(QString string)
 {
     string = string.trimmed();
     if (string.isEmpty())
-        return QMatrix();
+        return {};
 
     return parseTransformationMatrix(string);
 }
 
-QString WbItem::toSvgTransform(const QMatrix &m)
+QString WbItem::toSvgTransform(const QTransform &m)
 {
     return QString("matrix(%1 %2 %3 %4 %5 %6)")
         .arg(m.m11())
@@ -227,16 +127,16 @@ void WbItem::regenerateTransform()
     // Possible as long as no perspective transformations have been applied.
 
     // delta is the new transformation to be applied
-    QMatrix delta = transform().toAffine();
+    QTransform delta = transform();
     if (delta.isIdentity())
         return;
 
     // get the existing SVG transformation
-    QString oldValue     = node_.attribute("transform");
-    QMatrix oldTransform = parseSvgTransform(oldValue);
+    QString    oldValue     = node_.attribute("transform");
+    QTransform oldTransform = parseSvgTransform(oldValue);
 
     // construct a translation that translates the item to (0,0) in scene coordinates
-    QMatrix translation;
+    QTransform translation;
     // translates the the item's center to the origin of the item coordinates
     translation.translate(-pos().x(), -pos().y());
 
@@ -245,7 +145,7 @@ void WbItem::regenerateTransform()
 
     if (newValue != oldValue) {
         resetTransform();
-        session_->setAttribute(node_, "transform", newValue);
+        document_->setAttribute(node_, "transform", newValue);
     }
 }
 
@@ -263,10 +163,10 @@ void WbItem::addToScene()
     if (node_.hasAttribute("id")) {
         id = node_.attribute("id");
     } else {
-        id = "e" + SxeSession::generateUUID();
+        id = "e" + XMPP::Jingle::SXE::Document::generateUUID();
         // qDebug() << QString("Setting new id to %1").arg(id).toLatin1();
-        session_->setAttribute(node_, "id", id);
-        session_->flush();
+        document_->setAttribute(node_, "id", id);
+        document_->flush();
     }
 
     // Only render the indicated item
@@ -311,7 +211,7 @@ WbItemMenu *WbItem::constructContextMenu()
         // Add the default actions
         QActionGroup *group;
         // QAction* qaction;
-        QPixmap pixmap;
+        [[maybe_unused]] QPixmap pixmap;
 
         // group = new QActionGroup(0);
         // pixmap(2, 2);
@@ -364,16 +264,6 @@ WbItemMenu *WbItem::constructContextMenu()
     return menu;
 }
 
-QPointF WbItem::center()
-{
-    // Determine the center of the item in item coordinates before transformation
-    QRectF  r = boundingRect();
-    QPointF c(r.x() + r.width() / 2, r.y() + r.height() / 2);
-    //  qDebug() << QString("center: %1 + %2    %3 + %4").arg(r.x()).arg(r.width()/2).arg(r.y()).arg(r.height()/2);
-    // return the center with transformation applied
-    return transform().map(c);
-}
-
 // The following functions are from qt-mac-opensource-src-4.3.1/src/svg/qsvghandler.cpp
 /****************************************************************************
 **
@@ -412,8 +302,6 @@ QPointF WbItem::center()
 ** WARRANTY OF DESIGN, MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
 **
 ****************************************************************************/
-
-double qstrtod(const char *s00, char const **se, bool *ok);
 
 static qreal toDouble(const QChar *&str)
 {
@@ -492,7 +380,7 @@ static qreal toDouble(const QChar *&str)
 #endif
         {
             bool ok = false;
-            val     = qstrtod(temp, nullptr, &ok);
+            val     = QByteArray::fromRawData(temp, pos).toDouble(&ok);
         }
     }
     return val;
@@ -529,9 +417,9 @@ static QVector<qreal> parseNumbersList(const QChar *&str)
     return points;
 }
 
-static QMatrix parseTransformationMatrix(const QString &value)
+static QTransform parseTransformationMatrix(const QString &value)
 {
-    QMatrix      matrix;
+    QTransform   matrix;
     const QChar *str = value.constData();
 
     while (*str != QLatin1Char(0)) {
@@ -610,7 +498,7 @@ static QMatrix parseTransformationMatrix(const QString &value)
             if (points.count() != 6) {
                 goto error;
             }
-            matrix = matrix * QMatrix(points[0], points[1], points[2], points[3], points[4], points[5]);
+            matrix = matrix * QTransform(points[0], points[1], points[2], points[3], points[4], points[5]);
         } else if (state == State::Translate) {
             if (points.count() == 1)
                 matrix.translate(points[0], 0);

@@ -30,7 +30,6 @@
 #include "psiiconset.h"
 #include "psioptions.h"
 #include "shortcutmanager.h"
-#include "textutil.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -44,7 +43,9 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QScrollBar>
+#include <QSet>
 
 ContactListDragView::ContactListDragView(QWidget *parent) :
     ContactListView(parent), backedUpSelection_(nullptr), removeAction_(nullptr), dropIndicatorRect_(QRect()),
@@ -83,11 +84,13 @@ void ContactListDragView::addContextMenuAction(QAction *action)
     QMenu *menu = action->menu();
     if (menu) {
         // if the action contains a menu, add the menu's actions instead
-        for (QAction *subact : menu->actions()) {
+        const auto &actions = menu->actions();
+        for (QAction *subact : actions) {
             addContextMenuAction(subact);
         }
     } else {
-        for (QAction *act : findChildren<QAction *>()) {
+        const auto &actions = findChildren<QAction *>();
+        for (QAction *act : actions) {
             // TODO: maybe check individual shortcuts too?
             if (act->shortcuts() == action->shortcuts()) {
                 return;
@@ -286,7 +289,7 @@ bool ContactListDragView::supportsDropOnIndex(QDropEvent *e, const QModelIndex &
     }
 
     ContactListModelSelection selection(e->mimeData());
-    ContactListDragModel *    model = qobject_cast<ContactListDragModel *>(realModel());
+    ContactListDragModel     *model = qobject_cast<ContactListDragModel *>(realModel());
     if (!selection.haveRosterSelection())
         model = nullptr;
 
@@ -299,14 +302,22 @@ bool ContactListDragView::supportsDropOnIndex(QDropEvent *e, const QModelIndex &
 
 static void updateDefaultDropAction(QDropEvent *e)
 {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     if (e->keyboardModifiers() == Qt::NoModifier) {
+#else
+    if (e->modifiers() == Qt::NoModifier) {
+#endif
         e->setDropAction(Qt::MoveAction);
     }
 }
 
 static void acceptDropAction(QDropEvent *e)
 {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     if (e->keyboardModifiers() == Qt::NoModifier) {
+#else
+    if (e->modifiers() == Qt::NoModifier) {
+#endif
         if (e->dropAction() != Qt::MoveAction) {
             // qWarning("acceptDropAction(): e->dropAction() != Qt::MoveAction");
             return;
@@ -320,7 +331,11 @@ static void acceptDropAction(QDropEvent *e)
 
 void ContactListDragView::dragMoveEvent(QDragMoveEvent *e)
 {
-    QModelIndex index      = indexAt(e->pos());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    QModelIndex index = indexAt(e->pos());
+#else
+    QModelIndex index = indexAt(e->position().toPoint());
+#endif
     dropIndicatorRect_     = QRect();
     dropIndicatorPosition_ = OnViewport;
 
@@ -371,7 +386,11 @@ void ContactListDragView::dropEvent(QDropEvent *e)
 {
     updateDefaultDropAction(e);
 
-    QModelIndex index  = indexAt(e->pos());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    QModelIndex index = indexAt(e->pos());
+#else
+    QModelIndex index = indexAt(e->position().toPoint());
+#endif
     dropIndicatorRect_ = QRect();
 
     if (dropIndicatorPosition_ == OnViewport || !supportsDropOnIndex(e, index)) {
@@ -394,9 +413,9 @@ void ContactListDragView::dropEvent(QDropEvent *e)
     viewport()->update();
 }
 
-QAbstractItemView::DropIndicatorPosition ContactListDragView::dropPosition(QDropEvent *                     e,
+QAbstractItemView::DropIndicatorPosition ContactListDragView::dropPosition(QDropEvent                      *e,
                                                                            const ContactListModelSelection &selection,
-                                                                           const QModelIndex &              index) const
+                                                                           const QModelIndex               &index) const
 {
     if ((selection.groups().count() > 0 || selection.accounts().count() > 0) && selection.contacts().count() == 0) {
         // TODO: return OnItem in case the special modifiers are pressed
@@ -407,7 +426,11 @@ QAbstractItemView::DropIndicatorPosition ContactListDragView::dropPosition(QDrop
             QModelIndex group = itemToReorderGroup(selection, index);
             if (group.isValid()) {
                 QRect rect = groupVisualRect(group);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
                 if (e->pos().y() >= rect.center().y()) {
+#else
+                if (e->position().toPoint().y() >= rect.center().y()) {
+#endif
                     return BelowItem;
                 } else {
                     return AboveItem;
@@ -472,7 +495,7 @@ void ContactListDragView::reorderGroups(QDropEvent *e, const QModelIndex &index)
 }
 
 QModelIndex ContactListDragView::itemToReorderGroup(const ContactListModelSelection &selection,
-                                                    const QModelIndex &              index) const
+                                                    const QModelIndex               &index) const
 {
     ContactListDragModel *model = qobject_cast<ContactListDragModel *>(realModel());
     Q_ASSERT(model);
@@ -518,7 +541,7 @@ QModelIndex ContactListDragView::itemToReorderGroup(const ContactListModelSelect
 
 QRect ContactListDragView::groupReorderDropRect(DropIndicatorPosition            dropIndicatorPosition,
                                                 const ContactListModelSelection &selection,
-                                                const QModelIndex &              index) const
+                                                const QModelIndex               &index) const
 {
     QModelIndex group = itemToReorderGroup(selection, index);
     QRect       r(groupVisualRect(group));
@@ -598,7 +621,7 @@ void ContactListDragView::restoreSelection(QMimeData *_mimeData)
         if (!indexes.isEmpty()) {
             setCurrentIndex(indexes.first());
             QItemSelection selection;
-            for (QModelIndex index : indexes)
+            for (QModelIndex index : std::as_const(indexes))
                 selection << QItemSelectionRange(index);
             selectionModel()->select(selection, QItemSelectionModel::Select);
         }
@@ -623,11 +646,11 @@ void ContactListDragView::removeSelection()
     QList<PsiContact *> contacts;
     QStringList         contactNames;
 
-    QMimeData *     mimeData = selection();
+    QMimeData      *mimeData = selection();
     QModelIndexList indexes  = qobject_cast<ContactListDragModel *>(realModel())->indexesFor(mimeData);
     delete mimeData;
 
-    for (const QModelIndex &index : indexes) {
+    for (const QModelIndex &index : std::as_const(indexes)) {
         ContactListItem *item = realModel()->toItem(index);
 
         if (item->isContact())
@@ -639,36 +662,43 @@ void ContactListDragView::removeSelection()
     if (contacts.isEmpty())
         return;
 
-    // Ask for deleting only some contacts. Exclude private contacts and not in list contacts
-    for (PsiContact *contact : contacts) {
-        QString name = contact->name();
-        if (name != contact->jid().full()) {
-            name = QString("%1 (%2)").arg(name, TextUtil::escape(contact->jid().full()));
-        }
+    // A contact can occur in several selected groups. It may also disappear
+    // during the modal confirmation, for example after a remote roster edit.
+    QSet<PsiContact *>          seen;
+    QList<QPointer<PsiContact>> pending;
+    for (PsiContact *contact : std::as_const(contacts)) {
+        if (!contact || seen.contains(contact))
+            continue;
+        seen.insert(contact);
+        pending.append(QPointer<PsiContact>(contact));
+        if (contact->isPrivate() || !contact->inList())
+            continue;
 
-        if (!contact->isPrivate() && contact->inList()) {
-            contactNames << QString("<b>%1</b>").arg(TextUtil::escape(name));
-        }
+        const QString jid  = contact->jid().full();
+        const QString name = contact->name();
+        contactNames << (name.isEmpty() || name == jid ? jid : QStringLiteral("%1 (%2)").arg(name, jid));
     }
-
-    bool doRemove = true;
 
     if (!contactNames.isEmpty()) {
-        QString message = tr("This will permanently remove<br>"
-                             "%1"
-                             "<br>from your contact list.")
-                              .arg(contactNames.join(", "));
-
-        QMessageBox box(QMessageBox::Icon::Warning, tr("Deleting contacts"), message,
-                        QMessageBox::StandardButton::Cancel | QMessageBox::StandardButton::Yes, this);
-        box.button(QMessageBox::StandardButton::Yes)->setText(tr("Delete"));
-        doRemove = static_cast<QMessageBox::StandardButton>(box.exec()) == QMessageBox::StandardButton::Yes;
+        const QString names = contactNames.join(QStringLiteral(", "));
+        const bool detailed = contactNames.size() > 5 || names.size() > 200 || names.contains(QLatin1Char('\n'));
+        const QString message = detailed
+            ? tr("Permanently remove the selected entries (%1) from your contact list?").arg(contactNames.size())
+            : tr("This will permanently remove<br>%1<br>from your contact list.")
+                  .arg(QStringLiteral("<b>%1</b>").arg(names.toHtmlEscaped()));
+        QMessageBox box(QMessageBox::Warning, tr("Deleting contacts"), message, QMessageBox::Cancel | QMessageBox::Yes,
+                        this);
+        if (detailed)
+            box.setDetailedText(contactNames.join(QLatin1Char('\n')));
+        box.button(QMessageBox::Yes)->setText(tr("Delete"));
+        box.setDefaultButton(QMessageBox::Cancel);
+        if (box.exec() != QMessageBox::Yes)
+            return;
     }
 
-    if (doRemove) {
-        for (PsiContact *contact : contacts) {
+    for (const auto &contact : std::as_const(pending)) {
+        if (contact)
             contact->remove();
-        }
     }
 }
 
@@ -770,8 +800,6 @@ void ContactListDragView::contextMenuEvent(QContextMenuEvent *e)
     if (!e->isAccepted() && viewportMenu_) {
         viewportMenu_->exec(e->globalPos());
     }
-
-    repairMouseTracking();
 }
 
 bool ContactListDragView::drawSelectionBackground() const

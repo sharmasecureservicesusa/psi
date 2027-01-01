@@ -99,7 +99,11 @@ public:
     static const DWORD stringListMessage = 1;
 
     bool sendMessage(const QString &to, UINT message, WPARAM wParam, LPARAM lParam) const;
-    bool winEvent(MSG *msg, long *result);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    bool nativeEvent(const QByteArray &eventType, void *message, long *result) override;
+#else
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+#endif
 
     bool sendStringList(const QString &to, const QStringList &list) const;
 
@@ -163,13 +167,21 @@ bool ActiveProfiles::Private::sendStringList(const QString &to, const QStringLis
     return sendMessage(to, WM_COPYDATA, (WPARAM)winId(), (LPARAM)(LPVOID)&cd);
 }
 
-bool ActiveProfiles::Private::winEvent(MSG *msg, long *result)
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+bool ActiveProfiles::Private::nativeEvent(const QByteArray &eventType, void *message, long *result)
+#else
+bool ActiveProfiles::Private::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
+#endif
 {
+    [[maybe_unused]] static const auto expectedType = QByteArray("windows_generic_MSG");
+    Q_ASSERT(eventType == expectedType);
+    auto msg = static_cast<MSG *>(message);
+
     if (msg->message == WM_COPYDATA) {
         *result            = FALSE;
         COPYDATASTRUCT *cd = (COPYDATASTRUCT *)msg->lParam;
         if (cd->dwData == stringListMessage) {
-            char *      data = (char *)cd->lpData;
+            char       *data = (char *)cd->lpData;
             const char *end  = data + cd->cbData - 1;
 
             // handle this error here, not to worry later
@@ -186,11 +198,19 @@ bool ActiveProfiles::Private::winEvent(MSG *msg, long *result)
             }
 
             if (list.count() > 1) {
-                if (list[0] == "openUri") {
+                if (list[0] == QStringLiteral("openUri")) {
                     emit ap->openUriRequested(list.value(1));
                     *result = TRUE;
-                } else if (list[0] == "setStatus") {
+                } else if (list[0] == QStringLiteral("setStatus")) {
                     emit ap->setStatusRequested(list.value(1), list.value(2));
+                    *result = TRUE;
+                }
+            } else if (list.count() == 1) {
+                if (list[0] == QStringLiteral("recvNextEvent")) {
+                    emit ap->recvNextEventRequested();
+                    *result = TRUE;
+                } else if (list[0] == QStringLiteral("quit")) {
+                    emit ap->quitRequested();
                     *result = TRUE;
                 }
             }
@@ -293,7 +313,7 @@ bool ActiveProfiles::raise(const QString &profile, bool withUI) const
 {
     QLabel *lab = nullptr;
     if (withUI) {
-        lab = new QLabel(tr("This psi profile is already running...<br>please wait..."));
+        lab = new QLabel(tr("This Psi profile is already running...<br>Please wait..."));
         QTimer::singleShot(250, lab, SLOT(show()));
     }
 
@@ -309,14 +329,24 @@ bool ActiveProfiles::raise(const QString &profile, bool withUI) const
 
 bool ActiveProfiles::openUri(const QString &profile, const QString &uri) const
 {
-    QStringList list;
-    list << "openUri" << uri;
+    QStringList list { QStringLiteral("openUri"), uri };
+    return d->sendStringList(profile.isEmpty() ? d->pickProfile() : profile, list);
+}
+
+bool ActiveProfiles::recvNextEvent(const QString &profile) const
+{
+    QStringList list { QStringLiteral("recvNextEvent") };
     return d->sendStringList(profile.isEmpty() ? d->pickProfile() : profile, list);
 }
 
 bool ActiveProfiles::setStatus(const QString &profile, const QString &status, const QString &message) const
 {
-    QStringList list;
-    list << "setStatus" << status << message;
+    QStringList list { QStringLiteral("setStatus"), status, message };
+    return d->sendStringList(profile.isEmpty() ? d->pickProfile() : profile, list);
+}
+
+bool ActiveProfiles::quit(const QString &profile) const
+{
+    QStringList list { QStringLiteral("quit") };
     return d->sendStringList(profile.isEmpty() ? d->pickProfile() : profile, list);
 }

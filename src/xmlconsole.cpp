@@ -19,26 +19,119 @@
 
 #include "xmlconsole.h"
 
+#include "BasicXMLSyntaxHighlighter/BasicXMLSyntaxHighlighter.h"
+#include "coloropt.h"
+#include "consoleoutput.h"
 #include "iconset.h"
+#include "psioptions.h"
+#include "widgets/EditorSelectionCopy.h"
+#include "iris/xmpp_client.h"
 #include "psiaccount.h"
 #include "psicon.h"
 #include "psicontactlist.h"
 #include "textutil.h"
-#include "xmpp_client.h"
 
 #include <QCheckBox>
+#include <QCloseEvent>
+#include <QEvent>
+#include <QFileDialog>
+#include <QFontDatabase>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSignalBlocker>
 #include <QHBoxLayout>
 #include <QLayout>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSyntaxHighlighter>
 #include <QTextEdit>
-#include <QTextFrame>
+#include <QTextBlock>
 #include <QVBoxLayout>
 
 //----------------------------------------------------------------------------
 // XmlConsole
 //----------------------------------------------------------------------------
+namespace {
+class ConsoleHighlighter final : public QSyntaxHighlighter {
+public:
+    explicit ConsoleHighlighter(QPlainTextEdit *view) : QSyntaxHighlighter(view->document()), view_(view)
+    {
+        view->installEventFilter(this);
+    }
+
+private:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::PaletteChange)
+            rehighlight();
+        return QSyntaxHighlighter::eventFilter(object, event);
+    }
+
+    void highlightBlock(const QString &text) override
+    {
+        enum { Output, Incoming, Outgoing };
+        int source = Output;
+        if (text.startsWith(' ')) {
+            source = previousBlockState();
+        } else if (text.startsWith('[')) {
+            // Match the entire header so diagnostics containing XML stay grey.
+            const auto label = QStringView(text).mid(text.indexOf(']') + 1);
+            if (label == QLatin1String(" XML IN"))
+                source = Incoming;
+            else if (label == QLatin1String(" XML OUT"))
+                source = Outgoing;
+        }
+        setCurrentBlockState(source);
+
+        const auto palette = view_->palette();
+        const auto base = palette.color(QPalette::Base);
+        const bool dark = base.lightness() < 128;
+        const QColor color = source == Incoming ? (dark ? QColor(111, 224, 151) : QColor(0, 105, 54))
+                           : source == Outgoing ? (dark ? QColor(255, 139, 139) : QColor(175, 32, 39))
+                                                : (dark ? QColor(190, 190, 190) : QColor(90, 90, 90));
+        const auto fallback = palette.color(QPalette::Text);
+        setFormat(0, text.size(), ColorOpt::ensureContrast(color, base, fallback));
+        if ((source != Incoming && source != Outgoing) || !text.contains('='))
+            return;
+
+        // Start at a tag or immediately after the preceding quoted value.
+        // Consume the whole value so embedded '=' characters cannot start a match.
+        static const QRegularExpression attribute(QStringLiteral(
+            R"xml((?:<[^!?/<>\s]+|\G(?!\A))\s+([^=<>/\s]+)\s*=\s*(?:"[^"]*"|'[^']*'))xml"));
+        const auto name = ColorOpt::ensureContrast(dark ? QColor(127, 197, 255) : QColor(29, 78, 165), base, fallback);
+        auto matches = attribute.globalMatch(text);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            setFormat(match.capturedStart(1), match.capturedLength(1), name);
+        }
+    }
+
+    QPlainTextEdit *view_;
+};
+
+void appendLog(QPlainTextEdit *view, const QStringList &records)
+{
+    auto *scroll = view->verticalScrollBar();
+    const bool follow = scroll->value() == scroll->maximum();
+    const bool previousLineHasText = view->document()->lastBlock().length() > 1;
+    view->appendPlainText(ConsoleOutput::formatBatch(records, previousLineHasText));
+    if (follow)
+        scroll->setValue(scroll->maximum());
+}
+
+const QString loginOption = QStringLiteral("options.xml-console.enable-at-login");
+const QString includeOption = QStringLiteral("options.xml-console.login-accounts");
+const QString excludeOption = QStringLiteral("options.xml-console.skip-login-accounts");
+}
+
+bool XmlConsole::openOnLogin(const QString &accountId)
+{
+    auto *options = PsiOptions::instance();
+    const bool all = options->getOption(loginOption).toBool();
+    return all != options->getOption(all ? excludeOption : includeOption).toStringList().contains(accountId);
+}
+
 XmlConsole::XmlConsole(PsiAccount *_pa) : QWidget()
 {
     ui_.setupUi(this);
@@ -53,41 +146,107 @@ XmlConsole::XmlConsole(PsiAccount *_pa) : QWidget()
 
     prompt = nullptr;
 
-    ui_.te->setUndoRedoEnabled(false);
-    ui_.te->setReadOnly(true);
-    ui_.te->setAcceptRichText(false);
-
-    QTextFrameFormat f = ui_.te->document()->rootFrame()->frameFormat();
-    f.setBackground(QBrush(Qt::black));
-    ui_.te->document()->rootFrame()->setFrameFormat(f);
-
     connect(ui_.pb_clear, SIGNAL(clicked()), SLOT(clear()));
     connect(ui_.pb_input, SIGNAL(clicked()), SLOT(insertXml()));
     connect(ui_.pb_close, SIGNAL(clicked()), SLOT(close()));
     connect(ui_.pb_dumpRingbuf, SIGNAL(clicked()), SLOT(dumpRingbuf()));
 
-    resize(560, 400);
+    ui_.log->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    new EditorSelectionCopy(ui_.log, [] {
+        return PsiOptions::instance()->getOption(QStringLiteral("options.ui.automatically-copy-selected-text")).toBool();
+    });
+    new ConsoleHighlighter(ui_.log);
+    ui_.outputNotice->hide();
+    connect(ui_.capture, &QCheckBox::toggled, this, &XmlConsole::setCapture);
+    connect(ui_.save, &QPushButton::clicked, this, &XmlConsole::save);
+    connect(ui_.onTop, &QCheckBox::toggled, this, [this](bool checked) {
+        setWindowFlag(Qt::WindowStaysOnTopHint, checked);
+        show();
+    });
+    ui_.openOnLogin->setChecked(openOnLogin(pa->id()));
+    connect(ui_.openOnLogin, &QCheckBox::toggled, this, [this](bool checked) {
+        auto *options = PsiOptions::instance();
+        const bool all = options->getOption(loginOption).toBool();
+        for (const auto &key : { includeOption, excludeOption }) {
+            auto ids = options->getOption(key).toStringList();
+            ids.removeAll(pa->id());
+            if (checked != all && key == (all ? excludeOption : includeOption))
+                ids.append(pa->id());
+            options->setOption(key, ids);
+        }
+    });
+    resize(720, 480);
 }
 
 XmlConsole::~XmlConsole() { pa->dialogUnregister(this); }
 
+void XmlConsole::closeEvent(QCloseEvent *event)
+{
+    ui_.capture->setChecked(false);
+    QWidget::closeEvent(event);
+}
+
+void XmlConsole::setCapture(bool enabled)
+{
+    if (!enabled) {
+        ui_.outputNotice->hide();
+        if (output_) {
+            output_->drain();
+            disconnect(output_.get(), nullptr, this, nullptr);
+        }
+        output_.reset();
+        return;
+    }
+    output_ = ConsoleOutput::acquire();
+    if (!output_) {
+        const QSignalBlocker guard(ui_.capture);
+        ui_.capture->setChecked(false);
+        QMessageBox::warning(this, tr("Application output"), tr("Could not redirect the application output."));
+        return;
+    }
+    ui_.outputNotice->show();
+    connect(output_.get(), &ConsoleOutput::records, this,
+            [this](const QStringList &records) { appendLog(ui_.log, records); });
+}
+
 void XmlConsole::clear()
 {
-    ui_.te->clear();
-    QTextFrameFormat f = ui_.te->document()->rootFrame()->frameFormat();
-    f.setBackground(QBrush(Qt::black));
-    ui_.te->document()->rootFrame()->setFrameFormat(f);
+    if (output_)
+        output_->drain();
+    ui_.log->clear();
+}
+
+void XmlConsole::save()
+{
+    const auto path = QFileDialog::getSaveFileName(this, tr("Save console log"), QStringLiteral("psi-console.log"));
+    if (path.isEmpty())
+        return;
+    if (output_)
+        output_->drain();
+    const auto data = ui_.log->toPlainText().toUtf8();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        QMessageBox::warning(this, tr("Save console log"), file.errorString());
 }
 
 void XmlConsole::updateCaption()
 {
     if (pa->psi()->contactList()->enabledAccounts().count() > 1)
-        setWindowTitle(pa->name() + ": " + tr("XML Console"));
+        setWindowTitle(pa->name() + ": " + tr("XMPP Console"));
     else
-        setWindowTitle(tr("XML Console"));
+        setWindowTitle(tr("XMPP Console"));
 }
 
 void XmlConsole::enable() { ui_.ck_enable->setChecked(true); }
+
+void XmlConsole::showForJid(const QString &jid)
+{
+    ui_.le_jid->setText(jid);
+    enable();
+    // Seed a fresh view without erasing an existing trace or replaying it twice.
+    if (ui_.log->document()->isEmpty())
+        dumpRingbuf();
+}
 
 bool XmlConsole::filtered(const QString &str) const
 {
@@ -123,36 +282,21 @@ void XmlConsole::dumpRingbuf()
     QList<PsiAccount::xmlRingElem> buf        = pa->dumpRingbuf();
     bool                           enablesave = ui_.ck_enable->isChecked();
     ui_.ck_enable->setChecked(true);
-    QString stamp;
-    for (PsiAccount::xmlRingElem el : buf) {
-        stamp = "<!-- TS:" + el.time.toString(Qt::ISODate) + "-->";
-        if (el.type == PsiAccount::RingXmlOut) {
-            client_xmlOutgoing(stamp + el.xml);
-        } else {
-            client_xmlIncoming(stamp + el.xml);
-        }
-    }
+    for (const PsiAccount::xmlRingElem &el : std::as_const(buf))
+        addRecord(el.type != PsiAccount::RingXmlOut, el.xml, el.time);
     ui_.ck_enable->setChecked(enablesave);
 }
 
-void XmlConsole::addRecord(bool incoming, const QString &str)
+void XmlConsole::addRecord(bool incoming, const QString &str, const QDateTime &recorded)
 {
-    if (!filtered(str)) {
-        int         prevSPos = ui_.te->verticalScrollBar()->value();
-        bool        atBottom = (prevSPos == ui_.te->verticalScrollBar()->maximum());
-        QTextCursor prevCur  = ui_.te->textCursor();
-
-        ui_.te->moveCursor(QTextCursor::End);
-        ui_.te->setTextColor(incoming ? Qt::yellow : Qt::red);
-        ui_.te->insertPlainText(str + '\n');
-
-        if (!atBottom) {
-            ui_.te->setTextCursor(prevCur);
-            ui_.te->verticalScrollBar()->setValue(prevSPos);
-        } else {
-            ui_.te->verticalScrollBar()->setValue(ui_.te->verticalScrollBar()->maximum());
-        }
-    }
+    if (filtered(str))
+        return;
+    // Account XML stays local to this window. Publish earlier process
+    // output first, even if the periodic flush has not run yet.
+    if (output_)
+        output_->drain();
+    const auto time = recorded.isValid() ? recorded.toMSecsSinceEpoch() : QDateTime::currentMSecsSinceEpoch();
+    appendLog(ui_.log, { ConsoleOutput::formatXml(time, incoming, str) });
 }
 
 void XmlConsole::client_xmlIncoming(const QString &str) { addRecord(true, str); }
@@ -181,11 +325,13 @@ XmlPrompt::XmlPrompt(QWidget *parent) : QDialog(parent)
     setWindowTitle(tr("XML Input"));
 
     QVBoxLayout *vb1 = new QVBoxLayout(this);
-    vb1->setMargin(8);
+    vb1->setContentsMargins(8, 8, 8, 8);
 
     te = new QTextEdit(this);
     te->setAcceptRichText(false);
     vb1->addWidget(te);
+    BasicXMLSyntaxHighlighter *highlighter = new BasicXMLSyntaxHighlighter(te);
+    Q_UNUSED(highlighter);
 
     QHBoxLayout *hb1 = new QHBoxLayout;
     vb1->addLayout(hb1);
@@ -201,7 +347,7 @@ XmlPrompt::XmlPrompt(QWidget *parent) : QDialog(parent)
     connect(pb, SIGNAL(clicked()), SLOT(close()));
     hb1->addWidget(pb);
 
-    resize(320, 240);
+    resize(800, 600);
 }
 
 XmlPrompt::~XmlPrompt() { }
@@ -209,15 +355,11 @@ XmlPrompt::~XmlPrompt() { }
 void XmlPrompt::doTransmit()
 {
     QString str = te->toPlainText();
-
     // Validate input
     QDomDocument doc;
     if (!doc.setContent(str)) {
-        int i = QMessageBox::warning(this, tr("Malformed XML"),
-                                     tr("You have entered malformed XML input. Are you sure you want to send this ?"),
-                                     tr("Yes"), tr("No"));
-        if (i != 0)
-            return;
+        QMessageBox::warning(this, tr("Malformed XML"), tr("You have entered malformed XML input."));
+        return;
     }
 
     emit textReady(str);

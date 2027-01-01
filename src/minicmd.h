@@ -12,7 +12,7 @@
  * GNU General Public License for more details.
  *
  * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  *
  */
 
@@ -31,7 +31,6 @@
 
 class MCmdProviderIface;
 class QString;
-class QStringList;
 
 /** This interface models the methods common to all mini command states.
  */
@@ -61,7 +60,7 @@ public:
      */
     virtual const QHash<QString, QVariant> &getInfo() = 0;
 
-    virtual ~MCmdStateIface() {};
+    virtual ~MCmdStateIface() { };
 };
 
 /** Interface for user interface site of an mini command.
@@ -84,7 +83,7 @@ public:
      */
     virtual void mCmdClose() = 0;
 
-    virtual ~MCmdUiSiteIface() {};
+    virtual ~MCmdUiSiteIface() { };
 };
 
 /** Interface for the mini command manager.
@@ -122,7 +121,7 @@ public:
      */
     virtual void registerProvider(MCmdProviderIface *prov) = 0;
 
-    virtual ~MCmdManagerIface() {};
+    virtual ~MCmdManagerIface() { };
 };
 
 /** Interface for command providers for a mini command manager.
@@ -161,7 +160,7 @@ public:
      */
     virtual void mCmdSiteDestroyed() = 0; // once per registerProvider
 
-    virtual ~MCmdProviderIface() {};
+    virtual ~MCmdProviderIface() { };
 };
 
 #endif // MINICMD_H

@@ -9,7 +9,7 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>672</width>
+    <width>800</width>
     <height>680</height>
    </rect>
   </property>
@@ -36,17 +36,29 @@
   </property>
   <layout class="QVBoxLayout" name="verticalLayout_2">
    <item>
-    <layout class="QHBoxLayout" name="horizontalLayout_4" stretch="0,0,1">
-     <item>
+    <widget class="QSplitter" name="historySplitter">
+     <property name="orientation">
+      <enum>Qt::Horizontal</enum>
+     </property>
+     <property name="childrenCollapsible">
+      <bool>false</bool>
+     </property>
+     <widget class="QWidget" name="contactPane" native="true">
       <layout class="QVBoxLayout" name="verticalLayout">
+       <property name="leftMargin">
+        <number>0</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>0</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
+       </property>
        <item>
         <widget class="QComboBox" name="accountsBox">
-         <property name="maximumSize">
-          <size>
-           <width>220</width>
-           <height>16777215</height>
-          </size>
-         </property>
         </widget>
        </item>
        <item>
@@ -55,7 +67,7 @@
        <item>
         <widget class="QTreeView" name="contactList">
          <property name="sizePolicy">
-          <sizepolicy hsizetype="Maximum" vsizetype="Expanding">
+          <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
            <horstretch>0</horstretch>
            <verstretch>0</verstretch>
           </sizepolicy>
@@ -64,12 +76,6 @@
           <size>
            <width>220</width>
            <height>0</height>
-          </size>
-         </property>
-         <property name="maximumSize">
-          <size>
-           <width>220</width>
-           <height>16777215</height>
           </size>
          </property>
          <property name="showDropIndicator" stdset="0">
@@ -93,7 +99,7 @@
          </property>
          <property name="maximumSize">
           <size>
-           <width>220</width>
+           <width>16777215</width>
            <height>220</height>
           </size>
          </property>
@@ -119,12 +125,6 @@
            <verstretch>0</verstretch>
           </sizepolicy>
          </property>
-         <property name="maximumSize">
-          <size>
-           <width>220</width>
-           <height>16777215</height>
-          </size>
-         </property>
          <property name="focusPolicy">
           <enum>Qt::NoFocus</enum>
          </property>
@@ -140,18 +140,26 @@
         </widget>
        </item>
       </layout>
-     </item>
-     <item>
-      <widget class="Line" name="line">
-       <property name="orientation">
-        <enum>Qt::Vertical</enum>
-       </property>
-      </widget>
-     </item>
-     <item>
+     </widget>
+     <widget class="QWidget" name="archivePane" native="true">
       <layout class="QVBoxLayout" name="verticalLayout_3">
+       <property name="leftMargin">
+        <number>0</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>0</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
+       </property>
        <item>
-       <layout class="QHBoxLayout" name="horizontalLayout_5">
+        <widget class="QComboBox" name="archiveMode"/>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_5">
          <item>
           <widget class="QLabel" name="label">
            <property name="text">
@@ -168,16 +176,16 @@
                <property name="sizePolicy">
                 <sizepolicy hsizetype="MinimumExpanding" vsizetype="Preferred">
                  <horstretch>0</horstretch>
-         <verstretch>0</verstretch>
+                 <verstretch>0</verstretch>
                 </sizepolicy>
                </property>
               </widget>
              </item>
              <item>
-              <widget class="QToolButton" name="tbFindForward"/>
+              <widget class="QToolButton" name="tbFindBackward"/>
              </item>
              <item>
-              <widget class="QToolButton" name="tbFindBackward"/>
+              <widget class="QToolButton" name="tbFindForward"/>
              </item>
             </layout>
            </item>
@@ -193,7 +201,7 @@
         </layout>
        </item>
        <item>
-        <widget class="PsiTextView" name="msgLog">
+        <widget class="MamChatWidget" name="msgLog">
          <property name="sizePolicy">
           <sizepolicy hsizetype="MinimumExpanding" vsizetype="MinimumExpanding">
            <horstretch>0</horstretch>
@@ -207,10 +215,7 @@
           </size>
          </property>
          <property name="focusPolicy">
-          <enum>Qt::ClickFocus</enum>
-         </property>
-         <property name="readOnly">
-          <bool>true</bool>
+          <enum>Qt::StrongFocus</enum>
          </property>
         </widget>
        </item>
@@ -220,22 +225,9 @@
           <enum>QLayout::SetDefaultConstraint</enum>
          </property>
          <item>
-          <widget class="QPushButton" name="buttonFirst">
-           <property name="focusPolicy">
-            <enum>Qt::NoFocus</enum>
-           </property>
+          <widget class="QPushButton" name="buttonBackToResults">
            <property name="text">
-            <string>&amp;First</string>
-           </property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QPushButton" name="buttonPrevious">
-           <property name="focusPolicy">
-            <enum>Qt::NoFocus</enum>
-           </property>
-           <property name="text">
-            <string>&amp;Previous</string>
+            <string>Back to results</string>
            </property>
            <property name="autoDefault">
             <bool>false</bool>
@@ -243,54 +235,35 @@
           </widget>
          </item>
          <item>
-          <spacer name="horizontalSpacer_2">
-           <property name="orientation">
-            <enum>Qt::Horizontal</enum>
-           </property>
-           <property name="sizeType">
-            <enum>QSizePolicy::Expanding</enum>
-           </property>
-           <property name="sizeHint" stdset="0">
-            <size>
-             <width>13</width>
-             <height>13</height>
-            </size>
-           </property>
-          </spacer>
-         </item>
-         <item>
-          <widget class="QPushButton" name="buttonNext">
-           <property name="focusPolicy">
-            <enum>Qt::NoFocus</enum>
-           </property>
+          <widget class="QPushButton" name="buttonContinue">
            <property name="text">
-            <string>&amp;Next</string>
+            <string>Continue scanning</string>
            </property>
            <property name="autoDefault">
             <bool>false</bool>
-           </property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QPushButton" name="buttonLast">
-           <property name="focusPolicy">
-            <enum>Qt::NoFocus</enum>
-           </property>
-           <property name="text">
-            <string>&amp;Last</string>
            </property>
           </widget>
          </item>
         </layout>
        </item>
       </layout>
-     </item>
-    </layout>
+     </widget>
+    </widget>
    </item>
    <item>
     <layout class="QHBoxLayout" name="horizontalLayout_3">
      <item>
       <widget class="BusyWidget" name="busy" native="true"/>
+     </item>
+     <item>
+      <widget class="QPushButton" name="buttonCancel">
+       <property name="text">
+        <string>Cancel request</string>
+       </property>
+       <property name="autoDefault">
+        <bool>false</bool>
+       </property>
+      </widget>
      </item>
      <item>
       <spacer name="horizontalSpacer">
@@ -321,9 +294,9 @@
  </widget>
  <customwidgets>
   <customwidget>
-   <class>PsiTextView</class>
-   <extends>QTextEdit</extends>
-   <header>psitextview.h</header>
+   <class>MamChatWidget</class>
+   <extends>QAbstractScrollArea</extends>
+   <header>widgets/MamChatWidget.h</header>
   </customwidget>
   <customwidget>
    <class>BusyWidget</class>
@@ -335,10 +308,6 @@
  <tabstops>
   <tabstop>contactList</tabstop>
   <tabstop>calendar</tabstop>
-  <tabstop>buttonFirst</tabstop>
-  <tabstop>buttonPrevious</tabstop>
-  <tabstop>buttonNext</tabstop>
-  <tabstop>buttonLast</tabstop>
   <tabstop>accountsBox</tabstop>
   <tabstop>msgLog</tabstop>
  </tabstops>

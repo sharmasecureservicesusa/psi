@@ -18,6 +18,7 @@
  */
 
 #include "mainwin.h"
+#include "TrayAction.h"
 #include "pluginmanager.h"
 
 #include "aboutdlg.h"
@@ -28,30 +29,45 @@
 #include "avcall/avcall.h"
 #include "common.h"
 #include "desktoputil.h"
+#include "eventnotifier.h"
 #include "geolocationdlg.h"
 #include "globalstatusmenu.h"
+#include "iris/xmpp_serverinfomanager.h"
 #include "mainwin_p.h"
+#ifdef Q_OS_MACOS
+#include "mac_dock/mac_dock.h"
+#endif
 #include "mooddlg.h"
-#include "mucjoindlg.h"
 #include "psiaccount.h"
+#include "psiapplication.h"
 #include "psicon.h"
 #include "psicontactlist.h"
 #include "psievent.h"
 #include "psiiconset.h"
-#include "psimedia/psimedia.h"
 #include "psioptions.h"
 #include "psirosterwidget.h"
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+#include "update/WindowsUpdateController.h"
+#include "update/SidebarUpdateBanner.h"
+#include <memory>
+#endif
 #include "psitoolbar.h"
 #include "psitooltip.h"
 #include "psitrayicon.h"
+#ifdef GROUPCHAT
+#include "groupchatdlg.h"
+#endif
 #include "rosteravatarframe.h"
 #include "showtextdlg.h"
 #include "statusdlg.h"
 #include "tabdlg.h"
 #include "tabmanager.h"
+#ifdef USE_TASKBARNOTIFIER
+#include "taskbarnotifier.h"
+#endif
 #include "textutil.h"
-#include "xmpp_serverinfomanager.h"
 
+#include "widgets/ThinSplitter.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QEvent>
@@ -103,7 +119,7 @@ public:
     ~Private();
 
     bool              onTop, asTool;
-    QMenu *           mainMenu, *optionsMenu, *toolsMenu;
+    QMenu            *mainMenu, *optionsMenu, *toolsMenu;
     GlobalStatusMenu *statusMenu;
 #ifdef Q_OS_LINUX
     // Status menu for MenuBar.
@@ -113,31 +129,36 @@ public:
     int          sbState;
     QString      nickname;
     PsiTrayIcon *tray;
-    QMenu *      trayMenu;
-#ifdef Q_OS_MAC
+    QMenu       *trayMenu;
+#ifdef Q_OS_MACOS
     QMenu *dockMenu;
 #endif
     QVBoxLayout *vb_roster;
-    QSplitter *  splitter;
-    TabDlg *     mainTabs;
+    QSplitter   *splitter;
+    TabDlg      *mainTabs;
     QString      statusTip;
-    PsiToolBar * viewToolBar;
-    int          tabsSize;
-    int          rosterSize;
-    bool         isLeftRoster;
+    PsiToolBar  *viewToolBar;
+#ifdef USE_TASKBARNOTIFIER
+    TaskBarNotifier *taskBarNotifier;
+#endif
 
-    PopupAction *        optionsButton, *statusButton;
-    IconActionGroup *    statusGroup, *viewGroups;
-    IconAction *         statusSmallerAlt;
-    EventNotifierAction *eventNotifier;
-    PsiCon *             psi;
-    MainWin *            mainWin;
-    RosterAvatarFrame *  rosterAvatar;
+    int  tabsSize;
+    int  rosterSize;
+    bool isLeftRoster;
+    bool allInOne;
+
+    PopupAction         *optionsButton, *statusButton;
+    IconActionGroup     *statusGroup, *viewGroups;
+    IconAction          *statusSmallerAlt;
+    EventNotifier       *eventNotifier;
+    PsiCon              *psi;
+    MainWin             *mainWin;
+    RosterAvatarFrame   *rosterAvatar;
     QPointer<PsiAccount> defaultAccount;
 
-    QLineEdit *  searchText;
+    QLineEdit   *searchText;
     QToolButton *searchPb;
-    QWidget *    searchWidget;
+    QWidget     *searchWidget;
 
     QTimer *hideTimer;
 
@@ -170,17 +191,21 @@ public:
 MainWin::Private::Private(PsiCon *_psi, MainWin *_mainWin) :
     onTop(false), asTool(false), mainMenu(nullptr), optionsMenu(nullptr), toolsMenu(nullptr), statusMenu(nullptr),
     sbState(0), tray(nullptr), trayMenu(nullptr),
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     dockMenu(nullptr),
 #endif
-    vb_roster(nullptr), splitter(nullptr), mainTabs(nullptr), viewToolBar(nullptr), tabsSize(0), rosterSize(0),
-    isLeftRoster(false), psi(_psi), mainWin(_mainWin), rosterAvatar(nullptr), searchText(nullptr), searchPb(nullptr),
-    searchWidget(nullptr), hideTimer(nullptr), nextAnim(nullptr), nextAmount(0), lastStatus(0), rosterWidget_(nullptr)
+    vb_roster(nullptr), splitter(nullptr), mainTabs(nullptr), viewToolBar(nullptr),
+#ifdef USE_TASKBARNOTIFIER
+    taskBarNotifier(nullptr),
+#endif
+    tabsSize(0), rosterSize(0), isLeftRoster(false), psi(_psi), mainWin(_mainWin), rosterAvatar(nullptr),
+    searchText(nullptr), searchPb(nullptr), searchWidget(nullptr), hideTimer(nullptr), nextAnim(nullptr), nextAmount(0),
+    lastStatus(0), rosterWidget_(nullptr)
 {
 
     statusGroup   = static_cast<IconActionGroup *>(getAction("status_group"));
     viewGroups    = static_cast<IconActionGroup *>(getAction("view_groups"));
-    eventNotifier = static_cast<EventNotifierAction *>(getAction("event_notifier"));
+    eventNotifier = nullptr;
 
     optionsButton    = static_cast<PopupAction *>(getAction("button_options"));
     statusButton     = static_cast<PopupAction *>(getAction("button_status"));
@@ -213,12 +238,12 @@ void MainWin::Private::registerActions()
         IconAction *action = getAction(aName);
         mainWin->connect(action, &IconAction::triggered, mainWin, [this, id](bool) {
             QList<IconAction *> l = statusGroup->findChildren<IconAction *>();
-            for (IconAction *action : l) {
+            for (IconAction *action : std::as_const(l)) {
                 auto it = statusActions.constFind(action);
                 action->setChecked(it != statusActions.constEnd() && *it == id);
             }
 
-            mainWin->statusChanged(static_cast<XMPP::Status::Type>(id));
+            emit mainWin->statusChanged(static_cast<XMPP::Status::Type>(id));
         });
 
         statusActions[action] = id;
@@ -285,6 +310,7 @@ void MainWin::Private::updateMenu(const QStringList &actions, QMenu *menu)
 // MainWin
 //----------------------------------------------------------------------------
 
+const QString activityModePath         = "options.ui.contactlist.activity-mode";
 const QString toolbarsStateOptionPath = "options.ui.save.toolbars-state";
 const QString rosterGeometryPath      = "options.ui.save.roster-width";
 const QString tabsGeometryPath        = "options.ui.save.log-width";
@@ -296,8 +322,14 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     setObjectName("MainWin");
     setAttribute(Qt::WA_AlwaysShowToolTips);
     d = new Private(psi, this);
+    if (auto *app = qobject_cast<PsiApplication *>(qApp)) {
+        connect(app, &PsiApplication::applicationPaletteChanged, this, [this]() {
+            if (!styleSheet().isEmpty())
+                setStyleSheet(styleSheet());
+        });
+    }
 
-    setWindowIcon(PsiIconset::instance()->status(STATUS_OFFLINE).icon());
+    setWindowIcon(PsiIconset::instance()->system().icon("psi/main")->icon());
 
     d->onTop  = _onTop;
     d->asTool = _asTool;
@@ -317,15 +349,14 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     d->defaultAccount = nullptr;
 
     QWidget *rosterBar = new QWidget(this);
-    bool     allInOne  = false;
+    d->allInOne        = PsiOptions::instance()->getOption("options.ui.tabs.use-tabs").toBool()
+        && PsiOptions::instance()->getOption("options.ui.tabs.grouping").toString().contains('A');
 
-    if (PsiOptions::instance()->getOption("options.ui.tabs.use-tabs").toBool()
-        && PsiOptions::instance()->getOption("options.ui.tabs.grouping").toString().contains('A')) {
-        d->splitter = new QSplitter(this);
+    if (d->allInOne) {
+        d->splitter = new ThinSplitter(Qt::Horizontal, this);
         d->splitter->setObjectName("onewindowsplitter");
         connect(d->splitter, SIGNAL(splitterMoved(int, int)), this, SLOT(splitterMoved()));
         setCentralWidget(d->splitter);
-        allInOne = true;
 
         d->mainTabs = d->psi->tabManager()->newTabs(nullptr);
         d->psi->tabManager()->setPreferredTabsForKind('C', d->mainTabs);
@@ -356,27 +387,25 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     d->rosterWidget_->setContactList(psi->contactList());
 
     int layoutMargin = 2;
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     layoutMargin = 0;
     // FIXME
     // d->contactListView_->setFrameShape(QFrame::NoFrame);
 #endif
     QMenu *viewMenu = new QMenu(tr("View"), this);
 
-    d->vb_roster->setMargin(layoutMargin);
+    d->vb_roster->setContentsMargins(layoutMargin, layoutMargin, layoutMargin, layoutMargin);
     d->vb_roster->setSpacing(layoutMargin);
 
-    if (allInOne) {
-        QString toolOpt = "options.ui.contactlist.toolbars";
-        for (QString base : PsiOptions::instance()->getChildOptionNames(toolOpt, true, true)) {
-            // toolbar "Show contacts" is fourth, so check m3
-            if (base == toolOpt + ".m3") {
-                d->viewToolBar = new PsiToolBar(base, rosterBar, d->psi->actionList());
-                d->viewToolBar->initialize();
-                connect(d->viewToolBar, SIGNAL(customize()), d->psi, SLOT(doToolbars()));
-                d->vb_roster->addWidget(d->viewToolBar);
-                break;
-            }
+    if (d->allInOne) {
+        QString     toolOpt   = "options.ui.contactlist.toolbars";
+        const auto &bases     = PsiOptions::instance()->getChildOptionNames(toolOpt, true, true);
+        auto        m3ToolOpt = toolOpt + QLatin1String(".m3");
+        if (bases.contains(m3ToolOpt)) {
+            d->viewToolBar = new PsiToolBar(m3ToolOpt, rosterBar, d->psi->actionList());
+            d->viewToolBar->initialize();
+            connect(d->viewToolBar, &PsiToolBar::customize, d->psi, &PsiCon::doToolbars);
+            d->vb_roster->addWidget(d->viewToolBar);
         }
     }
 
@@ -390,7 +419,86 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     connect(d->rosterAvatar, SIGNAL(setActivity()), this, SLOT(actSetActivityActivated()));
 
     // add contact view
-    d->vb_roster->addWidget(d->rosterWidget_);
+    if (d->mainTabs) {
+        d->vb_roster->addWidget(d->mainTabs->createRosterList(rosterBar), 1);
+        d->vb_roster->addWidget(d->rosterWidget_, 2);
+    } else {
+        d->vb_roster->addWidget(d->rosterWidget_);
+    }
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    if (auto* updater = psi->findChild<PsiUpdater::WindowsUpdateController*>()) {
+        using State = PsiUpdater::WindowsUpdateController::State;
+        using Banner = PsiUpdater::SidebarUpdateBanner;
+        using Phase = Banner::Phase;
+        auto* banner = new Banner(rosterBar);
+        d->vb_roster->addWidget(banner);
+        // The banner presents controller state. Clicking a download queues a
+        // restart only for this offer, and a failed operation cancels it.
+        const auto restartQueued = std::make_shared<bool>(false);
+        const auto offerVisible = std::make_shared<bool>(false);
+        const auto refresh = [updater, banner, restartQueued, offerVisible] {
+            switch (updater->state()) {
+            case State::Available:
+                *offerVisible = true;
+                banner->showUpdate(Phase::Available, updater->availableVersion());
+                break;
+            case State::Downloading: {
+                *offerVisible = true;
+                const auto total = updater->downloadTotalBytes();
+                const int percent = total > 0 ? int(100 * updater->downloadedBytes() / total) : -1;
+                banner->showUpdate(Phase::Downloading, updater->availableVersion(), percent, *restartQueued);
+                break;
+            }
+            case State::Preparing:
+                *offerVisible = true;
+                banner->showUpdate(Phase::Preparing, updater->availableVersion(), -1, *restartQueued);
+                break;
+            case State::Ready:
+                *offerVisible = true;
+                banner->showUpdate(Phase::Ready, updater->availableVersion());
+                if (*restartQueued) {
+                    *restartQueued = false;
+                    QTimer::singleShot(0, updater, &PsiUpdater::WindowsUpdateController::startUpdateAndRestart);
+                }
+                break;
+            case State::Failed:
+                *restartQueued = false;
+                if (*offerVisible)
+                    banner->showUpdate(Phase::Failed, updater->availableVersion(), -1, false, updater->lastError());
+                else
+                    banner->clearUpdate();
+                break;
+            default:
+                *offerVisible = false;
+                *restartQueued = false;
+                banner->clearUpdate();
+                break;
+            }
+        };
+        connect(banner, &Banner::activated, this, [updater, restartQueued, refresh] {
+            if (updater->canApply())
+                updater->startUpdateAndRestart();
+            else if (updater->state() == State::Available) {
+                *restartQueued = true;
+                updater->downloadOffer();
+            } else if (updater->state() == State::Downloading || updater->state() == State::Preparing) {
+                *restartQueued = true;
+                refresh();
+            } else if (updater->state() == State::Failed)
+                updater->checkNow();
+        });
+        connect(banner, &Banner::laterRequested, updater, [updater] { updater->dismiss(false); });
+        connect(banner, &Banner::skipRequested, updater, [updater] { updater->dismiss(true); });
+        connect(updater, &PsiUpdater::WindowsUpdateController::stateChanged, banner, refresh);
+        connect(updater, &PsiUpdater::WindowsUpdateController::progressChanged, banner, refresh);
+        connect(updater, &PsiUpdater::WindowsUpdateController::errorOccurred, banner,
+                [this](const QString& error) { QMessageBox::warning(this, tr("Update Psi"), error); });
+        connect(updater, &PsiUpdater::WindowsUpdateController::noUpdateAvailable, banner,
+                [this](const QString& info) { QMessageBox::information(this, tr("Update Psi"), info); });
+        refresh();
+    }
+#endif
+
 
     d->statusMenu = new GlobalStatusMenu(qobject_cast<QWidget *>(this), d->psi);
     d->statusMenu->setTitle(tr("Status"));
@@ -433,13 +541,24 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
 
     d->registerActions();
 
+#ifdef GROUPCHAT
+    // Account-owned MUC read progress is independent of the roster and of
+    // the legacy tab's pending count. Subscribe also to accounts added later.
+    auto watchMuc = [this](PsiAccount *account) {
+        connect(account, &PsiAccount::mucUnreadChanged, this, &MainWin::updateTray);
+    };
+    connect(d->psi->contactList(), &PsiContactList::accountAdded, this, watchMuc);
+    connect(d->psi->contactList(), &PsiContactList::accountCountChanged, this, &MainWin::updateTray);
+    for (PsiAccount *account : d->psi->contactList()->accounts())
+        watchMuc(account);
+#endif
     connect(d->psi->contactList(), SIGNAL(accountFeaturesChanged()), SLOT(accountFeaturesChanged()));
     accountFeaturesChanged();
 
     decorateButton(STATUS_OFFLINE);
 
     // Mac-only menus
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     QMenu *mainMenu = new QMenu(tr("Menu"), this);
     mainMenu->setObjectName("macMainMenu");
     mainMenuBar()->addMenu(mainMenu);
@@ -463,6 +582,8 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
 #endif
 
     mainMenuBar()->addMenu(viewMenu);
+    d->getAction("show_activity")->addTo(viewMenu);
+    viewMenu->addSeparator();
     d->getAction("show_offline")->addTo(viewMenu);
     // if (PsiOptions::instance()->getOption("options.ui.menu.view.show-away").toBool()) {
     //     d->getAction("show_away")->addTo(viewMenu);
@@ -474,7 +595,7 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     d->getAction("show_statusmsg")->addTo(viewMenu);
 
     // Mac-only menus
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     d->toolsMenu = new QMenu(tr("Tools"), this);
     mainMenuBar()->addMenu(d->toolsMenu);
     connect(d->toolsMenu, SIGNAL(aboutToShow()), SLOT(buildToolsMenu()));
@@ -492,10 +613,8 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     helpMenu->addMenu(diagMenu);
     d->getAction("help_diag_qcaplugin")->addTo(diagMenu);
     d->getAction("help_diag_qcakeystore")->addTo(diagMenu);
-    if (AvCallManager::isSupported()) {
-        helpMenu->addSeparator();
-        d->getAction("help_about_psimedia")->addTo(helpMenu);
-    }
+    helpMenu->addSeparator();
+    d->getAction("help_about_psimedia")->addTo(helpMenu);
 #else
     if (!PsiOptions::instance()->getOption("options.ui.contactlist.show-menubar").toBool()) {
         mainMenuBar()->hide();
@@ -511,6 +630,24 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     buildToolbars();
     // setUnifiedTitleAndToolBarOnMac(true);
 
+    d->eventNotifier = new EventNotifier(this, "EventNotifier");
+    d->eventNotifier->setText("");
+    d->vb_roster->addWidget(d->eventNotifier);
+    connect(d->eventNotifier, &EventNotifier::clicked, this, [this](int btn) {
+        if (btn == Qt::MiddleButton || btn == Qt::LeftButton)
+            emit recvNextEvent();
+    });
+    connect(d->eventNotifier, &EventNotifier::clearEventQueue, this, [this]() {
+        if (QMessageBox::question(this, tr("Question"), tr("Are you sure you want to clear all events?"))
+            == QMessageBox::Yes) {
+            auto accounts = d->psi->contactList()->accounts();
+            for (const auto &account : accounts) {
+                account->clearEventQueue();
+            }
+        }
+    });
+    d->eventNotifier->hide();
+
     connect(qApp, SIGNAL(dockActivated()), SLOT(dockActivated()));
     qApp->installEventFilter(this);
 
@@ -522,6 +659,13 @@ MainWin::MainWin(bool _onTop, bool _asTool, PsiCon *psi) :
     optionChanged("options.ui.contactlist.css");
 
     reinitAutoHide();
+#ifdef USE_TASKBARNOTIFIER
+    d->taskBarNotifier = new TaskBarNotifier(this);
+#ifdef Q_OS_WIN
+    d->taskBarNotifier->enableFlashWindow(d->allInOne
+                                          && PsiOptions::instance()->getOption("options.ui.flash-windows").toBool());
+#endif
+#endif
 }
 
 MainWin::~MainWin()
@@ -530,8 +674,15 @@ MainWin::~MainWin()
         delete d->tray;
         d->tray = nullptr;
     }
+#ifdef USE_TASKBARNOTIFIER
+    if (d->taskBarNotifier) {
+        delete d->taskBarNotifier;
+        d->taskBarNotifier = nullptr;
+    }
+#endif
 
-    saveToolbarsState();
+    if (!d->allInOne)
+        saveToolbarsState();
 
     if (d->splitter) {
         PsiOptions::instance()->setOption(rosterGeometryPath, d->rosterSize);
@@ -550,140 +701,119 @@ void MainWin::splitterMoved()
 
 void MainWin::optionChanged(const QString &option)
 {
-    if (option == toolbarsStateOptionPath) {
+    if (option == activityModePath) {
+        d->getAction("show_activity")->setChecked(PsiOptions::instance()->getOption(option).toBool());
+    } else if (option == "options.ui.systemtray.show-details") {
+        setTrayToolTip();
+    } else if (option == toolbarsStateOptionPath && !d->allInOne) {
         loadToolbarsState();
     } else if (option == "options.ui.contactlist.css") {
-        const QString css = PsiOptions::instance()->getOption("options.ui.contactlist.css").toString();
+        const QString css = PsiOptions::instance()->getOption(option).toString();
         if (!css.isEmpty()) {
             setStyleSheet(css);
         }
     }
+#if defined(USE_TASKBARNOTIFIER) && defined(Q_OS_WIN)
+    else if (d->allInOne && option == "options.ui.flash-windows") {
+        d->taskBarNotifier->enableFlashWindow(PsiOptions::instance()->getOption(option).toBool());
+    }
+#endif
 }
 
 void MainWin::registerAction(IconAction *action)
 {
-    const char *activated  = SIGNAL(triggered());
-    const char *toggled    = SIGNAL(toggled(bool));
-    const char *setChecked = SLOT(setChecked(bool));
-
     PsiContactList *contactList = psiCon()->contactList();
 
-    struct MenuAction {
-        const char *name;
-        const char *signal;
-        QObject *   receiver;
-        const char *slot;
-    };
-    std::vector<MenuAction> actionlist = {
-        { "choose_status", activated, this, SLOT(actChooseStatusActivated()) },
-        { "reconnect_all", activated, this, SLOT(actReconnectActivated()) },
-
-        { "active_contacts", activated, this, SLOT(actActiveContacts()) },
-        { "show_offline", toggled, contactList, SLOT(setShowOffline(bool)) },
-        // { "show_away",      toggled, contactList, SLOT( setShowAway(bool) ) },
-        { "show_hidden", toggled, contactList, SLOT(setShowHidden(bool)) },
-        { "show_agents", toggled, contactList, SLOT(setShowAgents(bool)) },
-        { "show_self", toggled, contactList, SLOT(setShowSelf(bool)) },
-        { "show_statusmsg", toggled, d->rosterWidget_, SLOT(setShowStatusMsg(bool)) },
-        { "enable_groups", toggled, this, SLOT(actEnableGroupsActivated(bool)) },
-
-        { "button_options", activated, this, SIGNAL(doOptions()) },
-
-        { "menu_disco", SIGNAL(activated(PsiAccount *, int)), this, SLOT(activatedAccOption(PsiAccount *, int)) },
-        { "menu_add_contact", SIGNAL(activated(PsiAccount *, int)), this, SLOT(activatedAccOption(PsiAccount *, int)) },
-        { "menu_xml_console", SIGNAL(activated(PsiAccount *, int)), this, SLOT(activatedAccOption(PsiAccount *, int)) },
-
-        { "menu_new_message", activated, this, SIGNAL(blankMessage()) },
-#ifdef GROUPCHAT
-        { "menu_join_groupchat", activated, this, SIGNAL(doGroupChat()) },
-#endif
-        { "menu_options", activated, this, SIGNAL(doOptions()) },
-        { "menu_file_transfer", activated, this, SIGNAL(doFileTransDlg()) },
-        { "menu_toolbars", activated, this, SIGNAL(doToolbars()) },
-        { "menu_change_profile", activated, this, SIGNAL(changeProfile()) },
-        { "menu_quit", activated, this, SLOT(try2tryCloseProgram()) },
-        { "menu_play_sounds", toggled, this, SLOT(actPlaySoundsActivated(bool)) },
-#ifdef USE_PEP
-        { "publish_tune", toggled, this, SLOT(actPublishTuneActivated(bool)) },
-        { "set_mood", activated, this, SLOT(actSetMoodActivated()) },
-        { "set_activity", activated, this, SLOT(actSetActivityActivated()) },
-        { "set_geoloc", activated, this, SLOT(actSetGeolocActivated()) },
-#endif
-
-        { "event_notifier", SIGNAL(clicked(int)), this, SLOT(statusClicked(int)) },
-        { "event_notifier", activated, this, SLOT(doRecvNextEvent()) },
-
-        { "help_readme", activated, this, SLOT(actReadmeActivated()) },
-        { "help_online_wiki", activated, this, SLOT(actOnlineWikiActivated()) },
-        { "help_online_home", activated, this, SLOT(actOnlineHomeActivated()) },
-        { "help_online_forum", activated, this, SLOT(actOnlineForumActivated()) },
-        { "help_psi_muc", activated, this, SLOT(actJoinPsiMUCActivated()) },
-        { "help_report_bug", activated, this, SLOT(actBugReportActivated()) },
-        { "help_about", activated, this, SLOT(actAboutActivated()) },
-        { "help_about_qt", activated, this, SLOT(actAboutQtActivated()) },
-        { "help_diag_qcaplugin", activated, this, SLOT(actDiagQCAPluginActivated()) },
-        { "help_diag_qcakeystore", activated, this, SLOT(actDiagQCAKeyStoreActivated()) },
-        { nullptr, nullptr, nullptr, nullptr }
+    auto cd = [action](const QString &actionName, auto signal, auto dst, auto slot) {
+        if (actionName != action->objectName()) {
+            return false;
+        }
+        QObject::connect(action, signal, dst, slot, Qt::UniqueConnection);
+        return true;
     };
 
-    int     i;
-    QString aName;
-    for (i = 0; !(aName = QLatin1String(actionlist[i].name)).isEmpty(); i++) {
-        if (aName == action->objectName()) {
+    if (action->objectName() == QLatin1String("show_activity")) {
+        const bool active = PsiOptions::instance()->getOption(activityModePath).toBool();
+        action->setChecked(active);
+        d->rosterWidget_->setActivityMode(active);
+        connect(action, &IconAction::toggled, d->rosterWidget_, &PsiRosterWidget::setActivityMode);
+        connect(action, &IconAction::triggered, this, [](bool checked) {
+            PsiOptions::instance()->setOption(activityModePath, checked);
+        });
+    }
+
+    // clang-format off
+    cd(QStringLiteral("choose_status"), &IconAction::triggered, this, &MainWin::actChooseStatusActivated);
+    cd(QStringLiteral("reconnect_all"), &IconAction::triggered, this, &MainWin::actReconnectActivated);
+
+    cd(QStringLiteral("active_contacts"), &IconAction::triggered, this, &MainWin::actActiveContacts);
+    cd(QStringLiteral("show_offline"), &IconAction::toggled, contactList, &PsiContactList::setShowOffline);
+    // cd( "show_away"),      toggled, contactList, &PsiContactList:: setShowAway);
+    cd(QStringLiteral("show_hidden"), &IconAction::toggled, contactList, &PsiContactList::setShowHidden);
+    cd(QStringLiteral("show_agents"), &IconAction::toggled, contactList, &PsiContactList::setShowAgents);
+    cd(QStringLiteral("show_self"), &IconAction::toggled, contactList, &PsiContactList::setShowSelf);
+    cd(QStringLiteral("show_statusmsg"), &IconAction::toggled, d->rosterWidget_, &PsiRosterWidget::setShowStatusMsg);
+    if (cd(QStringLiteral("enable_groups"), &IconAction::toggled, this, &MainWin::actEnableGroupsActivated)) {
+        action->setChecked(PsiOptions::instance()->getOption("options.ui.contactlist.enable-groups").toBool());
+    }
+    cd(QStringLiteral("button_options"), &IconAction::triggered, this, &MainWin::doOptions);
+
+    cd(QStringLiteral("menu_options"), &IconAction::triggered, this, &MainWin::doOptions);
+    cd(QStringLiteral("menu_file_transfer"), &IconAction::triggered, this, &MainWin::doFileTransDlg);
+    cd(QStringLiteral("menu_toolbars"), &IconAction::triggered, this, &MainWin::doToolbars);
+    cd(QStringLiteral("menu_accounts"), &IconAction::triggered, this, &MainWin::doAccounts);
+    cd(QStringLiteral("menu_change_profile"), &IconAction::triggered, this, &MainWin::changeProfile);
+    cd(QStringLiteral("menu_quit"), &IconAction::triggered, this, &MainWin::try2tryCloseProgram);
+    if (cd(QStringLiteral("menu_play_sounds"), &IconAction::toggled, this, &MainWin::actPlaySoundsActivated)) {
+        bool state = PsiOptions::instance()->getOption("options.ui.notifications.sounds.enable").toBool();
+        action->setChecked(state);
+        auto playSoundsToggle = [action](bool state){
+            action->setToolTip(state?tr("Disable Sounds"):tr("Enable Sounds"));
+        };
+        connect(action, &IconAction::toggled, this, playSoundsToggle);
+        playSoundsToggle(state);
+    }
 #ifdef USE_PEP
-            // Check before connecting, otherwise we get a loop
-            if (aName == "publish_tune") {
-                action->setChecked(
-                    PsiOptions::instance()->getOption("options.extended-presence.tune.publish").toBool());
-                d->rosterAvatar->setTuneAction(action);
-            }
+    if (cd(QStringLiteral("publish_tune"), &IconAction::toggled, this, &MainWin::actPublishTuneActivated)) {
+        action->setChecked(PsiOptions::instance()->getOption("options.extended-presence.tune.publish").toBool());
+        d->rosterAvatar->setTuneAction(action);
+    }
+    cd(QStringLiteral("set_mood"), &IconAction::triggered, this, &MainWin::actSetMoodActivated);
+    cd(QStringLiteral("set_activity"), &IconAction::triggered, this, &MainWin::actSetActivityActivated);
+    cd(QStringLiteral("set_geoloc"), &IconAction::triggered, this, &MainWin::actSetGeolocActivated);
 #endif
 
-            disconnect(action, actionlist[i].signal, actionlist[i].receiver, actionlist[i].slot); // for safety
-            connect(action, actionlist[i].signal, actionlist[i].receiver, actionlist[i].slot);
+    cd(QStringLiteral("help_readme"), &IconAction::triggered, this, &MainWin::actReadmeActivated);
+    cd(QStringLiteral("help_online_wiki"), &IconAction::triggered, this, &MainWin::actOnlineWikiActivated);
+    cd(QStringLiteral("help_online_home"), &IconAction::triggered, this, &MainWin::actOnlineHomeActivated);
+    cd(QStringLiteral("help_online_forum"), &IconAction::triggered, this, &MainWin::actOnlineForumActivated);
+    cd(QStringLiteral("help_psi_muc"), &IconAction::triggered, this, &MainWin::actJoinPsiMUCActivated);
+    cd(QStringLiteral("help_report_bug"), &IconAction::triggered, this, &MainWin::actBugReportActivated);
+    cd(QStringLiteral("help_about"), &IconAction::triggered, this, &MainWin::actAboutActivated);
+    cd(QStringLiteral("help_about_qt"), &IconAction::triggered, this, &MainWin::actAboutQtActivated);
+    cd(QStringLiteral("help_about_psimedia"), &IconAction::triggered, this, &MainWin::actAboutPsiMediaActivated);
+    cd(QStringLiteral("help_diag_qcaplugin"), &IconAction::triggered, this, &MainWin::actDiagQCAPluginActivated);
+    cd(QStringLiteral("help_diag_qcakeystore"), &IconAction::triggered, this, &MainWin::actDiagQCAKeyStoreActivated);
+    // clang-format on
 
-            // special cases
-            if (aName == "menu_play_sounds") {
-                action->setChecked(
-                    PsiOptions::instance()->getOption("options.ui.notifications.sounds.enable").toBool());
-            } else if (aName == "enable_groups") {
-                action->setChecked(PsiOptions::instance()->getOption("options.ui.contactlist.enable-groups").toBool());
-            }
-            // else if ( aName == "foobar" )
-            //    ;
+    auto connectReverse = [action](const QString &actionName, auto src, auto signal, auto slot, bool checked) {
+        if (actionName != action->objectName()) {
+            return;
         }
-    }
-
-    struct {
-        const char *name;
-        QObject *   sender;
-        const char *signal;
-        const char *slot;
-        bool        checked;
-    } reverseactionlist[]
-        = { // { "show_away",      contactList, SIGNAL(showAwayChanged(bool)), setChecked, contactList->showAway()},
-            { "show_hidden", contactList, SIGNAL(showHiddenChanged(bool)), setChecked, contactList->showHidden() },
-            { "show_offline", contactList, SIGNAL(showOfflineChanged(bool)), setChecked, contactList->showOffline() },
-            { "show_self", contactList, SIGNAL(showSelfChanged(bool)), setChecked, contactList->showSelf() },
-            { "show_agents", contactList, SIGNAL(showAgentsChanged(bool)), setChecked, contactList->showAgents() },
-            { "show_statusmsg", nullptr, nullptr, nullptr, false },
-            { "", nullptr, nullptr, nullptr, false }
-          };
-
-    for (i = 0; !(aName = QString(reverseactionlist[i].name)).isEmpty(); i++) {
-        if (aName == action->objectName()) {
-            if (reverseactionlist[i].sender) {
-                disconnect(reverseactionlist[i].sender, reverseactionlist[i].signal, action,
-                           reverseactionlist[i].slot); // for safety
-                connect(reverseactionlist[i].sender, reverseactionlist[i].signal, action, reverseactionlist[i].slot);
-            }
-
-            if (aName == "show_statusmsg") {
-                action->setChecked(PsiOptions::instance()->getOption(showStatusMessagesOptionPath).toBool());
-            } else
-                action->setChecked(reverseactionlist[i].checked);
+        if (src) {
+            QObject::connect(src, signal, action, slot, Qt::UniqueConnection);
         }
+        action->setChecked(checked);
+    };
+    // clang-format off
+    connectReverse(QStringLiteral("show_hidden"), contactList, &PsiContactList::showHiddenChanged, &IconAction::setChecked, contactList->showHidden());
+    connectReverse(QStringLiteral("show_offline"), contactList, &PsiContactList::showOfflineChanged, &IconAction::setChecked, contactList->showOffline());
+    connectReverse(QStringLiteral("show_self"), contactList, &PsiContactList::showSelfChanged, &IconAction::setChecked, contactList->showSelf());
+    connectReverse(QStringLiteral("show_agents"), contactList, &PsiContactList::showAgentsChanged, &IconAction::setChecked, contactList->showAgents());
+    if (action->objectName() == QStringLiteral("show_statusmsg")) {
+        action->setChecked(PsiOptions::instance()->getOption(showStatusMessagesOptionPath).toBool());
     }
+    // clang-format on
 }
 
 void MainWin::reinitAutoHide()
@@ -756,7 +886,7 @@ void MainWin::setUseDock(bool use)
             delete d->trayMenu;
             d->trayMenu = nullptr;
         }
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
         if (d->dockMenu) {
             delete d->dockMenu;
             d->dockMenu = nullptr;
@@ -803,7 +933,7 @@ void MainWin::buildStatusMenu(GlobalStatusMenu *statusMenu)
 
 QMenuBar *MainWin::mainMenuBar() const
 {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     if (!d->squishEnabled) {
         return psiCon()->defaultMenuBar();
     }
@@ -820,30 +950,33 @@ void MainWin::loadToolbarsState()
 
 void MainWin::buildToolbars()
 {
+    PsiOptions *options = PsiOptions::instance();
     setUpdatesEnabled(false);
-    if (toolbars_.count() > 0) {
+    if (!toolbars_.isEmpty() && !d->allInOne) {
         saveToolbarsState();
     }
 
     qDeleteAll(toolbars_);
     toolbars_.clear();
 
-    PsiOptions *options  = PsiOptions::instance();
-    bool        allInOne = options->getOption("options.ui.tabs.grouping").toString().contains('A');
-    for (const QString &base : options->getChildOptionNames("options.ui.contactlist.toolbars", true, true)) {
+    if (d->allInOne && d->viewToolBar) {
+        d->viewToolBar->initialize();
+    }
+    const auto &bases = options->getChildOptionNames("options.ui.contactlist.toolbars", true, true);
+    for (const QString &base : bases) {
         QString toolbarName = options->getOption(base + ".name").toString();
         if (toolbarName == "Chat" || toolbarName == "Groupchat") {
             continue;
         }
 
         PsiToolBar *tb;
-        if (allInOne) {
-            if (d && d->viewToolBar && (d->viewToolBar->base() == base))
+        if (d->allInOne) {
+            if (d->viewToolBar && (d->viewToolBar->base() == base))
                 continue;
             tb = new PsiToolBar(base, this, d->psi->actionList());
             d->vb_roster->addWidget(tb);
         } else {
-            if (d && d->viewToolBar) {
+            if (d->viewToolBar) {
                 delete d->viewToolBar;
                 d->viewToolBar = nullptr;
             }
@@ -853,25 +986,24 @@ void MainWin::buildToolbars()
         connect(tb, SIGNAL(customize()), d->psi, SLOT(doToolbars()));
         toolbars_ << tb;
     }
-
-    loadToolbarsState();
+    if (!d->allInOne)
+        loadToolbarsState();
 
     // loadToolbarsState also restores correct toolbar visibility,
     // we might want to override that
-    for (PsiToolBar *tb : toolbars_) {
+    for (PsiToolBar *tb : std::as_const(toolbars_)) {
         tb->updateVisibility();
     }
 
-    // d->eventNotifier->updateVisibility();
     setUpdatesEnabled(true);
 
     // in case we have floating toolbars, they have inherited the 'no updates enabled'
     // state. now we need to explicitly re-enable updates.
-    for (PsiToolBar *tb : toolbars_) {
+    for (PsiToolBar *tb : std::as_const(toolbars_)) {
         tb->setUpdatesEnabled(true);
     }
 
-    if (allInOne && d && d->viewToolBar) {
+    if (d->allInOne && d->viewToolBar) {
         d->viewToolBar->updateVisibility();
         d->viewToolBar->setUpdatesEnabled(true);
     }
@@ -900,12 +1032,19 @@ void MainWin::buildOptionsMenu()
             << "diagnostics"
             << "separator"
             << "help_about"
-            << "help_about_qt";
+            << "help_about_qt"
+            << "help_about_psimedia";
 
     d->updateMenu(actions, helpMenu);
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    if (auto* updater = d->psi->findChild<PsiUpdater::WindowsUpdateController*>()) {
+        if (updater->state() != PsiUpdater::WindowsUpdateController::State::Unavailable)
+            helpMenu->addAction(tr("Check for updates"), updater, &PsiUpdater::WindowsUpdateController::checkNow);
+    }
+#endif
 
     auto pluginActions = PluginManager::instance()->globalAboutMenuActions();
-    for (auto a : pluginActions) {
+    for (auto a : std::as_const(pluginActions)) {
         helpMenu->addAction(a);
     }
 
@@ -918,7 +1057,7 @@ void MainWin::buildMainMenu()
     // main menu
     QStringList actions;
     actions << "menu_add_contact";
-    if (PsiOptions::instance()->getOption("options.ui.message.enabled").toBool()) {
+    if (PsiOptions::singleMessagesEnabled()) {
         actions << "menu_new_message";
     }
     actions << "menu_disco"
@@ -948,8 +1087,8 @@ void MainWin::buildGeneralMenu(QMenu *menu)
 {
     // options menu
     QStringList actions;
-    actions << "menu_add_contact";
-    if (PsiOptions::instance()->getOption("options.ui.message.enabled").toBool()) {
+    actions << "show_activity" << "separator" << "menu_add_contact";
+    if (PsiOptions::singleMessagesEnabled()) {
         actions << "menu_new_message";
     }
     actions << "menu_disco"
@@ -973,27 +1112,9 @@ void MainWin::actReadmeActivated()
     w->show();
 }
 
-void MainWin::actOnlineWikiActivated()
-{
-    DesktopUtil::openUrl(
-#ifndef PSI_PLUS
-        "https://github.com/psi-im/psi/wiki"
-#else
-        "https://psi-plus.com/wiki/en:main"
-#endif
-    );
-}
+void MainWin::actOnlineWikiActivated() { DesktopUtil::openUrl("https://psi-im.org/wiki"); }
 
-void MainWin::actOnlineHomeActivated()
-{
-    DesktopUtil::openUrl(
-#ifndef PSI_PLUS
-        "https://psi-im.org"
-#else
-        "https://psi-plus.com"
-#endif
-    );
-}
+void MainWin::actOnlineHomeActivated() { DesktopUtil::openUrl("https://psi-im.org"); }
 
 void MainWin::actOnlineForumActivated() { DesktopUtil::openUrl("https://groups.google.com/forum/#!forum/psi-users"); }
 
@@ -1004,19 +1125,10 @@ void MainWin::actJoinPsiMUCActivated()
         return;
     }
 
-    account->actionJoin("psi-dev@conference.jabber.ru");
+    account->actionJoin("psi@conference.psi-im.org");
 }
 
-void MainWin::actBugReportActivated()
-{
-    DesktopUtil::openUrl(
-#ifndef PSI_PLUS
-        "https://github.com/psi-im/psi/issues"
-#else
-        "https://github.com/psi-plus/main/issues"
-#endif
-    );
-}
+void MainWin::actBugReportActivated() { DesktopUtil::openUrl("https://github.com/psi-im/psi/issues"); }
 
 void MainWin::actAboutActivated()
 {
@@ -1025,6 +1137,14 @@ void MainWin::actAboutActivated()
 }
 
 void MainWin::actAboutQtActivated() { QMessageBox::aboutQt(this); }
+
+void MainWin::actAboutPsiMediaActivated()
+{
+    ShowTextDlg *w = new ShowTextDlg(AvCallManager::capabilityDiagnosticText(), true, false, this);
+    w->setWindowTitle(CAP(tr("About PsiMedia")));
+    w->resize(640, 320);
+    w->show();
+}
 
 void MainWin::actDiagQCAPluginActivated()
 {
@@ -1046,7 +1166,7 @@ void MainWin::actDiagQCAKeyStoreActivated()
 
 void MainWin::actChooseStatusActivated()
 {
-    PsiOptions *       o = PsiOptions::instance();
+    PsiOptions        *o = PsiOptions::instance();
     XMPP::Status::Type lastStatus
         = XMPP::Status::txt2type(PsiOptions::instance()->getOption("options.status.last-status").toString());
     StatusSetDlg *w = new StatusSetDlg(d->psi, makeLastStatus(lastStatus), lastPriorityNotEmpty());
@@ -1143,15 +1263,9 @@ void MainWin::actActiveContacts()
     delete acm;
 }
 
-void MainWin::activatedAccOption(PsiAccount *pa, int x)
+void MainWin::doNewBlankMessage()
 {
-    if (x == 0) {
-        pa->openAddUserDlg();
-    } else if (x == 2) {
-        pa->showXmlConsole();
-    } else if (x == 3) {
-        pa->doDisco();
-    }
+    d->getAction("menu_new_message")->trigger();
 }
 
 void MainWin::buildTrayMenu()
@@ -1169,41 +1283,35 @@ void MainWin::buildTrayMenu()
         d->trayMenu->addSeparator();
 
         auto addWrappedAction = [&](const QString &actionName) {
-            auto action = d->getAction(actionName);
-            if (actionName == QLatin1String("separator") || !action->psiIcon() || !action->psiIcon()->isScalable()) {
-                action->addTo(d->trayMenu);
+            if (actionName == QLatin1String("separator")) {
+                d->trayMenu->addSeparator();
                 return;
             }
-
-            // Workaround for some unknow bug. likely this one https://bugreports.qt.io/browse/QTBUG-63187
-            // replaces possible svg icon with QPixmap
-            auto actionCopy
-                = new QAction(QIcon(action->icon().pixmap(iconSize, iconSize)), action->text(), d->trayMenu);
-            actionCopy->setCheckable(action->isCheckable());
-            actionCopy->setChecked(action->isChecked());
-            connect(actionCopy, &QAction::triggered, action, &QAction::trigger);
-            // connect(actionCopy, &QAction::toggled, action, &QAction::setChecked);
-            connect(
-                action, &QAction::changed, actionCopy,
-                [action, actionCopy]() {
-                    if (actionCopy->isCheckable())
-                        actionCopy->setChecked(action->isChecked());
-                },
-                Qt::QueuedConnection);
-            d->trayMenu->addAction(actionCopy);
+            auto *action = d->getAction(actionName);
+            if (!action)
+                return;
+            if (action->psiIcon() && action->psiIcon()->isScalable())
+                TrayAction::addWithPixmap(d->trayMenu, action, iconSize);
+            else
+                action->addTo(d->trayMenu);
         };
 
-        const QStringList _actions = { "status_online", "status_chat",    "status_away", "status_xa",
-                                       "status_dnd",    "status_offline", "separator",   "menu_options" };
+        const QStringList _actions
+            = { "status_online",       "status_chat", "status_away",      "status_xa",    "status_dnd",
+                "status_offline",      "separator",   "menu_play_sounds", "menu_options", "menu_add_contact",
+#ifdef GROUPCHAT
+                "menu_join_groupchat",
+#endif
+                "menu_new_message" };
         for (const QString &actionName : _actions) {
             addWrappedAction(actionName);
         }
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
         d->trayMenu->addSeparator();
+#endif
         addWrappedAction(QLatin1String("menu_quit"));
     }
-#else
-    }
+#ifdef Q_OS_MACOS
     if (!d->dockMenu) {
         d->dockMenu = new QMenu(this);
         d->dockMenu->addActions(d->statusMenu->actions());
@@ -1217,6 +1325,11 @@ void MainWin::buildTrayMenu()
 void MainWin::setTrayToolTip()
 {
     if (!d->tray) {
+        return;
+    }
+    if (!PsiOptions::instance()->getOption("options.ui.systemtray.show-details").toBool()) {
+        d->ToolTipText = ApplicationInfo::name();
+        d->tray->setToolTip(d->ToolTipText, d->ToolTipText);
         return;
     }
     QString s      = ApplicationInfo::name();
@@ -1243,15 +1356,14 @@ void MainWin::setTrayToolTip()
             istr = "status/chat";
         else if (status == STATUS_INVISIBLE)
             istr = "status/invisible";
-        Tip += QString("<div style='white-space:pre'>") + QString("<%1=\"%2\"> ").arg(imgTag).arg(istr)
+        Tip += QString("<div style='white-space:pre'>") + QString("<%1=\"%2\"> ").arg(imgTag, istr)
             + QString("<b>%1</b>").arg(TextUtil::escape(pa->name())) + "</div>";
         TipPlain += "\n" + pa->name() + " (" + stat.typeString() + ")";
         QString text = stat.status();
         if (!text.isEmpty()) {
             text = clipStatus(text, 40, 1);
             Tip += QString("<div style='white-space:pre'>%1: %2</div>")
-                       .arg(tr("Status Message"))
-                       .arg(TextUtil::escape(text));
+                       .arg(tr("Status Message"), TextUtil::escape(text));
         }
 
         PsiEvent::Ptr e;
@@ -1296,7 +1408,7 @@ void MainWin::setTrayToolTip()
     str += "</qt>";
 
     d->ToolTipText = str;
-    d->tray->setToolTip(s);
+    d->tray->setToolTip(s, str);
 }
 
 void MainWin::doTrayToolTip(QObject *, QPoint p) { PsiToolTip::showText(p, d->ToolTipText); }
@@ -1305,7 +1417,7 @@ void MainWin::decorateButton(int status)
 {
     // update the 'change status' buttons
     QList<IconAction *> l = d->statusGroup->findChildren<IconAction *>();
-    for (IconAction *action : l) {
+    for (IconAction *action : std::as_const(l)) {
         action->setChecked(d->statusActions[action] == status);
     }
 
@@ -1328,7 +1440,7 @@ void MainWin::decorateButton(int status)
 #endif
         d->statusMenu->statusChanged(makeStatus(STATUS_OFFLINE, ""));
 
-        setWindowIcon(PsiIconset::instance()->status(STATUS_OFFLINE).icon());
+        // setWindowIcon(PsiIconset::instance()->status(STATUS_OFFLINE).icon());
     } else {
         d->statusButton->setText(status2txt(status));
         d->statusButton->setIcon(PsiIconset::instance()->statusPtr(status));
@@ -1338,7 +1450,7 @@ void MainWin::decorateButton(int status)
         d->statusMenuMB->statusChanged(makeStatus(status, d->psi->currentStatusMessage()));
 #endif
         d->statusMenu->statusChanged(makeStatus(status, d->psi->currentStatusMessage()));
-        setWindowIcon(PsiIconset::instance()->status(status).icon());
+        // setWindowIcon(PsiIconset::instance()->status(status).icon());
     }
 
     updateTray();
@@ -1351,13 +1463,13 @@ void MainWin::try2tryCloseProgram() { QTimer::singleShot(0, this, SLOT(tryCloseP
 void MainWin::tryCloseProgram()
 {
     if (askQuit()) {
-        closeProgram();
+        emit closeProgram();
     }
 }
 
 void MainWin::closeEvent(QCloseEvent *e)
 {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     trayHide();
     e->accept();
 #else
@@ -1369,6 +1481,11 @@ void MainWin::closeEvent(QCloseEvent *e)
         trayHide();
         e->ignore();
         return;
+    } else if (!quitOnClose) { // Minimize window to taskbar if there is no trayicon and quit-on-close option is
+                               // disabled
+        setWindowState(windowState() | Qt::WindowMinimized);
+        e->ignore();
+        return;
     }
 
     if (!askQuit()) {
@@ -1376,7 +1493,7 @@ void MainWin::closeEvent(QCloseEvent *e)
         return;
     }
 
-    closeProgram();
+    emit closeProgram();
 
     e->accept();
 #endif
@@ -1384,6 +1501,8 @@ void MainWin::closeEvent(QCloseEvent *e)
 
 void MainWin::changeEvent(QEvent *event)
 {
+    AdvancedWidget<QMainWindow>::changeEvent(event);
+
 #ifdef Q_OS_WIN
     if (event->type() == QEvent::ActivationChange
         && PsiOptions::instance()->getOption("options.ui.systemtray.enable").toBool()
@@ -1408,7 +1527,7 @@ void MainWin::changeEvent(QEvent *event)
 
 void MainWin::keyPressEvent(QKeyEvent *e)
 {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     bool allowed = true;
 #else
     bool allowed = d->tray != nullptr;
@@ -1418,7 +1537,7 @@ void MainWin::keyPressEvent(QKeyEvent *e)
     if (e->key() == Qt::Key_Escape) {
         closekey = true;
     }
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     else if (e->key() == Qt::Key_W && e->modifiers() & Qt::ControlModifier) {
         closekey = true;
     }
@@ -1432,7 +1551,11 @@ void MainWin::keyPressEvent(QKeyEvent *e)
     QWidget::keyPressEvent(e);
 }
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 void MainWin::enterEvent(QEvent *e)
+#else
+void MainWin::enterEvent(QEnterEvent *e)
+#endif
 {
     if (d->hideTimer)
         d->hideTimer->stop();
@@ -1496,7 +1619,7 @@ void MainWin::optionsUpdate()
     d->lastStatus = -2;
     decorateButton(status);
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     if (!PsiOptions::instance()->getOption("options.ui.contactlist.show-menubar").toBool()) {
         mainMenuBar()->hide();
     } else {
@@ -1530,9 +1653,10 @@ void MainWin::toggleVisible(bool fromTray)
         }
 #elif defined(HAVE_X11)
         Q_UNUSED(fromTray);
-        if (QX11Info::isPlatformX11()) {
+        auto x11 = X11WindowSystem::instance();
+        if (x11->isValid()) {
             hidden = isHidden()
-                || X11WindowSystem::instance()->isWindowObscured(
+                || x11->isWindowObscured(
                     this, PsiOptions::instance()->getOption("options.ui.contactlist.always-on-top").toBool());
         } else {
             hidden = isHidden() || !isActiveWindow();
@@ -1564,7 +1688,9 @@ void MainWin::trayClicked(const QPoint &, int button)
     }
 #endif
 
-    if (button == Qt::MiddleButton) {
+    if (button == Qt::MiddleButton
+        || (button == Qt::LeftButton && d->nextAmount > 0
+            && PsiOptions::instance()->getOption("options.ui.systemtray.open-event-on-single-click").toBool())) {
         doRecvNextEvent();
         return;
     }
@@ -1620,12 +1746,20 @@ void MainWin::updateReadNext(PsiIcon *anim, int amount)
 
     if (d->nextAmount <= 0) {
         d->eventNotifier->hide();
-        d->eventNotifier->setMessage("");
+        d->eventNotifier->setText("");
+        d->eventNotifier->setPsiIcon("");
+#ifdef USE_TASKBARNOTIFIER
+        if (!d->asTool && d->taskBarNotifier->isActive())
+            d->taskBarNotifier->removeIconCountCaption();
+#endif
     } else {
-        d->eventNotifier->setMessage(QString("<b>") + numEventsString(d->nextAmount) + "</b>");
+        d->eventNotifier->setPsiIcon(anim);
+        d->eventNotifier->setText(QString("<b>") + numEventsString(d->nextAmount) + "</b>");
         d->eventNotifier->show();
-        // make sure it shows
-        // qApp->processEvents();
+#ifdef USE_TASKBARNOTIFIER
+        if (!d->asTool)
+            d->taskBarNotifier->setIconCountCaption(d->nextAmount);
+#endif
     }
 
     updateTray();
@@ -1649,38 +1783,63 @@ QString MainWin::numEventsString(int x) const
 
 void MainWin::updateTray()
 {
-    if (!d->tray) {
-        return;
+#ifdef Q_OS_MACOS
+    // The Dock remains available when the optional system tray icon is disabled.
+    int badge = d->psi->contactList()->queueCount();
+#ifdef GROUPCHAT
+    if (PsiOptions::instance()->getOption("options.ui.notifications.dock-all-groupchat-messages").toBool()) {
+        for (PsiAccount *account : d->psi->contactList()->enabledAccounts()) {
+            const auto queued = account->eventQueue()->groupChatCounts();
+            for (GCMainDlg *room : account->findAllDialogs<GCMainDlg *>())
+                badge += MacDock::additionalRoomMessages(room->unreadIncomingCount(), queued.value(room->jid().bare()));
+        }
     }
+#endif
+    MacDock::overlay(badge ? QString::number(badge) : QString());
+#endif
 
-    if (d->nextAmount > 0) {
-        d->tray->setAlert(d->nextAnim);
-    } else if (d->lastStatus == -1) {
-        d->tray->setAlert(IconsetFactory::iconPtr("psi/connect"));
-    } else {
-        auto           status = d->lastStatus;
-        const PsiIcon *icon   = nullptr;
-        if (status == STATUS_ONLINE) {
-            auto d = QDateTime::currentDateTime();
-            if ((d.date().month() == 12 && d.date().day() >= 24) || (d.date().month() == 1 && d.date().day() <= 7)) {
-                icon = IconsetFactory::iconPtr(QLatin1String("status/online-christmas"));
+    if (!d->tray)
+        return;
+
+    bool unreadMuc = false;
+#ifdef GROUPCHAT
+    // A MUC remains unread until its incoming tail has actually been viewed,
+    // even if opening the tab cleared the old pending/title counter.
+    for (PsiAccount *account : d->psi->contactList()->enabledAccounts()) {
+        for (GCMainDlg *room : account->findAllDialogs<GCMainDlg *>()) {
+            if (room->hasUnreadIncoming()) {
+                unreadMuc = true;
+                break;
             }
         }
-        d->tray->setIcon(icon ? icon : PsiIconset::instance()->statusPtr(d->lastStatus));
+        if (unreadMuc)
+            break;
+    }
+#endif
+
+    const PsiIcon *icon = nullptr;
+    if (d->lastStatus == -1) {
+        icon = IconsetFactory::iconPtr("psi/connect");
+    } else {
+        const auto status = d->lastStatus;
+        if (status == STATUS_ONLINE) {
+            const auto date = QDateTime::currentDateTime().date();
+            if ((date.month() == 12 && date.day() >= 24) || (date.month() == 1 && date.day() <= 7))
+                icon = IconsetFactory::iconPtr(QLatin1String("status/online-christmas"));
+        }
+        if (!icon)
+            icon = PsiIconset::instance()->statusPtr(status);
     }
 
+    // The old AlertIcon overlays a paper-message glyph. Keep the real status
+    // icon intact and use exactly one MatterLeast-style badge instead.
+    d->tray->setIcon(icon);
+    d->tray->setBadge(d->nextAmount, unreadMuc);
     buildTrayMenu();
     d->tray->setContextMenu(d->trayMenu);
 }
 
 void MainWin::doRecvNextEvent() { emit recvNextEvent(); }
-
-void MainWin::statusClicked(int x)
-{
-    if (x == Qt::MiddleButton) {
-        emit recvNextEvent();
-    }
-}
 
 PsiTrayIcon *MainWin::psiTrayIcon() { return d->tray; }
 
@@ -1799,7 +1958,7 @@ void MainWin::searchTextEntered(QString const &text)
     }
 }
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 void MainWin::setWindowIcon(const QIcon &) { }
 #else
 void MainWin::setWindowIcon(const QIcon &p) { QMainWindow::setWindowIcon(p); }
@@ -1917,4 +2076,4 @@ void MainWin::resizeEvent(QResizeEvent *e)
     }
 }
 
-//#endif
+// #endif

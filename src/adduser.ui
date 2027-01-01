@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>566</width>
-    <height>375</height>
+    <width>800</width>
+    <height>600</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -48,6 +48,12 @@ p, li { white-space: pre-wrap; }
      <property name="margin">
       <number>0</number>
      </property>
+     <item>
+      <widget class="AccountLabel" name="lb_ident">
+       <property name="textFormat"><enum>Qt::PlainText</enum></property>
+       <property name="wordWrap"><bool>true</bool></property>
+      </widget>
+     </item>
      <item>
       <widget class="QWidget" name="w_serviceTranslation" native="true">
        <layout class="QVBoxLayout" name="verticalLayout">
@@ -286,24 +292,17 @@ p, li { white-space: pre-wrap; }
         <spacer name="Spacer2">
          <property name="orientation">
           <enum>Qt::Horizontal</enum>
-         </property>
+       </property>
          <property name="sizeType">
           <enum>QSizePolicy::Expanding</enum>
-         </property>
+       </property>
          <property name="sizeHint" stdset="0">
           <size>
            <width>140</width>
            <height>20</height>
           </size>
-         </property>
+       </property>
         </spacer>
-       </item>
-       <item>
-        <widget class="IconButton" name="pb_close" native="true">
-         <property name="text" stdset="0">
-          <string>&amp;Close</string>
-         </property>
-        </widget>
        </item>
        <item>
         <widget class="IconButton" name="pb_add" native="true">
@@ -321,6 +320,13 @@ p, li { white-space: pre-wrap; }
          </property>
         </widget>
        </item>
+       <item>
+        <widget class="IconButton" name="pb_close" native="true">
+         <property name="text" stdset="0">
+          <string>&amp;Cancel</string>
+         </property>
+        </widget>
+       </item>
       </layout>
      </item>
     </layout>
@@ -329,6 +335,11 @@ p, li { white-space: pre-wrap; }
  </widget>
  <layoutdefault spacing="6" margin="11"/>
  <customwidgets>
+  <customwidget>
+   <class>AccountLabel</class>
+   <extends>QLabel</extends>
+   <header>accountlabel.h</header>
+  </customwidget>
   <customwidget>
    <class>BusyWidget</class>
    <extends></extends>

@@ -26,8 +26,18 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QTextStream>
+#include <QUrl>
+
+#if defined(Q_OS_LINUX) && defined(USE_DBUS)
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#endif
 
 #include <sys/types.h>
 #ifdef Q_OS_WIN
@@ -99,7 +109,7 @@ QStringList FileUtil::getOpenFileNames(QWidget *parent, const QString &caption, 
         QStringList result;
         QStringList fileNames
             = QFileDialog::getOpenFileNames(parent, caption, lastUsedOpenPath(), filter, selectedFilter);
-        for (const QString &fileName : fileNames) {
+        for (const QString &fileName : std::as_const(fileNames)) {
             QFileInfo fi(fileName);
             if (!fi.exists()) {
                 QMessageBox::information(parent, tr("Error"), tr("The file specified does not exist."));
@@ -115,16 +125,24 @@ QStringList FileUtil::getOpenFileNames(QWidget *parent, const QString &caption, 
 QString FileUtil::getSaveFileName(QWidget *parent, const QString &caption, const QString &defaultFileName,
                                   const QString &filter, QString *selectedFilter)
 {
-    if (lastUsedSavePath().isEmpty()) {
-        if (!lastUsedOpenPath().isEmpty()) {
-            setLastUsedSavePath(lastUsedOpenPath());
-        } else {
-            setLastUsedSavePath(QDir::homePath());
+    const auto dir = QDir(saveDialogDirectory(false)).filePath(defaultFileName);
+    const auto suffix = QFileInfo(defaultFileName).suffix();
+    QString fileName;
+    if (filter.isEmpty() && !suffix.isEmpty()) {
+        // Apply the suggested suffix before Qt asks about overwriting the
+        // destination. An explicit extension entered by the user still wins.
+        QPointer<QFileDialog> dialog = new QFileDialog(parent, caption, dir);
+        dialog->setAcceptMode(QFileDialog::AcceptSave);
+        dialog->setDefaultSuffix(suffix);
+        if (dialog->exec() == QDialog::Accepted && dialog) {
+            fileName = dialog->selectedFiles().value(0);
+            if (selectedFilter)
+                *selectedFilter = dialog->selectedNameFilter();
         }
+        delete dialog.data();
+    } else {
+        fileName = QFileDialog::getSaveFileName(parent, caption, dir, filter, selectedFilter);
     }
-
-    QString dir      = QDir(lastUsedSavePath()).filePath(defaultFileName);
-    QString fileName = QFileDialog::getSaveFileName(parent, caption, dir, filter, selectedFilter);
     if (!fileName.isEmpty()) {
         QFileInfo fi(fileName);
         if (QDir(fi.path()).exists()) {
@@ -136,31 +154,20 @@ QString FileUtil::getSaveFileName(QWidget *parent, const QString &caption, const
     return QString();
 }
 
-QString FileUtil::getSaveDirName(QWidget *parent, const QString &caption)
+QString FileUtil::saveDialogDirectory(bool directoryOnly)
 {
-    if (lastUsedSavePath().isEmpty()) {
-        if (!lastUsedOpenPath().isEmpty()) {
-            setLastUsedSavePath(lastUsedOpenPath());
-        } else {
-            setLastUsedSavePath(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
-        }
-    }
-
-    QString dirName = QFileDialog::getExistingDirectory(parent, caption, lastUsedSavePath());
-
-    if (!dirName.isEmpty()) {
-        if (QDir(dirName).exists()) {
-            setLastUsedSavePath(dirName);
-            return dirName;
-        }
-    }
-
-    return QString();
+    const auto saved = lastUsedSavePath();
+    if (!saved.isEmpty())
+        return saved;
+    const auto opened = lastUsedOpenPath();
+    if (!opened.isEmpty())
+        return opened;
+    return directoryOnly ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) : QDir::homePath();
 }
 
 QString FileUtil::getImageFileName(QWidget *parent, QString caption)
 {
-    // double extenstions because of QTBUG-51712
+    // double extensions because of QTBUG-51712
     return FileUtil::getOpenFileName(parent, caption.isEmpty() ? tr("Choose a file") : caption,
                                      tr("Images (*.png *.xpm *.jpg *.jpeg *.webp *.PNG *.XPM *.JPG *.JPEG *.WEBP)"));
 }
@@ -194,7 +201,7 @@ QString FileUtil::mimeToFileExt(const QString &mime)
 
 QString FileUtil::cleanFileName(const QString &s)
 {
-    //#ifdef Q_OS_WIN
+    // #ifdef Q_OS_WIN
     QString badchars = "\\/|?*:\"<>";
     QString str;
     str.reserve(s.size());
@@ -207,9 +214,9 @@ QString FileUtil::cleanFileName(const QString &s)
     if (str.isEmpty())
         str = "unnamed";
     return str;
-    //#else
-    //    return s;
-    //#endif
+    // #else
+    //     return s;
+    // #endif
 }
 
 void FileUtil::openFolder(const QString &path)
@@ -217,28 +224,41 @@ void FileUtil::openFolder(const QString &path)
 #if defined(Q_OS_WIN)
     QProcess::startDetached("explorer.exe",
                             QStringList() << QLatin1String("/select,") << QDir::toNativeSeparators(path));
-#elif defined(Q_OS_MAC)
-    QProcess::execute("/usr/bin/osascript",
-                      QStringList() << "-e"
-                                    << QString("tell application \"Finder\" to reveal POSIX file \"%1\"").arg(path));
-    QProcess::execute("/usr/bin/osascript",
-                      QStringList() << "-e"
-                                    << "tell application \"Finder\" to activate");
+#elif defined(Q_OS_MACOS)
+    QProcess::startDetached("/usr/bin/open", QStringList() << "-R" << path);
 #else
-    // we cannot select a file here, because no file browser really supports it...
     const QFileInfo fileInfo(path);
-    QProcess::startDetached("xdg-open", QStringList(fileInfo.path()));
+    const QString   folder = fileInfo.absolutePath();
+#if defined(Q_OS_LINUX) && defined(USE_DBUS)
+    // FileManager1 is implemented by common Linux file managers (e.g.
+    // Nautilus, Dolphin, Thunar). ShowItems reveals the file rather than
+    // merely opening its containing directory. Fall back if unsupported.
+    const auto bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        auto message = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.FileManager1"),
+                                                      QStringLiteral("/org/freedesktop/FileManager1"),
+                                                      QStringLiteral("org.freedesktop.FileManager1"),
+                                                      QStringLiteral("ShowItems"));
+        message << QStringList { QUrl::fromLocalFile(fileInfo.absoluteFilePath()).toString(QUrl::FullyEncoded) }
+                << QString();
+        auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(message));
+        QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [watcher, folder] {
+            QDBusPendingReply<> reply = *watcher;
+            if (reply.isError())
+                QProcess::startDetached(QStringLiteral("xdg-open"), QStringList { folder });
+            watcher->deleteLater();
+        });
+        return;
+    }
+#endif
+    QProcess::startDetached(QStringLiteral("xdg-open"), QStringList { folder });
 #endif
     // printf("item open dest: [%s]\n", path.latin1());
 }
 
 void FileUtil::setModificationTime(const QString &filename, const QDateTime &mtime)
 {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 8, 0)
     qint64 secs = mtime.toSecsSinceEpoch();
-#else
-    qint64 secs = mtime.toTime_t();
-#endif
 #ifdef Q_OS_WIN
     _utimbuf t;
     t.actime  = secs;
@@ -250,4 +270,45 @@ void FileUtil::setModificationTime(const QString &filename, const QDateTime &mti
     t.modtime = secs;
     utime(filename.toLocal8Bit().data(), &t);
 #endif
+}
+
+QString FileUtil::readFileText(const QString &filename)
+{
+    QFile f(filename);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return "";
+    }
+    QString     text;
+    QTextStream in(&f);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    in.setEncoding(QStringConverter::Utf8);
+#else
+    in.setCodec("UTF-8");
+#endif
+    while (!in.atEnd()) {
+        text += in.readLine() + '\n';
+    }
+    f.close();
+    return text;
+}
+
+QStringList FileUtil::readFileLines(const QString &filename)
+{
+    QStringList lines;
+    QFile       f(filename);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return lines;
+    }
+    QString     text;
+    QTextStream in(&f);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    in.setEncoding(QStringConverter::Utf8);
+#else
+    in.setCodec("UTF-8");
+#endif
+    while (!in.atEnd()) {
+        lines << in.readLine();
+    }
+    f.close();
+    return lines;
 }

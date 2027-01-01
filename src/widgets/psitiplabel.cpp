@@ -1,6 +1,7 @@
 #include "psitiplabel.h"
 
 #include "common.h"
+#include "coloropt.h"
 #include "psioptions.h"
 #include "psirichtext.h"
 
@@ -18,11 +19,13 @@ PsiTipLabel *PsiTipLabel::instance_ = nullptr;
 
 PsiTipLabel *PsiTipLabel::instance() { return instance_; }
 
-PsiTipLabel::PsiTipLabel(QWidget *parent) :
-    QFrame(parent, Qt::ToolTip), doc(nullptr), isRichText(true), margin(5), enableColoring_(true)
+PsiTipLabel::PsiTipLabel(QWidget *parent, bool managed) :
+    QFrame(parent, Qt::ToolTip), doc(nullptr), isRichText(true), margin(5), enableColoring_(true), managed_(managed)
 {
-    delete instance_;
-    instance_ = this;
+    if (managed_) {
+        delete instance_;
+        instance_ = this;
+    }
 }
 
 void PsiTipLabel::init(const QString &text)
@@ -30,17 +33,19 @@ void PsiTipLabel::init(const QString &text)
     setText(text);
     initUi();
     resize(sizeHint());
-    qApp->installEventFilter(this);
-    startHideTimer();
+    if (managed_) {
+        qApp->installEventFilter(this);
+        startHideTimer();
+    }
     setWindowOpacity(style()->styleHint(QStyle::SH_ToolTipLabel_Opacity, nullptr, this) / 255.0);
     setForegroundRole(QPalette::ToolTipText);
     setBackgroundRole(QPalette::ToolTipBase);
     setPalette(QToolTip::palette());
 
-    enableColoring_ = PsiOptions::instance()->getOption("options.ui.look.colors.tooltip.enable").toBool();
+    enableColoring_ = PsiOptions::instance()->getOption(ColorOpt::optionPath(QStringLiteral("options.ui.look.colors.tooltip.enable"))).toBool();
     if (enableColoring_) {
-        QColor textColor(PsiOptions::instance()->getOption("options.ui.look.colors.tooltip.text").toString());
-        QColor baseColor(PsiOptions::instance()->getOption("options.ui.look.colors.tooltip.background").toString());
+        QColor textColor = ColorOpt::instance()->color("options.ui.look.colors.tooltip.text");
+        QColor baseColor = ColorOpt::instance()->color("options.ui.look.colors.tooltip.background");
         if (textColor.isValid() && baseColor.isValid() && textColor != baseColor) { // looks fine
             QPalette palette(QToolTip::palette());
             palette.setColor(QPalette::ToolTipText, textColor);
@@ -76,7 +81,7 @@ void PsiTipLabel::setText(const QString &text)
 void PsiTipLabel::initUi()
 {
     margin = 1 + style()->pixelMetric(QStyle::PM_ToolTipLabelFrameWidth, nullptr, this);
-    setFrameStyle(QFrame::NoFrame);
+    setFrameShape(QFrame::NoFrame);
 
     doc             = new QTextDocument(this);
     QTextOption opt = doc->defaultTextOption();
@@ -164,7 +169,7 @@ void PsiTipLabel::paintEvent(QPaintEvent *)
 {
     QStylePainter     p(this);
     QStyleOptionFrame opt;
-    opt.init(this);
+    opt.initFrom(this);
     if (enableColoring_) {
         p.drawPrimitive(QStyle::PE_Frame, opt);
     } else {
@@ -197,7 +202,11 @@ void PsiTipLabel::paintEvent(QPaintEvent *)
     painter.restore();
 }
 
-PsiTipLabel::~PsiTipLabel() { instance_ = nullptr; }
+PsiTipLabel::~PsiTipLabel()
+{
+    if (instance_ == this)
+        instance_ = nullptr;
+}
 
 void PsiTipLabel::hideTip()
 {
@@ -206,7 +215,16 @@ void PsiTipLabel::hideTip()
     deleteTimer.start(250, this);
 }
 
-void PsiTipLabel::enterEvent(QEvent *) { hideTip(); }
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+void PsiTipLabel::enterEvent(QEvent *e)
+#else
+void PsiTipLabel::enterEvent(QEnterEvent *e)
+#endif
+{
+    Q_UNUSED(e);
+    if (managed_)
+        hideTip();
+}
 
 void PsiTipLabel::timerEvent(QTimerEvent *e)
 {

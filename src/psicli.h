@@ -7,6 +7,9 @@
 #include <QApplication>
 #include <QFileInfo>
 #include <QMessageBox>
+#ifdef Q_OS_MACOS
+#include <QSslSocket>
+#endif
 
 class PsiCli : public SimpleCli {
     Q_OBJECT
@@ -18,6 +21,8 @@ public:
                        "Otherwise, open new instance using this profile "
                        "(unless used together with --remote).",
                        "do not translate --remote"));
+
+        defineSwitch("receive-next-event", tr("Receive next pending event."));
 
         defineSwitch("remote",
                      tr("Force remote-control mode. "
@@ -43,6 +48,8 @@ public:
         defineParam("status-message", tr("MSG", "translate in UPPER_CASE with no spaces"),
                     tr("Set status message. Must be used together with --status.", "do not translate --status"));
 
+        defineSwitch("quit", tr("Quit the application"));
+
         defineSwitch("help", tr("Show this help message and exit."));
         defineAlias("h", "help");
         defineAlias("?", "help");
@@ -60,7 +67,7 @@ public:
                   .replace('\t', ' '); // non-breakable space ;)
 
         output += '\n';
-        output += tr("Psi is a cross-platform XMPP client aimed at experienced users.");
+        output += tr("Psi is a cross-platform XMPP client designed for experienced users.");
         output += "\n\n";
         output += tr("Options:");
         output += '\n';
@@ -72,8 +79,14 @@ public:
 
     void showVersion()
     {
-        show(QString("%1 %2\nQt %3\n").arg(ApplicationInfo::name()).arg(ApplicationInfo::version()).arg(qVersion())
-             + QString(tr("Compiled with Qt %1", "%1 will contain Qt version number")).arg(QT_VERSION_STR));
+        QString info = QString("%1 %2\nQt %3\n").arg(ApplicationInfo::name()).arg(ApplicationInfo::version(), qVersion())
+            + QString(tr("Compiled with Qt %1", "%1 will contain Qt version number")).arg(QT_VERSION_STR);
+#ifdef Q_OS_MACOS
+        info += QStringLiteral("\nQt TLS backend: %1\nQt TLS runtime: %2\nQt TLS 1.3 supported: %3")
+                    .arg(QSslSocket::activeBackend(), QSslSocket::sslLibraryVersionString(),
+                         QSslSocket::isProtocolSupported(QSsl::TlsV1_3) ? QStringLiteral("yes") : QStringLiteral("no"));
+#endif
+        show(info);
     }
 
     void show(const QString &text)

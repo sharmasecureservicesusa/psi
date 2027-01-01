@@ -12,7 +12,7 @@
  * GNU General Public License for more details.
  *
  * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  *
  */
 
@@ -33,7 +33,7 @@ public:
     /** Constructs an MCmdTabCompletion for getting completions from mini command
      * manager \a mgr.
      */
-    MCmdTabCompletion(MCmdManagerIface *mgr) : mgr_(mgr) {};
+    MCmdTabCompletion(MCmdManagerIface *mgr) : mgr_(mgr) { };
 
 protected:
     virtual void        setup(QString str, int pos, int &start, int &end);

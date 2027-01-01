@@ -5,6 +5,7 @@
 
 #include <QAction>
 #include <QCoreApplication>
+#include <QWidget>
 
 /**
  * \brief The Construtor of the Shortcutmanager
@@ -87,10 +88,11 @@ QList<QKeySequence> ShortcutManager::shortcuts(const QString &name)
 QList<QKeySequence> ShortcutManager::readShortcutsFromOptions(const QString &name, const PsiOptions *options)
 {
     QList<QKeySequence> list;
-    QVariant            variant = options->getOption(QString("options.shortcuts.%1").arg(name));
+    QVariant            variant = options->getOption(QStringLiteral("options.shortcuts.%1").arg(name), QVariantList());
     QString             type    = variant.typeName();
     if (type == "QVariantList") {
-        for (QVariant variant : variant.toList()) {
+        const auto &variants = variant.toList();
+        for (const QVariant &variant : variants) {
             QKeySequence k = variant.value<QKeySequence>();
             if (!k.isEmpty() && !list.contains(k))
                 list += k;
@@ -126,11 +128,12 @@ void ShortcutManager::connect(const QString &path, QObject *parent, const char *
             act->setShortcuts(shortcuts);
             act->setShortcutContext(appWide ? Qt::ApplicationShortcut : Qt::WindowShortcut);
             if (parent->isWidgetType())
-                static_cast<QWidget *>(parent)->addAction(act);
+                qobject_cast<QWidget *>(parent)->addAction(act);
             parent->connect(act, SIGNAL(triggered()), slot);
         }
     } else {
-        for (QKeySequence sequence : ShortcutManager::instance()->shortcuts(path)) {
+        const auto &sequences = ShortcutManager::instance()->shortcuts(path);
+        for (const QKeySequence &sequence : sequences) {
             if (!sequence.isEmpty()) {
                 GlobalShortcutManager::instance()->connect(sequence, parent, slot);
             }

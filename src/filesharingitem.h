@@ -19,14 +19,20 @@
 
 #pragma once
 
-#include "xmpp_hash.h"
-#include "xmpp_reference.h"
+#include "filesharingdownloader.h"
+#include "filesharingpublication.h"
+#include "iris/jingle-ft.h"
+#include "iris/xmpp_hash.h"
+#include "iris/xmpp_reference.h"
+#include "mediachunktypes.h"
 
 #include <QDateTime>
 #include <QObject>
+#include <QPointer>
+#include <functional>
 
 class FileCacheItem;
-class FileShareDownloader;
+class FileSharingChunkSource;
 class FileSharingManager;
 class PsiAccount;
 
@@ -36,32 +42,18 @@ class MediaSharing;
 class Reference;
 }
 
+class QUrl;
+
 class FileSharingItem : public QObject {
     Q_OBJECT
 
 public:
-    enum class SourceType { // from lowest priority to highest
-        None,
-        BOB,
-        FTP,
-        Jingle,
-        HTTP
-    };
-
     enum class FileType : char {
-        RemoteFile, // not yet downloaded
-        LocalLink,  // an unmanager by cache local file
-        TempFile,   // a temporary file supposed to be eventually moved to the cache
-        LocalFile   // cached local file
+        RemoteFile,   // not yet downloaded
+        ExternalFile, // a local original whose bytes are not owned by the cache
+        TempFile,     // a temporary file supposed to be eventually moved to the cache
+        LocalFile     // cached local file
     };
-
-    enum Flag {
-        HttpFinished    = 0x1,
-        JingleFinished  = 0x2,
-        PublishNotified = 0x4,
-        SizeKnown       = 0x8,
-    };
-    Q_DECLARE_FLAGS(Flags, Flag)
 
     using HashSums = QList<XMPP::Hash>;
 
@@ -73,71 +65,104 @@ public:
                     FileSharingManager *manager);
     ~FileSharingItem();
 
-    QIcon                     thumbnail(const QSize &size) const;
-    QImage                    preview(const QSize &maxSize) const;
-    QString                   displayName() const;
-    QString                   fileName() const;
-    inline const QString &    mimeType() const { return _mimeType; }
-    inline const HashSums &   sums() const { return _sums; }
-    inline QVariantMap        metaData() const { return _metaData; }
-    inline qint64             fileSize() const { return _fileSize; }
-    inline bool               isSizeKnown() const { return bool(_flags & SizeKnown); }
-    inline const QStringList &uris() const { return _uris; }
+    QIcon                               thumbnail(const QSize &size) const;
+    QImage                              preview(const QSize &maxSize) const;
+    void                                setVideoThumbnailJpeg(QByteArray jpeg);
+    QString                             displayName() const;
+    QString                             fileName() const;
+    QString                             localFilePath() const;
+    inline const QString               &mimeType() const { return _mimeType; }
+    inline const HashSums              &sums() const { return _sums; }
+    // An OOB-only URL has an address identity, not a content checksum.
+    bool isUrlOnly() const { return _urlOnly; }
+    inline QVariantMap                  metaData() const { return _metaData; }
+    inline std::optional<std::uint64_t> fileSize() const { return _fileSize; }
+    inline const QStringList           &uris() const { return _uris; }
+    XMPP::Jingle::FileTransfer::File    fileMetadata() const;
 
     // reborn flag updates ttl for the item
-    FileCacheItem *          cache(bool reborn = false) const;
+    FileCacheItem           *cache(bool reborn = false) const;
     inline bool              isCached() const { return cache() != nullptr; }
-    PsiAccount *             account() const;
+    PsiAccount              *account() const;
+    MediaChunkError          downloadError() const { return _downloadError; }
     inline const QStringList log() const { return _log; }
 
-    XMPP::Reference toReference(const XMPP::Jid &selfJid) const;
-    void            publish(const XMPP::Jid &myJid);
-    inline bool     isPublished() const { return _flags & HttpFinished && _flags & JingleFinished; }
+    XMPP::Reference toReference() const;
+    using PublicationMode = FileSharingPublication::Mode;
+    using PublicationCompletion = std::function<void(const XMPP::Reference &, const QString &)>;
+    // An encrypted attempt returns its own reference. Its key material must
+    // be delivered through an end-to-end encrypted message, never the unprotected source cache.
+    void publish(const XMPP::Jid &myJid, PublicationMode mode, QObject *receiver,
+                 PublicationCompletion finished, std::function<void(size_t)> progress = {},
+                 const XMPP::Jid &omemoRecipient = {}, bool omemoRoom = false);
 
     /**
-     * @brief FileSharingItem::download starts downloading SIMS
-     * @param isRanged - where it's a ranged request
-     * @param start    - range start
-     * @param size     - range end
-     * @return downloader object
-     *
-     * It's responsibility of the caller to delete downloader when it's done, or one can call setSelfDelete(true)
+     * Creates a download job from the current file metadata and sources.
+     * Whole-file requests promote validated bytes into the cache. Ranged requests
+     * leave storage to the caller. Delete the returned downloader when done, or
+     * call setSelfDelete(true).
      */
-    FileShareDownloader *download(bool isRanged = false, qint64 start = 0, qint64 size = 0);
-
-    // accept public internet uri and returns it's type
-    static SourceType  sourceType(const QString &uri);
-    static QStringList sortSourcesByPriority(const QStringList &uris);
+    FileShareDownloader *download(std::optional<FileShareDownloader::Range> range           = {},
+                                  const QString                            &preferredSource = {});
 
     QUrl simpleSource() const;
 
+    // The type and size of a URL-only file, asked from its server once with a
+    // HEAD request; remoteChecked() tells when the answer is in.
+    void checkRemote();
+    bool isRemoteChecked() const { return _remoteCheck == RemoteCheck::Done; }
+    // Downloads into the cache what is known to fit within limit: by its
+    // declared size or, for URL-only files, by checkRemote(). The transfer
+    // stops if the file turns out larger. Without a known size nothing is
+    // downloaded, and after a failure nothing is tried again unasked.
+    void autoDownload(quint64 limit);
+    // Whether autoDownload(limit) brings, or may still bring, the file into the cache.
+    bool downloadsItself(quint64 limit) const;
+
 private:
-    bool initFromCache(FileCacheItem *cache = nullptr);
+    friend class FileSharingManager;
+    friend class FileSharingChunkSource;
+    FileSharingItem(const QUrl &url, const XMPP::Hash &identity, PsiAccount *acc, FileSharingManager *manager,
+                    const QString &description);
+    void                             mergeSources(const XMPP::MediaSharing &, const XMPP::Jid &);
+    bool                             savePublishedFile();
+    XMPP::Jingle::FileTransfer::File fileInfo(bool publishThumbnail = true) const;
+    QPointer<FileSharingPublication> _legacyPublication;
+    bool                             _urlOnly = false;
+    enum class RemoteCheck { NotStarted, Running, Done };
+    RemoteCheck                      _remoteCheck      = RemoteCheck::NotStarted;
+    quint64                          _pendingAutoLimit = 0; // autoDownload() waiting for checkRemote()
+    bool                             _autoDownloading  = false;
+    bool                             _autoFailed       = false;
+    bool                             initPublication(const HashSums &hashes);
+    bool                             initFromCache(FileCacheItem *cache = nullptr);
 
 signals:
-    void publishFinished();
-    void publishProgress(size_t transferredBytes);
     void downloadFinished();
+    void remoteChecked();
     void logChanged();
+    void publicationPrepared();
+    void hashingProgress(int percent); // -1 restores transfer progress
 
 private:
-    PsiAccount *         _acc        = nullptr;
-    FileSharingManager * _manager    = nullptr;
-    FileShareDownloader *_downloader = nullptr;
-    FileType             _fileType;
-    Flags                _flags;
-    qint64               _fileSize = 0;
-    QDateTime            _modifyTime; // utc
-    QStringList          _uris;
-    QString              _fileName; // file name with path
-    HashSums             _sums;
-    QString              _mimeType;
-    QString              _description;
-    QVariantMap          _metaData;
-    QStringList          _log;
-    QList<XMPP::Jid>     _jids;
+    QPointer<PsiAccount> _acc;
+    FileSharingManager  *_manager = nullptr;
+    FileType                     _fileType;
+    std::optional<std::uint64_t> _fileSize;
+    QDateTime                    _modifyTime; // utc
+    QStringList                  _uris;
+    QString                      _fileName; // file name with path
+    QString                          _displayName; // display name, independent of physical cache placement
+    HashSums                     _sums;
+    QString                      _mimeType;
+    QString                      _description;
+    QByteArray                   _videoThumbnailJpeg; // Tiny outgoing JPEG, also advertised via BoB.
+    QVariantMap                  _metaData;
+    QStringList                  _log;
+    QList<XMPP::Jid>             _jids;
+    XMPP::Jingle::FileTransfer::File _receivedMetadata;
+    mutable QString                  _rangeSource; // Stable storage identity, independent of announcement hash order.
+    mutable bool                     _rangeConfigured = false;
+    MediaChunkError                  _downloadError;
+    QPointer<FileSharingChunkSource> _chunkSource; // owned QObject child
 };
-
-Q_DECLARE_OPERATORS_FOR_FLAGS(FileSharingItem::Flags)
-
-// Q_DECLARE_METATYPE(FileSharingItem::Ptr)

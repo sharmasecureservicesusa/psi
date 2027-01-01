@@ -1,659 +1,1045 @@
 /*
+ * avcall.cpp - Psi call UI facade for Iris-native Jingle RTP
  * Copyright (C) 2009  Barracuda Networks, Inc.
+ * Copyright (C) 2026  Psi Project
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 2 of the License, or
  * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- *
  */
 
 #include "avcall.h"
+#include "avcallaudiodirection.h"
 
 #include "../psimedia/psimedia.h"
-#include "applicationinfo.h"
-#include "jingle-ice.h"
-#include "jinglertp.h"
+#include "avcallpolicy.h"
 #include "mediadevicewatcher.h"
 #include "psiaccount.h"
-#include "psioptions.h"
-#include "xmpp_client.h"
-#include "xmpp_jid.h"
-#ifdef PSI_PLUGINS
-#include "pluginmanager.h"
-#endif
+#include "psiencryptioncontroller.h"
+#include "psimediajingle.h"
 
-#include <QCoreApplication>
-#include <QDir>
-#include <QLibrary>
+#include <iris/dtls.h>
+#include <iris/jingle-ice.h>
+#include <iris/jingle-rtp-description.h>
+#include <iris/jingle-session.h>
+#include <iris/xmpp-im/jingle-rtp.h>
+#include <iris/xmpp-im/xmpp_jinglemessage.h>
+#include <iris/xmpp_client.h>
+#include <iris/xmpp_message.h>
+
+#include <QHash>
+#include <QHostAddress>
+#include <QPointer>
 #include <QtCrypto>
-#include <cstdio>
-#include <cstdlib>
 
-// threaded mode is unstable. Enable it at your own risk.
-// most likely moveToThread below has to be handled carefully to call changeThread of Ice176
-//#define USE_THREAD
+#include <algorithm>
+#include <memory>
+#include <utility>
+
+namespace Jingle = XMPP::Jingle;
+namespace RTP    = XMPP::Jingle::RTP;
+namespace ICE    = XMPP::Jingle::ICE;
 
 static MediaConfiguration *g_config = new MediaConfiguration;
 
-static JingleRtpPayloadType payloadInfoToPayloadType(const PsiMedia::PayloadInfo &pi)
+static void configureEncryption(PsiAccount *account, Jingle::Session *session)
 {
-    JingleRtpPayloadType out;
-    out.id        = pi.id();
-    out.name      = pi.name();
-    out.clockrate = pi.clockrate();
-    out.channels  = pi.channels();
-    out.ptime     = pi.ptime();
-    out.maxptime  = pi.maxptime();
-    for (const PsiMedia::PayloadInfo::Parameter &pip : pi.parameters()) {
-        JingleRtpPayloadType::Parameter ptp;
-        ptp.name  = pip.name;
-        ptp.value = pip.value;
-        out.parameters += ptp;
+    if (account && session) {
+        if (auto *controller = account->encryptionController())
+            controller->configureJingleSession(session);
     }
-    return out;
 }
 
-static PsiMedia::PayloadInfo payloadTypeToPayloadInfo(const JingleRtpPayloadType &pt)
+static QString resolvedInputDevice(const QList<PsiMedia::Device> &devices, const QString &preferred)
 {
-    PsiMedia::PayloadInfo out;
-    out.setId(pt.id);
-    out.setName(pt.name);
-    out.setClockrate(pt.clockrate);
-    out.setChannels(pt.channels);
-    out.setPtime(pt.ptime);
-    out.setMaxptime(pt.maxptime);
-    QList<PsiMedia::PayloadInfo::Parameter> list;
-    for (const JingleRtpPayloadType::Parameter &ptp : pt.parameters) {
-        PsiMedia::PayloadInfo::Parameter pip;
-        pip.name  = ptp.name;
-        pip.value = ptp.value;
-        list += pip;
-    }
-    out.setParameters(list);
-    return out;
+    for (const auto &device : devices)
+        if (!preferred.isEmpty() && device.id() == preferred)
+            return preferred;
+    return AvCallPolicy::selectedOrDefaultDevice(devices);
 }
 
-class AvTransmit : public QObject {
-    Q_OBJECT
+static PsiMediaJingleCapabilities currentNativeCallCapabilities(QString *diagnostic = nullptr)
+{
+    PsiMediaJingleCapabilities result;
+    auto                       watcher = MediaDeviceWatcher::instance();
+    result.backendAvailable            = PsiMedia::isSupported();
+    result.probeComplete               = watcher->featuresReady();
+    const auto audioModes              = watcher->supportedAudioModes();
+    const auto videoModes              = watcher->supportedVideoModes();
+    const auto backendProfiles         = PsiMedia::RtpSession::supportedSecureRtpProfiles();
+    const auto dtlsProfiles            = watcher->dtlsSrtpProfiles();
+#ifdef PSI_ENABLE_AVCALL
+    constexpr bool callsEnabled = true;
+    result.probeComplete        = result.probeComplete && watcher->cryptoReady();
+    result.secureRtp           = std::any_of(backendProfiles.cbegin(), backendProfiles.cend(),
+                                             [&dtlsProfiles](const QString &profile) { return dtlsProfiles.contains(profile); });
+#else
+    constexpr bool callsEnabled = false;
+    result.secureRtp            = false;
+#endif
+    result.audio = AvCallPolicy::mediaTypeSupported(result.backendAvailable, result.probeComplete, result.secureRtp,
+                                                    !audioModes.isEmpty());
+    result.video = AvCallPolicy::mediaTypeSupported(result.backendAvailable, result.probeComplete, result.secureRtp,
+                                                    !videoModes.isEmpty());
+    result.audioInput  = !watcher->audioInputDevices().isEmpty();
+    result.audioOutput = !watcher->audioOutputDevices().isEmpty();
+    result.videoInput  = !watcher->videoInputDevices().isEmpty();
 
-public:
-    PsiMedia::RtpChannel *audio, *video;
-    JingleRtpChannel *    transport;
-
-    AvTransmit(PsiMedia::RtpChannel *_audio, PsiMedia::RtpChannel *_video, JingleRtpChannel *_transport,
-               QObject *parent = nullptr) :
-        QObject(parent),
-        audio(_audio), video(_video), transport(_transport)
-    {
-        if (audio) {
-            audio->setParent(this);
-            connect(audio, SIGNAL(readyRead()), SLOT(audio_readyRead()));
-        }
-
-        if (video) {
-            video->setParent(this);
-            connect(video, SIGNAL(readyRead()), SLOT(video_readyRead()));
-        }
-
-        transport->setParent(this);
-        connect(transport, SIGNAL(readyRead()), SLOT(transport_readyRead()));
-        connect(transport, SIGNAL(packetsWritten(int)), SLOT(transport_packetsWritten(int)));
+    if (diagnostic && callsEnabled && watcher->backendEnabled() && !result.backendAvailable) {
+        *diagnostic = QStringLiteral("AV capabilities: PsiMedia enabled (on demand)");
+        return result;
     }
-
-    ~AvTransmit() override
-    {
-        if (audio)
-            audio->setParent(nullptr);
-        if (video)
-            video->setParent(nullptr);
-        transport->setParent(nullptr);
+    if (diagnostic) {
+        const auto reason = !callsEnabled ? QStringLiteral("Native calls are disabled at build time.")
+                                          : result.unavailableReason();
+        QStringList audioCodecs, videoCodecs;
+        for (const auto &mode : audioModes)
+            audioCodecs.append(mode.codec());
+        for (const auto &mode : videoModes)
+            videoCodecs.append(mode.codec());
+        audioCodecs.removeDuplicates();
+        videoCodecs.removeDuplicates();
+        *diagnostic = QStringLiteral("AV capabilities: enabled=%1 backend=%2 featuresReady=%3 cryptoReady=%4\n"
+                                     "DTLS-SRTP profiles: [%5]\n"
+                                     "PsiMedia SRTP profiles: [%6]\n"
+                                     "RTP audio modes: %7 [%8]\n"
+                                     "RTP video modes: %9 [%10]\n"
+                                     "AV available: %11; secureRtp=%12 audio=%13 video=%14\n"
+                                     "Reason: %15")
+                          .arg(callsEnabled)
+                          .arg(result.backendAvailable)
+                          .arg(watcher->featuresReady())
+                          .arg(watcher->cryptoReady())
+                          .arg(dtlsProfiles.join(QStringLiteral(", ")))
+                          .arg(backendProfiles.join(QStringLiteral(", ")))
+                          .arg(audioModes.size())
+                          .arg(audioCodecs.join(QStringLiteral(", ")))
+                          .arg(videoModes.size())
+                          .arg(videoCodecs.join(QStringLiteral(", ")))
+                          .arg(result.available())
+                          .arg(result.secureRtp)
+                          .arg(result.audio)
+                          .arg(result.video)
+                          .arg(reason.isEmpty() ? QStringLiteral("none") : reason);
     }
+    return result;
+}
 
-private slots:
-    void audio_readyRead()
-    {
-        while (audio->packetsAvailable() > 0) {
-            PsiMedia::RtpPacket packet = audio->read();
-
-            JingleRtp::RtpPacket jpacket;
-            jpacket.type       = JingleRtp::Audio;
-            jpacket.portOffset = packet.portOffset();
-            jpacket.value      = packet.rawValue();
-
-            transport->write(jpacket);
-        }
-    }
-
-    void video_readyRead()
-    {
-        while (video->packetsAvailable() > 0) {
-            PsiMedia::RtpPacket packet = video->read();
-
-            JingleRtp::RtpPacket jpacket;
-            jpacket.type       = JingleRtp::Video;
-            jpacket.portOffset = packet.portOffset();
-            jpacket.value      = packet.rawValue();
-
-            transport->write(jpacket);
-        }
-    }
-
-    void transport_readyRead()
-    {
-        while (transport->packetsAvailable()) {
-            JingleRtp::RtpPacket jpacket = transport->read();
-
-            if (jpacket.type == JingleRtp::Audio && audio) // FIXME why audio could null but we still receive packets?
-                                                           // (the check was added to fix a crash)
-                audio->write(PsiMedia::RtpPacket(jpacket.value, jpacket.portOffset));
-            else if (jpacket.type == JingleRtp::Video && video) //  FIXME see above
-                video->write(PsiMedia::RtpPacket(jpacket.value, jpacket.portOffset));
-        }
-    }
-
-    void transport_packetsWritten(int count)
-    {
-        Q_UNUSED(count);
-
-        // nothing
-    }
-};
-
-class AvTransmitHandler : public QObject {
-    Q_OBJECT
-
-public:
-    AvTransmit *avTransmit;
-    QThread *   previousThread;
-
-    explicit AvTransmitHandler(QObject *parent = nullptr) :
-        QObject(parent), avTransmit(nullptr), previousThread(nullptr)
-    {
-    }
-
-    ~AvTransmitHandler() override
-    {
-        if (avTransmit)
-            releaseAvTransmit();
-    }
-
-    // NOTE: the handler never touches these variables except here
-    //   and on destruction, so it's safe to call this function from
-    //   another thread if you know what you're doing.
-    void setAvTransmit(AvTransmit *_avTransmit)
-    {
-        avTransmit     = _avTransmit;
-        previousThread = avTransmit->thread();
-        avTransmit->moveToThread(thread());
-    }
-
-    void releaseAvTransmit()
-    {
-        Q_ASSERT(avTransmit);
-        avTransmit->moveToThread(previousThread);
-        avTransmit = nullptr;
-    }
-};
-
-class AvTransmitThread : public QCA::SyncThread {
-    Q_OBJECT
-
-public:
-    AvTransmitHandler *handler;
-
-    explicit AvTransmitThread(QObject *parent = nullptr) : QCA::SyncThread(parent), handler(nullptr) { }
-
-    ~AvTransmitThread() override { stop(); }
-
-protected:
-    void atStart() override { handler = new AvTransmitHandler; }
-
-    void atEnd() override { delete handler; }
-};
-
-//----------------------------------------------------------------------------
-// AvCall
-//----------------------------------------------------------------------------
 class AvCallManagerPrivate : public QObject {
     Q_OBJECT
 
 public:
-    AvCallManager *             q                    = nullptr;
-    PsiAccount *                pa                   = nullptr;
-    JingleRtpManager *          rtpManager           = nullptr;
-    XMPP::Jingle::ICE::Manager *irisJingleICEManager = nullptr;
-    QList<AvCall *>             sessions;
-    QList<AvCall *>             pending;
-
-    AvCallManagerPrivate(PsiAccount *_pa, AvCallManager *_q);
+    AvCallManagerPrivate(PsiAccount *account, AvCallManager *q);
     ~AvCallManagerPrivate() override;
 
     void unlink(AvCall *call);
+    void applyNetworkConfiguration();
+    void refreshCapabilities();
+
+    AvCallManager                      *q             = nullptr;
+    PsiAccount                         *pa            = nullptr;
+    Jingle::Manager                    *jingleManager = nullptr;
+    RTP::Manager                       *rtpManager    = nullptr;
+    ICE::Manager                       *iceManager    = nullptr;
+    std::shared_ptr<RTP::MediaProvider> mediaProvider;
+    PsiMediaJingleCapabilities          capabilities;
+    QList<AvCall *>                     sessions;
+    QList<AvCall *>                     pending;
+    QHash<QString, AvCall *>            jmiCalls;
+    QStringList                         companions;
 
 private slots:
-    void rtp_incomingReady();
+    void incomingSession(Jingle::Session *session);
+    void incomingRtpProposal(const XMPP::Message &message, const QString &id, RTP::MediaSet media,
+                             const QStringList &companions = {});
+    void incomingMessageInitiation(const XMPP::Message &message, const Jingle::MessageInitiation &initiation);
 };
 
 class AvCallPrivate : public QObject {
     Q_OBJECT
 
 public:
-    AvCall *              q;
-    AvCallManagerPrivate *manager;
-    bool                  incoming;
-    JingleRtp *           sess;
-    PsiMedia::RtpSession  rtp;
-    XMPP::Jid             peer;
-    AvCall::Mode          mode;
-    AvCall::PeerFeatures  peerFeatures;
-    int                   bitrate;
-    QString               errorString;
-    bool                  transmitAudio;
-    bool                  transmitVideo;
-    bool                  transmitting;
-    AvTransmit *          avTransmit;
-    AvTransmitThread *    avTransmitThread;
-
-    explicit AvCallPrivate(AvCall *_q) :
-        QObject(_q), q(_q), manager(nullptr), sess(nullptr), transmitAudio(false), transmitVideo(false),
-        transmitting(false), avTransmit(nullptr), avTransmitThread(nullptr)
+    explicit AvCallPrivate(AvCall *q) : QObject(q), q(q)
     {
-        connect(&rtp, SIGNAL(started()), SLOT(rtp_started()));
-        connect(&rtp, SIGNAL(preferencesUpdated()), SLOT(rtp_preferencesUpdated()));
-        connect(&rtp, SIGNAL(stopped()), SLOT(rtp_stopped()));
-        connect(&rtp, SIGNAL(error()), SLOT(rtp_error()));
+        connect(&audioDirection, &AvCallAudioDirection::changed, this, [this] { syncActiveTransmit(); });
+        connect(&cameraDirection, &AvCallAudioDirection::changed, this, [this] { syncActiveTransmit(); });
+        connect(&screenDirection, &AvCallAudioDirection::changed, this, [this] { syncActiveTransmit(); });
+    }
+    QString resolvedAudioInputDevice() const
+    {
+        return g_config->liveInput
+            ? resolvedInputDevice(MediaDeviceWatcher::instance()->audioInputDevices(), audioInputDevice)
+            : QString();
+    }
+    QString resolvedVideoInputDevice() const
+    {
+        return g_config->liveInput
+            ? resolvedInputDevice(MediaDeviceWatcher::instance()->videoInputDevices(), videoInputDevice)
+            : QString();
     }
 
     ~AvCallPrivate() override
     {
-        rtp.disconnect(this);
-        cleanup();
+        if (!incoming && !session)
+            closeProposal();
+        if (session)
+            stopPsiMediaJingleTransmit(session);
         unlink();
     }
 
     void unlink()
     {
         if (manager) {
-            // note that the object remains active, just
-            //   dissociated from the manager
             manager->unlink(q);
             manager = nullptr;
         }
     }
 
-    void startOutgoing()
+    bool attachProposal(const XMPP::Jid &from, const QString &id, RTP::MediaSet media)
     {
-        if (!manager)
-            return;
+        if (!manager || id.isEmpty() || media == RTP::MediaSet())
+            return false;
 
-        manager->rtpManager->setBasePort(g_config->basePort);
-        manager->rtpManager->setExternalAddress(g_config->extHost);
-        manager->irisJingleICEManager->setBasePort(g_config->basePort);
-        manager->irisJingleICEManager->setExternalAddress(g_config->extHost);
+        const bool audio = media.testFlag(RTP::Media::Audio);
+        const bool video = media.testFlag(RTP::Media::Video);
+        if (!audio && !video)
+            return false;
 
-        start_rtp();
+        peer           = from;
+        incoming       = true;
+        jmiId          = id;
+        requestedAudio = audio;
+        requestedVideo = video;
+        mode           = audio && video ? AvCall::Both : (audio ? AvCall::Audio : AvCall::Video);
+        return true;
     }
 
-    bool initIncoming()
+    // A content of another application the call may carry, answered by the call's owner.
+    bool isCompanion(Jingle::Application *app) const
     {
-        setup_sess();
+        return manager && app && !dynamic_cast<RTP::Application *>(app) && app->pad()
+            && manager->companions.contains(app->pad()->ns());
+    }
 
-        // JingleRtp guarantees there will be at least one of audio or video
-        bool offeredAudio = false;
-        bool offeredVideo = false;
-        if (!sess->remoteAudioPayloadTypes().isEmpty())
-            offeredAudio = true;
-        if (!sess->remoteVideoPayloadTypes().isEmpty())
-            offeredVideo = true;
-
-        if (offeredAudio && offeredVideo)
-            mode = AvCall::Both;
-        else if (offeredAudio)
-            mode = AvCall::Audio;
-        else if (offeredVideo)
-            mode = AvCall::Video;
-        else {
-            // this could happen if only video is offered but
-            //   we don't allow it
+    bool proposalMatches(Jingle::Session *incomingSession) const
+    {
+        if (jmiId.isEmpty())
+            return true;
+        if (!incomingSession || incomingSession->sid() != jmiId || !incomingSession->peer().compare(peer, false))
             return false;
+
+        bool audio = false;
+        bool video = false;
+        for (auto app : incomingSession->contentList()) {
+            if (isCompanion(app))
+                continue;
+            const auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (!rtp)
+                return false;
+            if (rtp->media() == QLatin1String("audio"))
+                audio = true;
+            else if (rtp->media() == QLatin1String("video"))
+                video = true;
+            else
+                return false;
+        }
+        return audio == requestedAudio && video == requestedVideo;
+    }
+
+    bool sendJmi(const Jingle::MessageInitiation &initiation)
+    {
+        if (!manager || !manager->jingleManager || initiation.id().isEmpty() || !peer.isValid())
+            return false;
+        return manager->jingleManager->sendMessageInitiation(peer, initiation);
+    }
+
+    void closeProposal()
+    {
+        if (jmiClosed)
+            return;
+        jmiClosed = true;
+        if (!jmiId.isEmpty() && !jmiCompletion.proceeded())
+            sendJmi(AvCallPolicy::endProposal(jmiId, incoming ? Jingle::Origin::Responder : Jingle::Origin::Initiator));
+    }
+
+    void finishNegotiatedCall(bool wasActive)
+    {
+        jmiCompletion.finish(this, wasActive, [this](const auto &message) { return sendJmi(message); });
+    }
+
+    void cancelJmiUi(const QString &message)
+    {
+        if (jmiClosed)
+            return;
+        jmiClosed   = true;
+        errorString = message;
+        peer        = {};
+        emit q->cancelled();
+    }
+
+    bool attachIncoming(Jingle::Session *incomingSession)
+    {
+        if (!incomingSession || incomingSession->role() != Jingle::Origin::Responder)
+            return false;
+        session  = incomingSession;
+        peer     = session->peer();
+        incoming = true;
+        configureEncryption(manager ? manager->pa : nullptr, session);
+        setupSession();
+
+        bool audio = false;
+        bool video = false;
+        for (auto app : session->contentList()) {
+            if (isCompanion(app))
+                continue;
+            auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (!rtp)
+                return false;
+            if (rtp->media() == QLatin1String("audio"))
+                audio = true;
+            else if (rtp->media() == QLatin1String("video"))
+                video = true;
+            else
+                return false;
+        }
+        if (!audio && !video)
+            return false;
+        requestedAudio      = audio;
+        requestedVideo      = video;
+        captureAudioConsent = false;
+        captureVideoConsent = false;
+        if (!jmiCompletion.proceeded())
+            mode = audio && video ? AvCall::Both : (audio ? AvCall::Audio : AvCall::Video);
+        return true;
+    }
+
+    bool joinSession(Jingle::Session *existing)
+    {
+        if (!existing || existing->state() >= Jingle::State::Finishing)
+            return false;
+        session  = existing;
+        peer     = session->peer();
+        incoming = session->role() == Jingle::Origin::Responder;
+        joined   = true;
+        // Make the backend capability surface available before the first RTP
+        // content, so screen sharing can be the first medium added to a board.
+        if (!session->applicationPadFactory(RTP::Description::ns()))
+            return false;
+        // Nobody consented to capture yet: the user switches the microphone or camera on.
+        microphoneWanted = false;
+        cameraWanted     = false;
+        signalingActive  = session->state() == Jingle::State::Active;
+        manager->applyNetworkConfiguration();
+        setupSession();
+        return true;
+    }
+
+    // The backend of a joined session is configured once its first RTP content exists.
+    bool ensureJoinedBackend()
+    {
+        if (!joined || backendConfigured)
+            return true;
+        if (!configureBackend())
+            return false;
+        backendConfigured = true;
+        return true;
+    }
+
+    void startOutgoing()
+    {
+        if (!manager || session || !jmiId.isEmpty())
+            return;
+
+        const bool needAudio = mode == AvCall::Audio || mode == AvCall::Both;
+        const bool needVideo = mode == AvCall::Video || mode == AvCall::Both;
+        if (!manager->capabilities.available()) {
+            fail(manager->capabilities.unavailableReason());
+            return;
+        }
+        if ((needAudio && !manager->capabilities.audio) || (needVideo && !manager->capabilities.video)) {
+            fail(tr("The requested media type is not supported by the current media backend."));
+            return;
         }
 
-        return true;
+        requestedAudio      = needAudio;
+        requestedVideo      = needVideo;
+        captureAudioConsent = needAudio && microphoneWanted;
+        captureVideoConsent = needVideo && cameraWanted;
+
+        // A bare JID rings all of the contact's devices with a proposal; a full JID (a group chat occupant or a
+        // chosen resource) gets the session directly.
+        if (peer.resource().isEmpty()) {
+            if (!manager->jingleManager->messageInitiationEnabled()) {
+                fail(tr("The contact has no device to call."));
+                return;
+            }
+            RTP::MediaSet media;
+            if (needAudio)
+                media |= RTP::Media::Audio;
+            if (needVideo)
+                media |= RTP::Media::Video;
+
+            jmiId = manager->rtpManager->propose(peer, media, proposalCompanions);
+            if (!jmiId.isEmpty()) {
+                // XEP-0353 proposes to the peer's bare JID. The resource that
+                // answers with <proceed/> becomes the actual Jingle peer.
+                peer = XMPP::Jid(peer.bare());
+                manager->jmiCalls.insert(jmiId, q);
+                return;
+            }
+            fail(tr("Unable to send the call proposal."));
+            return;
+        }
+
+        startOutgoingSession();
+    }
+
+    void startOutgoingSession()
+    {
+        if (!manager || session)
+            return;
+
+        manager->applyNetworkConfiguration();
+        session = jmiId.isEmpty() ? manager->jingleManager->newSession(peer)
+                                  : manager->jingleManager->newSession(peer, jmiId);
+        configureEncryption(manager->pa, session);
+        if (!session) {
+            finishNegotiatedCall(false);
+            fail(tr("Unable to create a Jingle call session."));
+            return;
+        }
+        setupSession();
+
+        const bool needAudio = requestedAudio;
+        const bool needVideo = requestedVideo;
+
+        Jingle::Origin audioSenders = Jingle::Origin::Both;
+        if (needAudio) {
+            audioSenders = AvCallPolicy::sendersForCaptureAvailability(Jingle::Origin::Both, session->role(),
+                                                                       audioCaptureAvailable());
+        }
+
+        if ((needAudio && !manager->rtpManager->createOutgoing(session, RTP::Media::Audio, audioSenders))
+            || (needVideo && !manager->rtpManager->createOutgoing(session, RTP::Media::Video))) {
+            fail(tr("Unable to create the requested RTP media."));
+            return;
+        }
+        for (auto app : session->contentList()) {
+            auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (rtp && rtp->media() == QLatin1String("video")) {
+                cameraContent = rtp;
+                cameraDirection.bind(rtp, true, (!g_config->liveInput || !resolvedVideoInputDevice().isEmpty()));
+                break;
+            }
+        }
+        wireApplications();
+
+        if (needAudio)
+            audioDirection.bind(audioApplication(), captureAudioConsent, audioCaptureAvailable());
+
+        if (!configureBackend()) {
+            fail(errorString.isEmpty() ? tr("Unable to initialize the media backend.") : errorString);
+            return;
+        }
+        QPointer<AvCall> guard(q);
+        emit             q->sessionAboutToStart(session);
+        if (!guard || !session || session->state() != Jingle::State::Created)
+            return;
+        session->initiate();
     }
 
     void accept()
     {
-        if (!manager)
+        if (!manager || !incoming || jmiClosed)
             return;
 
-        manager->rtpManager->setBasePort(g_config->basePort);
-        manager->rtpManager->setExternalAddress(g_config->extHost);
-        manager->irisJingleICEManager->setBasePort(g_config->basePort);
-        manager->irisJingleICEManager->setExternalAddress(g_config->extHost);
+        const bool wantsAudio  = mode == AvCall::Audio || mode == AvCall::Both;
+        const bool wantsVideo  = mode == AvCall::Video || mode == AvCall::Both;
+        const bool acceptAudio = requestedAudio && wantsAudio && manager->capabilities.audio;
+        const bool acceptVideo = requestedVideo && wantsVideo && manager->capabilities.video;
+        if (!acceptAudio && !acceptVideo) {
+            errorString      = tr("No offered RTP media type was accepted.");
+            localTermination = true;
+            if (session) {
+                jmiClosed = true;
+                session->terminate(Jingle::Reason::Decline);
+            } else {
+                closeProposal();
+            }
+            emit q->error();
+            return;
+        }
 
-        // kick off the acceptance negotiation while simultaneously
-        //   initializing the rtp engine.  note that session-accept
-        //   won't actually get sent to the peer until we call
-        //   localMediaUpdated()
-        int types;
-        if (mode == AvCall::Both)
-            types = JingleRtp::Audio | JingleRtp::Video;
-        else if (mode == AvCall::Audio)
-            types = JingleRtp::Audio;
-        else // Video
-            types = JingleRtp::Video;
+        // XEP-0353 acceptance is a user-confirmation boundary. The UI calls
+        // accept(), so proceed is never emitted merely because a proposal was
+        // received.
+        if (!jmiId.isEmpty() && !jmiCompletion.proceeded()) {
+            if (!sendJmi({ Jingle::MessageInitiation::Action::Proceed, jmiId })) {
+                fail(tr("Unable to accept the incoming call proposal."));
+                return;
+            }
+            jmiCompletion.proceed(jmiId);
+            if (!session)
+                return;
+        }
 
-        sess->accept(types);
-        start_rtp();
+        if (!session || session->state() != Jingle::State::Created)
+            return;
+
+        manager->applyNetworkConfiguration();
+        if (!configureBackend()) {
+            fail(errorString.isEmpty() ? tr("Unable to initialize the media backend.") : errorString);
+            return;
+        }
+
+        captureAudioConsent = acceptAudio && microphoneWanted;
+        captureVideoConsent = acceptVideo && cameraWanted;
+        for (auto app : session->contentList()) {
+            auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (!rtp)
+                continue;
+            const bool accepted = (rtp->media() == QLatin1String("audio") && acceptAudio)
+                || (rtp->media() == QLatin1String("video") && acceptVideo);
+            if (!accepted) {
+                rtp->remove(Jingle::Reason::Decline, QStringLiteral("Media type declined locally"));
+            } else if (rtp->media() == QLatin1String("video")) {
+                cameraContent = rtp;
+                cameraDirection.bind(rtp, captureVideoConsent,
+                                     (!g_config->liveInput || !resolvedVideoInputDevice().isEmpty()));
+            } else if (rtp->media() == QLatin1String("audio")) {
+                audioDirection.bind(rtp,
+                                    captureAudioConsent && AvCallPolicy::allowsSender(rtp->senders(), session->role()),
+                                    audioCaptureAvailable());
+            }
+        }
+        syncAudioDirection();
+        QPointer<AvCall> guard(q);
+        emit             q->sessionAboutToStart(session);
+        if (!guard || !session || session->state() != Jingle::State::Created)
+            return;
+        const auto contents = session->contentList();
+        for (auto app : contents) {
+            if (!dynamic_cast<RTP::Application *>(app) && app->state() == Jingle::State::Created)
+                app->remove(Jingle::Reason::Decline, QStringLiteral("Declined locally"));
+        }
+        session->accept();
     }
 
     void reject()
     {
-        if (sess)
-            sess->reject();
-        cleanup();
-    }
-
-private:
-    static QString rtpSessionErrorToString(PsiMedia::RtpSession::Error e)
-    {
-        QString str;
-        switch (e) {
-        case PsiMedia::RtpSession::ErrorSystem:
-            str = tr("System error");
-            break;
-        case PsiMedia::RtpSession::ErrorCodec:
-            str = tr("Codec error");
-            break;
-        default: // generic
-            str = tr("Generic error");
-            break;
+        if (joined) {
+            // The session belongs to its other content; only stop sending media.
+            localTermination = true;
+            if (session)
+                stopPsiMediaJingleTransmit(session);
+            return;
         }
-        return str;
+        localTermination = true;
+        closeProposal();
+
+        if (!session) {
+            finishNegotiatedCall(false);
+            return;
+        }
+
+        // The dialog may destroy the call before Session::terminated arrives.
+        const bool wasActive = active;
+        QPointer<AvCallPrivate> guard(this);
+        stopPsiMediaJingleTransmit(session);
+        if (guard && session)
+            session->terminate(AvCallPolicy::hangupReason(wasActive, incoming));
+        if (guard)
+            finishNegotiatedCall(wasActive);
     }
 
-    void cleanup()
+    bool configureBackend()
     {
-        // if we had a thread, this will move the object back
-        delete avTransmitThread;
-        avTransmitThread = nullptr;
-
-        delete avTransmit;
-        avTransmit = nullptr;
-
-        rtp.reset();
-
-        delete sess;
-        sess = nullptr;
+        if (!session)
+            return false;
+        const QString file = g_config->liveInput ? QString() : g_config->file;
+        if (!g_config->liveInput && file.isEmpty()) {
+            errorString = tr("A media file was selected as call input but no file is configured.");
+            return false;
+        }
+        const auto output = AvCallPolicy::selectedOrDefaultDevice(MediaDeviceWatcher::instance()->audioOutputDevices(),
+                                                                  g_config->audioOutDeviceId);
+        if (!configurePsiMediaJingleSession(session, output, file, g_config->loopFile, bitrate))
+            return false;
+        if (videoWidget)
+            setPsiMediaJingleVideoOutput(session, videoWidget);
+        return true;
     }
 
-    void start_rtp()
+    RTP::Application *audioApplication() const
     {
-        MediaConfiguration &config = *g_config;
+        if (!session)
+            return nullptr;
+        for (auto app : session->contentList()) {
+            auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (rtp && rtp->media() == QLatin1String("audio") && rtp->state() < Jingle::State::Finishing)
+                return rtp;
+        }
+        return nullptr;
+    }
 
-        transmitAudio = false;
-        transmitVideo = false;
+    RTP::Application *cameraApplication() const
+    {
+        if (cameraContent && cameraContent->state() < Jingle::State::Finishing)
+            return cameraContent;
+        return nullptr;
+    }
 
-        if (config.liveInput) {
-            if (config.audioInDeviceId.isEmpty() && config.videoInDeviceId.isEmpty()) {
-                errorString
-                    = tr("Cannot call without selecting a device.  Do you have a microphone?  Check the Psi options.");
-                cleanup();
-                emit q->error();
+    void setMicrophoneEnabled(bool enabled)
+    {
+        if (enabled && joined && session && !audioApplication()) {
+            if (!manager || !manager->capabilities.audio || !audioCaptureAvailable()) {
+                emit q->microphoneEnabledChanged(false);
+                emit q->mediaControlError(tr("No microphone is available."));
                 return;
             }
-
-            if ((mode == AvCall::Audio || mode == AvCall::Both) && !config.audioInDeviceId.isEmpty()) {
-                rtp.setAudioInputDevice(config.audioInDeviceId);
-                transmitAudio = true;
-            } else
-                rtp.setAudioInputDevice(QString());
-
-            if ((mode == AvCall::Video || mode == AvCall::Both) && !config.videoInDeviceId.isEmpty()) {
-                rtp.setVideoInputDevice(config.videoInDeviceId);
-                transmitVideo = true;
-            } else
-                rtp.setVideoInputDevice(QString());
-        } else // non-live (file) input
-        {
-            if (config.file.isEmpty()) {
-                errorString = "An attempt to send a video file over the call but file name is not set";
-                cleanup();
-                emit q->error();
+            auto audio = manager->rtpManager->createOutgoing(session, RTP::Media::Audio, Jingle::Origin::Both,
+                                                             contentNames.next(QStringLiteral("audio-"), session));
+            if (!audio || !ensureJoinedBackend()) {
+                emit q->microphoneEnabledChanged(false);
+                emit q->mediaControlError(tr("Unable to add a microphone to this session."));
                 return;
             }
-            rtp.setFileInput(config.file);
-            rtp.setFileLoopEnabled(config.loopFile);
-
-            // we just assume the file has both audio and video.
-            //   if it doesn't, no big deal, it'll still work.
-            //   update: after starting, we can correct these
-            //   variables.
-            transmitAudio = true;
-            transmitVideo = true;
+            requestedAudio = true;
+            wireApplications();
+            audioDirection.bind(audio, true, audioCaptureAvailable());
         }
-
-        if (!config.audioOutDeviceId.isEmpty())
-            rtp.setAudioOutputDevice(config.audioOutDeviceId);
-
-        // media types are flagged by params, even if empty
-        QList<PsiMedia::AudioParams> audioParamsList;
-        if (transmitAudio)
-            audioParamsList += PsiMedia::AudioParams();
-        rtp.setLocalAudioPreferences(audioParamsList);
-
-        QList<PsiMedia::VideoParams> videoParamsList;
-        if (transmitVideo)
-            videoParamsList += PsiMedia::VideoParams();
-        rtp.setLocalVideoPreferences(videoParamsList);
-
-        // for incoming sessions, we have the remote media info at
-        //   the start, so use it
-        if (incoming)
-            setup_remote_media();
-
-        if (bitrate != -1)
-            rtp.setMaximumSendingBitrate(bitrate);
-
-        transmitting = false;
-        rtp.start();
+        microphoneWanted    = enabled;
+        captureAudioConsent = enabled;
+        audioDirection.setLocalSending(enabled);
+        syncActiveTransmit();
     }
 
-    void setup_sess()
+    void setCameraEnabled(bool enabled)
     {
-        connect(sess, SIGNAL(rejected()), SLOT(sess_rejected()));
-        connect(sess, SIGNAL(error()), SLOT(sess_error()));
-        connect(sess, SIGNAL(activated()), SLOT(sess_activated()));
-        connect(sess, SIGNAL(remoteMediaUpdated()), SLOT(sess_remoteMediaUpdated()));
+        cameraWanted        = enabled;
+        captureVideoConsent = enabled;
+        if ((!active && !joined) || !session)
+            return;
+        if (enabled && !cameraApplication()) {
+            if (!manager || !manager->capabilities.video || resolvedVideoInputDevice().isEmpty()) {
+                captureVideoConsent = false;
+                emit q->cameraEnabledChanged(false);
+                emit q->mediaControlError(tr("No camera is available."));
+                return;
+            }
+            if (screenContent && screenContent->state() < Jingle::State::Active) {
+                captureVideoConsent = false;
+                emit q->cameraEnabledChanged(false);
+                emit q->mediaControlError(tr("Wait for screen sharing to connect before enabling the camera."));
+                return;
+            }
+            cameraContent = manager->rtpManager->createOutgoing(session, RTP::Media::Video, session->role(),
+                                                                contentNames.next(QStringLiteral("camera-"), session));
+            if (!cameraContent || !ensureJoinedBackend()) {
+                captureVideoConsent = false;
+                emit q->cameraEnabledChanged(false);
+                emit q->mediaControlError(tr("Unable to add a camera to this call."));
+                return;
+            }
+            requestedVideo = true;
+            wireApplications();
+            cameraDirection.bind(cameraContent, true, (!g_config->liveInput || !resolvedVideoInputDevice().isEmpty()));
+        } else {
+            cameraDirection.setLocalSending(enabled);
+        }
+        syncActiveTransmit();
     }
 
-    void setup_remote_media()
+    bool startScreenSharing(const QString &source, std::shared_ptr<const void> lease)
     {
-        if (transmitAudio) {
-            QList<JingleRtpPayloadType>  payloadTypes = sess->remoteAudioPayloadTypes();
-            QList<PsiMedia::PayloadInfo> list;
-            for (const JingleRtpPayloadType &pt : payloadTypes)
-                list += payloadTypeToPayloadInfo(pt);
-            rtp.setRemoteAudioPreferences(list);
+        if (!session || (!active && !(joined && signalingActive)) || !manager || !manager->capabilities.video
+            || source.isEmpty() || !psiMediaJingleSupportsGroupedCapture(session))
+            return false;
+        if (screenContent && screenContent->state() < Jingle::State::Finishing) {
+            // Sharing again: the new source is sent on the content kept by stopScreenSharing().
+            if (!screenSource.isEmpty())
+                return false;
+            screenSource = source;
+            setPsiMediaJingleContentCaptureLease(session, screenContent->contentName(), std::move(lease));
+            screenDirection.setLocalSending(true);
+            emit q->screenSharingChanged(true);
+            syncActiveTransmit();
+            if (screenContent && screenContent->state() == Jingle::State::Active)
+                emit q->screenSharingStarted();
+            return true;
         }
-
-        if (transmitVideo) {
-            QList<JingleRtpPayloadType>  payloadTypes = sess->remoteVideoPayloadTypes();
-            QList<PsiMedia::PayloadInfo> list;
-            for (const JingleRtpPayloadType &pt : payloadTypes)
-                list += payloadTypeToPayloadInfo(pt);
-            rtp.setRemoteVideoPreferences(list);
+        if (cameraContent && cameraContent->state() < Jingle::State::Active) {
+            emit q->mediaControlError(tr("Wait for the camera to connect before sharing your screen."));
+            return false;
         }
-
-        // FIXME: if the remote side doesn't support a media type,
-        //   then we need to downgrade locally
+        screenSource  = source;
+        screenContent = manager->rtpManager->createOutgoing(session, RTP::Media::Video, session->role(),
+                                                            contentNames.next(QStringLiteral("screen-"), session));
+        if (!screenContent || !ensureJoinedBackend()) {
+            screenSource.clear();
+            emit q->mediaControlError(tr("The media backend cannot add screen sharing to this call."));
+            return false;
+        }
+        wireApplications();
+        setPsiMediaJingleContentCaptureLease(session, screenContent->contentName(), std::move(lease));
+        setPsiMediaJingleContentVideoProfile(session, screenContent->contentName(), QSize(1920, 1080), 15);
+        screenDirection.bind(screenContent, true, true);
+        emit q->screenSharingChanged(true);
+        syncActiveTransmit();
+        return true;
     }
 
-private slots:
-    void rtp_started()
+    // Stops sending the screen but keeps the content: sharing again reuses it with a new source.
+    void stopScreenSharing()
     {
-        if (!manager)
+        const auto content    = screenContent;
+        const bool wasSharing = !screenSource.isEmpty();
+        screenSource.clear();
+        screenDirection.setLocalSending(false);
+        if (session && content) {
+            setPsiMediaJingleContentCapture(session, content->contentName(), false, QString());
+            setPsiMediaJingleContentCaptureLease(session, content->contentName(), {});
+        }
+        if (wasSharing)
+            emit q->screenSharingChanged(false);
+    }
+
+    bool audioCaptureAvailable() const { return !g_config->liveInput || !resolvedAudioInputDevice().isEmpty(); }
+
+    void syncAudioDirection() { audioDirection.setCaptureAvailable(audioCaptureAvailable()); }
+
+    void setupSession()
+    {
+        Q_ASSERT(session);
+        connect(session, &Jingle::Session::activated, this, &AvCallPrivate::sessionActivated);
+        connect(session, &Jingle::Session::terminated, this, &AvCallPrivate::sessionTerminated);
+        connect(session, &Jingle::Session::newContentReceived, this, &AvCallPrivate::wireApplications);
+        connect(session, &QObject::destroyed, this, [this] {
+            session         = nullptr;
+            signalingActive = false;
+            active          = false;
+            acceptedAudio   = false;
+            acceptedVideo   = false;
+        });
+        wireApplications();
+    }
+
+    void wireApplications()
+    {
+        if (!session)
+            return;
+        const auto contents = session->contentList().values();
+        for (auto app : contents) {
+            auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (!rtp)
+                continue;
+            connect(rtp, &Jingle::Application::stateChanged, this, &AvCallPrivate::applicationStateChanged,
+                    Qt::UniqueConnection);
+            connect(rtp, &Jingle::Application::sendersChanged, this, &AvCallPrivate::applicationSendersChanged,
+                    Qt::UniqueConnection);
+            const QPointer<RTP::Application> guard(rtp);
+            if (joined && rtp->isRemote() && rtp->state() == Jingle::State::Created && !ensureJoinedBackend()) {
+                rtp->remove(Jingle::Reason::FailedApplication);
+                continue;
+            }
+            AvCallPolicy::prepareIncomingContent(rtp, active || joined, joined);
+            if (!guard)
+                continue;
+            if (rtp->media() == QLatin1String("video") && rtp->state() < Jingle::State::Finishing) {
+                const bool receive
+                    = AvCallPolicy::allowsSender(rtp->senders(), AvCallPolicy::peerRole(session->role()));
+                const bool presentation = rtp != cameraContent
+                    && (rtp->contentName().startsWith(QStringLiteral("screen-"))
+                        || (cameraContent && !rtp->contentName().startsWith(QStringLiteral("camera-"))));
+                auto widget = receive ? (presentation ? presentationWidget : videoWidget) : nullptr;
+                setPsiMediaJingleContentVideoOutput(session, rtp->contentName(), widget);
+                if (widget) {
+                    if (presentation)
+                        displayedScreen = rtp;
+                    else
+                        displayedCamera = rtp;
+                }
+            }
+        }
+    }
+
+    void syncActiveTransmit()
+    {
+        if (!session || !active)
+            return;
+        const bool audioAvailable = audioCaptureAvailable();
+        for (auto app : session->contentList()) {
+            auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (!rtp || rtp->state() >= Jingle::State::Finishing)
+                continue;
+            bool    enabled = false;
+            QString source;
+            if (rtp->media() == QLatin1String("audio")) {
+                enabled = rtp->state() == Jingle::State::Active && captureAudioConsent && audioAvailable
+                    && audioDirection.allowsCapture(rtp);
+                source = resolvedAudioInputDevice();
+            } else if (rtp == screenContent) {
+                enabled = rtp->state() == Jingle::State::Active && !screenSource.isEmpty()
+                    && screenDirection.allowsCapture(rtp);
+                source = screenSource;
+            } else if (rtp == cameraContent) {
+                enabled = rtp->state() == Jingle::State::Active && captureVideoConsent
+                    && cameraDirection.allowsCapture(rtp);
+                source = resolvedVideoInputDevice();
+            }
+            if (g_config->liveInput)
+                setPsiMediaJingleContentCapture(session, rtp->contentName(), enabled, source);
+        }
+        if (!g_config->liveInput)
+            startPsiMediaJingleTransmit(session, false, captureAudioConsent, QString(), captureVideoConsent, QString());
+    }
+
+    void maybeActivateMedia()
+    {
+        if (!session || !signalingActive || active)
             return;
 
-        printf("rtp_started\n");
+        acceptedAudio   = false;
+        acceptedVideo   = false;
+        bool audioReady = true;
+        bool videoReady = true;
 
-        if (!incoming) {
-            sess = manager->rtpManager->createOutgoing();
-            setup_sess();
-        }
+        for (auto app : session->contentList()) {
+            auto rtp = dynamic_cast<RTP::Application *>(app);
+            if (!rtp || rtp->state() >= Jingle::State::Finishing)
+                continue;
 
-        if (transmitAudio && !rtp.localAudioPayloadInfo().isEmpty()) {
-            QList<JingleRtpPayloadType> pis;
-            for (PsiMedia::PayloadInfo pi : rtp.localAudioPayloadInfo()) {
-                JingleRtpPayloadType pt = payloadInfoToPayloadType(pi);
-                pis << pt;
+            if (rtp->media() == QLatin1String("audio")) {
+                acceptedAudio = true;
+                audioReady    = audioReady && rtp->state() == Jingle::State::Active;
+            } else if (rtp->media() == QLatin1String("video")) {
+                acceptedVideo = true;
+                videoReady    = videoReady && rtp->state() == Jingle::State::Active;
             }
-            sess->setLocalAudioPayloadTypes(pis);
-        } else
-            transmitAudio = false;
-
-        if (transmitVideo && !rtp.localVideoPayloadInfo().isEmpty()) {
-            QList<JingleRtpPayloadType> pis;
-            for (PsiMedia::PayloadInfo pi : rtp.localVideoPayloadInfo()) {
-                JingleRtpPayloadType pt = payloadInfoToPayloadType(pi);
-                pis << pt;
-            }
-            sess->setLocalVideoPayloadTypes(pis);
-        } else
-            transmitVideo = false;
-
-        if (transmitAudio && transmitVideo)
-            mode = AvCall::Both;
-        else if (transmitAudio && !transmitVideo)
-            mode = AvCall::Audio;
-        else if (transmitVideo && !transmitAudio)
-            mode = AvCall::Video;
-        else {
-            // can't happen?
-            Q_ASSERT(0);
         }
 
-        if (!incoming) {
-            JingleRtp::PeerFeatures features;
-            if (peerFeatures & AvCall::IceTransport)
-                features |= JingleRtp::IceTransport;
-            if (peerFeatures & AvCall::IceUdpTransport)
-                features |= JingleRtp::IceUdpTransport;
-            sess->connectToJid(peer, features);
-        } else
-            sess->localMediaUpdate();
-    }
-
-    void rtp_preferencesUpdated()
-    {
-        // nothing?
-    }
-
-    void rtp_stopped()
-    {
-        // nothing for now, until we do async shutdown
-    }
-
-    void rtp_error()
-    {
-        errorString = tr("An error occurred while trying to send:\n%1.").arg(rtpSessionErrorToString(rtp.errorCode()));
-        reject();
-        emit q->error();
-    }
-
-    void sess_rejected()
-    {
-        errorString = tr("Call was rejected or terminated.");
-        cleanup();
-        emit q->error();
-    }
-
-    void sess_error()
-    {
-        JingleRtp::Error e = sess->errorCode();
-        if (e == JingleRtp::ErrorTimeout) {
-            errorString = tr("Call negotiation timed out.");
-            cleanup();
-        } else if (e == JingleRtp::ErrorICE) {
-            errorString = tr("Unable to establish peer-to-peer connection.");
-            reject();
-        } else {
-            errorString = tr("Call negotiation failed.");
-            cleanup();
+        if (!acceptedAudio && !acceptedVideo) {
+            // A joined session lives on without media.
+            if (joined)
+                return;
+            fail(tr("The peer did not accept any usable RTP media."));
+            return;
         }
+        if ((acceptedAudio && !audioReady) || (acceptedVideo && !videoReady))
+            return;
 
-        emit q->error();
-    }
-
-    void sess_activated()
-    {
-        PsiMedia::RtpChannel *audio = nullptr;
-        PsiMedia::RtpChannel *video = nullptr;
-
-        if (transmitAudio)
-            audio = rtp.audioRtpChannel();
-        if (transmitVideo)
-            video = rtp.videoRtpChannel();
-
-        avTransmit = new AvTransmit(audio, video, sess->rtpChannel());
-#ifdef USE_THREAD
-        avTransmitThread = new AvTransmitThread(this);
-        avTransmitThread->start();
-        avTransmitThread->handler->setAvTransmit(avTransmit);
-#endif
-
-        if (transmitAudio)
-            rtp.transmitAudio();
-        if (transmitVideo)
-            rtp.transmitVideo();
-
-        transmitting = true;
+        active = true;
+        // A receive-only call is active even though this leaves capture paused.
+        // sendersChanged/device hotplug reuse the same backend session below.
+        syncActiveTransmit();
         emit q->activated();
     }
 
-    void sess_remoteMediaUpdated()
+    void mediaCapabilitiesChanged()
     {
-        setup_remote_media();
-        rtp.updatePreferences();
+        QPointer<AvCallPrivate> guard(this);
+        syncAudioDirection();
+        if (!guard)
+            return;
+        cameraDirection.setCaptureAvailable((!g_config->liveInput || !resolvedVideoInputDevice().isEmpty()));
+        if (!guard)
+            return;
+        if (active)
+            syncActiveTransmit();
+        else
+            maybeActivateMedia();
     }
+
+    void fail(const QString &message)
+    {
+        if (joined) {
+            // The session belongs to its other content: report the media problem only.
+            errorString = message;
+            emit q->mediaControlError(message);
+            return;
+        }
+        errorString      = message;
+        localTermination = true;
+        if (!session && !jmiId.isEmpty())
+            jmiClosed = true;
+        if (session) {
+            if (session->state() == Jingle::State::Created && session->role() == Jingle::Origin::Initiator) {
+                delete session;
+                session = nullptr;
+            } else {
+                session->terminate(Jingle::Reason::FailedApplication, message);
+            }
+        }
+        emit q->error();
+    }
+
+private slots:
+    void sessionActivated()
+    {
+        signalingActive = true;
+        QPointer<AvCallPrivate> guard(this);
+        syncAudioDirection();
+        if (guard)
+            maybeActivateMedia();
+    }
+
+    void applicationStateChanged(Jingle::State state)
+    {
+        QPointer<AvCallPrivate>    guard(this);
+        QPointer<RTP::Application> changed = qobject_cast<RTP::Application *>(sender());
+        if (changed && state >= Jingle::State::Finishing
+            && (changed == displayedCamera || changed == displayedScreen)) {
+            const bool presentation = changed == displayedScreen;
+            if (presentation)
+                displayedScreen.clear();
+            else
+                displayedCamera.clear();
+            emit q->incomingVideoRemoved(presentation);
+            if (!guard)
+                return;
+        }
+        if (changed && changed == screenContent && state == Jingle::State::Active)
+            emit q->screenSharingStarted();
+        if (!guard)
+            return;
+        if (changed && changed == cameraContent && state >= Jingle::State::Finishing) {
+            cameraContent.clear();
+            captureVideoConsent = false;
+            emit q->cameraEnabledChanged(false);
+            if (!guard)
+                return;
+        }
+        if (changed && changed == screenContent && state >= Jingle::State::Finishing) {
+            screenContent.clear();
+            screenSource.clear();
+            const auto reason = changed->lastReason().condition();
+            emit       q->screenSharingChanged(false);
+            if (!guard)
+                return;
+            if (reason != Jingle::Reason::Success)
+                emit q->mediaControlError(tr("Screen sharing was declined or could not connect."));
+        }
+        if (!guard)
+            return;
+        if (active)
+            syncActiveTransmit();
+        else
+            maybeActivateMedia();
+    }
+
+    void applicationSendersChanged(Jingle::Origin)
+    {
+        QPointer<AvCallPrivate> guard(this);
+        auto                    changed = qobject_cast<RTP::Application *>(sender());
+        if (changed && session
+            && !AvCallPolicy::allowsSender(changed->senders(), AvCallPolicy::peerRole(session->role()))
+            && (changed == displayedCamera || changed == displayedScreen)) {
+            const bool presentation = changed == displayedScreen;
+            if (presentation)
+                displayedScreen.clear();
+            else
+                displayedCamera.clear();
+            setPsiMediaJingleContentVideoOutput(session, changed->contentName(), nullptr);
+            emit q->incomingVideoRemoved(presentation);
+            if (!guard)
+                return;
+        }
+        wireApplications();
+        if (!guard)
+            return;
+        if (active)
+            syncActiveTransmit();
+        else
+            maybeActivateMedia();
+    }
+
+    void sessionTerminated()
+    {
+        if (!session)
+            return;
+        const bool wasActive = active;
+        QPointer<AvCallPrivate> guard(this);
+        stopPsiMediaJingleTransmit(session);
+        if (!guard)
+            return;
+        finishNegotiatedCall(wasActive);
+        if (!guard)
+            return;
+        signalingActive = false;
+        active          = false;
+        jmiClosed       = true;
+        if (!localTermination && !joined) {
+            errorString = wasActive ? tr("Call was terminated.") : tr("Call was rejected or negotiation failed.");
+            emit q->error();
+        }
+    }
+
+public:
+    AvCall                    *q       = nullptr;
+    AvCallManagerPrivate      *manager = nullptr;
+    QPointer<Jingle::Session>  session;
+    XMPP::Jid                  peer;
+    AvCall::Mode               mode    = AvCall::Audio;
+    int                        bitrate = -1;
+    QString                    errorString;
+    PsiMedia::VideoWidget     *videoWidget        = nullptr;
+    PsiMedia::VideoWidget     *presentationWidget = nullptr;
+    QPointer<RTP::Application> cameraContent;
+    QPointer<RTP::Application> screenContent;
+    QPointer<RTP::Application> displayedCamera;
+    QPointer<RTP::Application> displayedScreen;
+    QString                    screenSource;
+    AvCallPolicy::ContentNameGenerator contentNames;
+    // Each call owns its capture choice; selecting a device must not retarget
+    // another running call or the screen's independent capture source.
+    QString                    audioInputDevice    = g_config->audioInDeviceId;
+    QString                    videoInputDevice    = g_config->videoInDeviceId;
+    bool                       incoming            = false;
+    bool                       joined              = false;
+    bool                       backendConfigured   = false;
+    bool                       signalingActive     = false;
+    bool                       active              = false;
+    bool                       localTermination    = false;
+    bool                       requestedAudio      = false;
+    bool                       requestedVideo      = false;
+    bool                       acceptedAudio       = false;
+    bool                       acceptedVideo       = false;
+    bool                       microphoneWanted    = true;
+    bool                       cameraWanted        = true;
+    bool                       captureAudioConsent = false;
+    bool                       captureVideoConsent = false;
+    QString                    jmiId;
+    // Other applications proposed with the call (XEP-0353 descriptions), offered or received.
+    QList<Jingle::MessageInitiation::Description> proposalCompanions;
+    QStringList                                   proposedCompanions;
+    AvCallPolicy::JmiCompletion                   jmiCompletion;
+    bool                                          jmiClosed      = false;
+    AvCallAudioDirection                          audioDirection;
+    AvCallAudioDirection                          cameraDirection;
+    AvCallAudioDirection                          screenDirection;
 };
 
-AvCall::AvCall() { d = new AvCallPrivate(this); }
+AvCall::AvCall() : d(new AvCallPrivate(this)) { }
 
 AvCall::AvCall(const AvCall &from) : QObject(nullptr)
 {
-    Q_UNUSED(from);
-    fprintf(stderr, "AvCall copy not supported\n");
-    abort();
+    Q_UNUSED(from)
+    qFatal("AvCall copy is not supported");
 }
 
 AvCall::~AvCall() { delete d; }
 
-XMPP::Jid AvCall::jid() const
-{
-    if (d->sess)
-        return d->sess->jid();
-    else
-        return XMPP::Jid();
-}
+XMPP::Jid AvCall::jid() const { return d->session ? d->session->peer() : d->peer; }
 
 AvCall::Mode AvCall::mode() const { return d->mode; }
 
 void AvCall::connectToJid(const XMPP::Jid &jid, Mode mode, int kbps, PeerFeatures features)
 {
-    d->peer         = jid;
-    d->mode         = mode;
-    d->bitrate      = kbps;
-    d->peerFeatures = features;
+    Q_UNUSED(features)
+    d->peer    = jid;
+    d->mode    = mode;
+    d->bitrate = kbps;
     d->startOutgoing();
 }
 
@@ -666,99 +1052,393 @@ void AvCall::accept(Mode mode, int kbps)
 
 void AvCall::reject() { d->reject(); }
 
-void AvCall::setIncomingVideo(PsiMedia::VideoWidget *widget) { d->rtp.setVideoOutputWidget(widget); }
+void AvCall::setIncomingVideo(PsiMedia::VideoWidget *widget)
+{
+    d->videoWidget = widget;
+    d->wireApplications();
+}
+
+void AvCall::setIncomingPresentation(PsiMedia::VideoWidget *widget)
+{
+    d->presentationWidget = widget;
+    d->wireApplications();
+}
+void AvCall::setMicrophoneEnabled(bool enabled) { d->setMicrophoneEnabled(enabled); }
+void AvCall::setCameraEnabled(bool enabled) { d->setCameraEnabled(enabled); }
+void AvCall::setAudioInputDevice(const QString &id)
+{
+    if (d->audioInputDevice == id)
+        return;
+    d->audioInputDevice = id;
+    d->mediaCapabilitiesChanged();
+}
+void AvCall::setVideoInputDevice(const QString &id)
+{
+    if (d->videoInputDevice == id)
+        return;
+    d->videoInputDevice = id;
+    d->mediaCapabilitiesChanged();
+}
+QString AvCall::audioInputDevice() const { return d->audioInputDevice; }
+QString AvCall::videoInputDevice() const { return d->videoInputDevice; }
+
+bool AvCall::startScreenSharing(const QString &source, std::shared_ptr<const void> lease)
+{
+    return d->startScreenSharing(source, std::move(lease));
+}
+bool AvCall::screenSharingSupported() const
+{
+    return (d->active || (d->joined && d->signalingActive)) && d->session
+        && psiMediaJingleSupportsGroupedCapture(d->session) && PsiMedia::ScreenCapture::available();
+}
+void AvCall::stopScreenSharing() { d->stopScreenSharing(); }
+bool AvCall::screenSharing() const
+{
+    return d->screenContent && d->screenContent->state() < Jingle::State::Finishing && !d->screenSource.isEmpty();
+}
 
 QString AvCall::errorString() const { return d->errorString; }
 
-void AvCall::unlink() { d->unlink(); }
+XMPP::Jingle::Session *AvCall::jingleSession() const { return d->session; }
 
-//----------------------------------------------------------------------------
-// AvCallManager
-//----------------------------------------------------------------------------
-AvCallManagerPrivate::AvCallManagerPrivate(PsiAccount *_pa, AvCallManager *_q) : QObject(_q), q(_q), pa(_pa)
+void AvCall::setProposalCompanions(const QList<XMPP::Jingle::MessageInitiation::Description> &descriptions)
 {
-    rtpManager           = new JingleRtpManager(pa->client());
-    irisJingleICEManager = pa->client()->jingleICEManager();
-    connect(rtpManager, SIGNAL(incomingReady()), SLOT(rtp_incomingReady()));
+    d->proposalCompanions = descriptions;
 }
 
-AvCallManagerPrivate::~AvCallManagerPrivate() { delete rtpManager; }
+QStringList AvCall::proposedCompanions() const { return d->proposedCompanions; }
 
-void AvCallManagerPrivate::unlink(AvCall *call) { sessions.removeAll(call); }
+void AvCall::unlink() { d->unlink(); }
 
-void AvCallManagerPrivate::rtp_incomingReady()
+AvCallManagerPrivate::AvCallManagerPrivate(PsiAccount *account, AvCallManager *q) : QObject(q), q(q), pa(account)
 {
-    AvCall *call      = new AvCall;
-    call->d->manager  = this;
-    call->d->incoming = true;
-    call->d->sess     = rtpManager->takeIncoming();
-    sessions += call;
-    if (!call->d->initIncoming()) {
-        call->d->sess->reject();
-        delete call->d->sess;
-        call->d->sess = nullptr;
-        delete call;
+    jingleManager = pa->client()->jingleManager();
+    rtpManager    = jingleManager->rtpManager();
+    iceManager    = pa->client()->jingleICEManager();
+
+    // JMI support is a signalling-policy opt-in, not a snapshot of the
+    // currently available media devices/codecs. Keep it enabled while the
+    // native call manager exists; RTP::Manager and the handlers below validate
+    // concrete media/transport capability separately.
+    jingleManager->setMessageInitiationEnabled(true);
+    // NSTransportsList selects from the end: prefer ice:0, retain ICE-UDP
+    // for peers that do not advertise it and for pre-connected fallback.
+    rtpManager->setTransportNamespaces({ ICE::NS_ICE_UDP, ICE::NS });
+
+    auto watcher = MediaDeviceWatcher::instance();
+    // PsiAccount used to listen to the watcher independently. That made caps
+    // advertisement race the provider refresh because the two slots depended on
+    // QObject connection order. AvCallManager owns the transaction now.
+    QObject::disconnect(watcher, &MediaDeviceWatcher::capabilitiesChanged, pa, &PsiAccount::updateFeatures);
+    connect(watcher, &MediaDeviceWatcher::capabilitiesChanged, this, &AvCallManagerPrivate::refreshCapabilities);
+    refreshCapabilities();
+
+    connect(jingleManager, &Jingle::Manager::incomingSession, this, &AvCallManagerPrivate::incomingSession);
+    connect(jingleManager, &Jingle::Manager::incomingMessageInitiation, this,
+            &AvCallManagerPrivate::incomingMessageInitiation);
+    connect(rtpManager, &RTP::Manager::incomingProposal, this,
+            [this](const XMPP::Message &message, const QString &id, RTP::MediaSet media) {
+                incomingRtpProposal(message, id, media);
+            });
+}
+
+AvCallManagerPrivate::~AvCallManagerPrivate()
+{
+    if (jingleManager)
+        jingleManager->setMessageInitiationEnabled(false);
+    if (rtpManager) {
+        rtpManager->closeAll();
+        rtpManager->setTransportNamespaces({});
+        rtpManager->setMediaProvider({});
+    }
+    for (auto call : std::as_const(sessions)) {
+        if (call && call->d)
+            call->d->manager = nullptr;
+    }
+}
+
+void AvCallManagerPrivate::unlink(AvCall *call)
+{
+    sessions.removeAll(call);
+    pending.removeAll(call);
+    for (auto it = jmiCalls.begin(); it != jmiCalls.end();) {
+        if (it.value() == call)
+            it = jmiCalls.erase(it);
+        else
+            ++it;
+    }
+}
+
+void AvCallManagerPrivate::applyNetworkConfiguration()
+{
+    iceManager->setBasePort(g_config->basePort);
+    iceManager->setExternalAddress(g_config->extHost);
+}
+
+void AvCallManagerPrivate::refreshCapabilities()
+{
+    capabilities = currentNativeCallCapabilities();
+    // Availability in disco is stable across probes, device changes and idle
+    // shutdown. Actual session setup still requires negotiated secure media.
+    const bool enabled = AvCallManager::isSupported();
+    if (enabled != bool(mediaProvider)) {
+        mediaProvider = enabled ? makeLazyPsiMediaJingleProvider([] {
+            return MediaDeviceWatcher::instance()->acquire();
+        }) : nullptr;
+        rtpManager->setMediaProvider(mediaProvider);
+        pa->updateFeatures();
+    }
+
+    // Input-device changes do not necessarily alter advertised audio/video
+    // support, but they do alter the legal Jingle direction and capture state of
+    // an existing call.
+    const auto calls = sessions;
+    for (auto call : calls) {
+        if (call && call->d && call->d->manager == this)
+            call->d->mediaCapabilitiesChanged();
+    }
+}
+
+void AvCallManagerPrivate::incomingSession(Jingle::Session *incoming)
+{
+    if (!incoming || incoming->role() != Jingle::Origin::Responder)
+        return;
+    const auto types = incoming->allApplicationTypes();
+    if (!types.contains(RTP::Description::ns()))
+        return;
+    for (const auto &type : types)
+        if (type != RTP::Description::ns() && !companions.contains(type))
+            return;
+
+    if (!mediaProvider) {
+        incoming->terminate(Jingle::Reason::UnsupportedApplications);
         return;
     }
 
-    pending += call;
+    if (auto proposed = jmiCalls.value(incoming->sid())) {
+        if (!proposed->d || proposed->d->manager != this || proposed->d->jmiClosed
+            || !proposed->d->proposalMatches(incoming)) {
+            incoming->terminate(Jingle::Reason::UnsupportedApplications);
+            return;
+        }
+        if (!proposed->d->attachIncoming(incoming)) {
+            incoming->terminate(Jingle::Reason::UnsupportedApplications);
+            proposed->d->cancelJmiUi(tr("The Jingle offer did not match the incoming call proposal."));
+            return;
+        }
+        if (proposed->d->jmiCompletion.proceeded())
+            proposed->d->accept();
+        return;
+    }
+
+    auto call        = new AvCall;
+    call->d->manager = this;
+    if (!call->d->attachIncoming(incoming)) {
+        incoming->terminate(Jingle::Reason::UnsupportedApplications);
+        delete call;
+        return;
+    }
+    sessions.append(call);
+    pending.append(call);
     emit q->incomingReady();
 }
 
-AvCallManager::AvCallManager(PsiAccount *pa) : QObject(nullptr) { d = new AvCallManagerPrivate(pa, this); }
+void AvCallManagerPrivate::incomingRtpProposal(const XMPP::Message &message, const QString &id, RTP::MediaSet media,
+                                               const QStringList &companions)
+{
+    const bool ownMessage = message.from().compare(pa->client()->jid(), false);
+    auto       call       = jmiCalls.value(id, nullptr);
+
+    if (ownMessage || message.spooled() || !jingleManager->messageInitiationEnabled())
+        return;
+
+    if (call) {
+        if (call->d && !call->d->jmiClosed && message.from().compare(call->d->peer, false)) {
+            Jingle::MessageInitiation ringing(Jingle::MessageInitiation::Action::Ringing, id);
+            jingleManager->sendMessageInitiation(message.from(), ringing);
+        }
+        return;
+    }
+
+    auto proposed        = new AvCall;
+    proposed->d->manager = this;
+    if (!proposed->d->attachProposal(message.from(), id, media)) {
+        delete proposed;
+        return;
+    }
+    proposed->d->proposedCompanions = companions;
+
+    // Ring without probing devices. Validate the requested media before proceeding.
+    if (!mediaProvider) {
+        proposed->d->closeProposal();
+        delete proposed;
+        return;
+    }
+
+    sessions.append(proposed);
+    pending.append(proposed);
+    jmiCalls.insert(id, proposed);
+
+    Jingle::MessageInitiation ringing(Jingle::MessageInitiation::Action::Ringing, id);
+    jingleManager->sendMessageInitiation(message.from(), ringing);
+    emit q->incomingReady();
+}
+
+void AvCallManagerPrivate::incomingMessageInitiation(const XMPP::Message             &message,
+                                                     const Jingle::MessageInitiation &initiation)
+{
+    const bool ownMessage = message.from().compare(pa->client()->jid(), false);
+    auto       call       = jmiCalls.value(initiation.id(), nullptr);
+
+    switch (initiation.action()) {
+    case Jingle::MessageInitiation::Action::Propose: {
+        // Pure RTP proposals are surfaced through RTP::Manager::incomingProposal. A call proposed with
+        // companion applications (a whiteboard) is taken here; other mixed proposals are not calls.
+        RTP::MediaSet media;
+        QStringList   others;
+        for (const auto &description : initiation.descriptions()) {
+            if (description.applicationNamespace == RTP::Description::ns()) {
+                if (!description.isSupported() || description.data.type() != typeid(RTP::Proposal))
+                    return;
+                const auto &proposal = std::any_cast<const RTP::Proposal &>(description.data);
+                if (!proposal.isValid() || media.testFlag(proposal.media))
+                    return;
+                media |= proposal.media;
+            } else if (companions.contains(description.applicationNamespace)
+                       && !others.contains(description.applicationNamespace)) {
+                others.append(description.applicationNamespace);
+            } else {
+                return;
+            }
+        }
+        if (media != RTP::MediaSet() && !others.isEmpty())
+            incomingRtpProposal(message, initiation.id(), media, others);
+        return;
+    }
+
+    case Jingle::MessageInitiation::Action::Proceed:
+        if (!call || !call->d || call->d->jmiClosed || call->d->session)
+            return;
+        // A carbon from another local resource means that device accepted the
+        // incoming call. Stop this resource from ringing; never auto-proceed.
+        if (ownMessage) {
+            if (call->d->incoming && !call->d->jmiCompletion.proceeded())
+                call->d->cancelJmiUi(tr("Call answered on another device."));
+            return;
+        }
+        // For an outgoing proposal, the resource that sends <proceed/> is the
+        // resource selected for the actual Jingle session.
+        if (!call->d->incoming && !call->d->jmiCompletion.proceeded() && message.from().compare(call->d->peer, false)) {
+            call->d->peer           = message.from();
+            call->d->jmiCompletion.proceed(call->d->jmiId);
+            call->d->startOutgoingSession();
+        }
+        return;
+
+    case Jingle::MessageInitiation::Action::Reject:
+        if (!call || !call->d || call->d->jmiClosed || call->d->session)
+            return;
+        if (ownMessage) {
+            if (call->d->incoming)
+                call->d->cancelJmiUi(tr("Call declined on another device."));
+            return;
+        }
+        if (!call->d->incoming && message.from().compare(call->d->peer, false))
+            call->d->cancelJmiUi(tr("Call was declined."));
+        return;
+
+    case Jingle::MessageInitiation::Action::Retract:
+        if (!ownMessage && call && call->d && message.from().compare(call->d->peer, false) && !call->d->session) {
+            call->d->cancelJmiUi(tr("Call was cancelled."));
+        }
+        return;
+
+    case Jingle::MessageInitiation::Action::Finish:
+        if (call && call->d && (ownMessage || message.from().compare(call->d->peer, false))) {
+            if (!call->d->session) {
+                QPointer<AvCallPrivate> guard(call->d);
+                if (!ownMessage)
+                    guard->finishNegotiatedCall(true);
+                if (guard)
+                    guard->cancelJmiUi(tr("Call was finished."));
+            }
+        }
+        return;
+
+    case Jingle::MessageInitiation::Action::Ringing:
+        if (!ownMessage && call && call->d && !call->d->incoming && !call->d->jmiClosed && !call->d->session
+            && message.from().compare(call->d->peer, false))
+            emit call->ringing();
+        return;
+    case Jingle::MessageInitiation::Action::None:
+        return;
+    }
+}
+
+AvCallManager::AvCallManager(PsiAccount *pa) : QObject(nullptr), d(new AvCallManagerPrivate(pa, this)) { }
 
 AvCallManager::~AvCallManager() { delete d; }
 
 AvCall *AvCallManager::createOutgoing()
 {
-    AvCall *call      = new AvCall;
-    call->d->manager  = d;
-    call->d->incoming = false;
+    auto call        = new AvCall;
+    call->d->manager = d;
+    d->sessions.append(call);
     return call;
 }
 
-AvCall *AvCallManager::takeIncoming() { return d->pending.takeFirst(); }
-
-void AvCallManager::config()
+AvCall *AvCallManager::joinSession(XMPP::Jingle::Session *session)
 {
-    // TODO: remove this function?
-}
-
-bool AvCallManager::isSupported()
-{
-    if (!QCA::isSupported("hmac(sha1)")) {
-        printf("hmac support missing for voice calls, install qca-ossl\n");
-        return false;
+    if (!d->capabilities.available())
+        return nullptr;
+    auto call        = new AvCall;
+    call->d->manager = d;
+    d->sessions.append(call);
+    if (!call->d->joinSession(session)) {
+        d->unlink(call);
+        delete call;
+        return nullptr;
     }
-    return PsiMedia::isSupported();
+    return call;
 }
 
-void AvCallManager::setSelfAddress(const QHostAddress &addr)
+AvCall *AvCallManager::takeIncoming() { return d->pending.isEmpty() ? nullptr : d->pending.takeFirst(); }
+
+void AvCallManager::config() { }
+
+bool AvCallManager::isSupported() { return MediaDeviceWatcher::instance()->backendEnabled(); }
+
+bool AvCallManager::isAudioSupported() { return isSupported(); }
+
+bool AvCallManager::isVideoSupported() { return isSupported(); }
+
+QString AvCallManager::unsupportedReason() { return currentNativeCallCapabilities().unavailableReason(); }
+
+QString AvCallManager::capabilityDiagnosticText()
 {
-    d->rtpManager->setSelfAddress(addr);
-    d->irisJingleICEManager->setSelfAddress(addr);
+    QString diagnostic;
+    currentNativeCallCapabilities(&diagnostic);
+    return diagnostic;
 }
 
-void AvCallManager::setStunBindService(const QString &host, int port)
-{
-    d->rtpManager->setStunBindService(host, port);
-    d->irisJingleICEManager->setStunBindService(host, port);
-}
+void AvCallManager::setSelfAddress(const QHostAddress &addr) { d->iceManager->setSelfAddress(addr); }
+
+void AvCallManager::setStunBindService(const QString &host, int port) { d->iceManager->setStunBindService(host, port); }
 
 void AvCallManager::setStunRelayUdpService(const QString &host, int port, const QString &user, const QString &pass)
 {
-    d->rtpManager->setStunRelayUdpService(host, port, user, pass);
-    d->irisJingleICEManager->setStunRelayUdpService(host, port, user, pass);
+    d->iceManager->setStunRelayUdpService(host, port, user, pass);
 }
 
 void AvCallManager::setStunRelayTcpService(const QString &host, int port, const XMPP::AdvancedConnector::Proxy &proxy,
                                            const QString &user, const QString &pass)
 {
-    d->rtpManager->setStunRelayTcpService(host, port, proxy, user, pass);
-    d->irisJingleICEManager->setStunRelayTcpService(host, port, proxy, user, pass);
+    d->iceManager->setStunRelayTcpService(host, port, proxy, user, pass);
 }
 
-void AvCallManager::setAllowIpExposure(bool allow) { d->rtpManager->setAllowIpExposure(allow); }
+void AvCallManager::setCompanionApplications(const QStringList &namespaces) { d->companions = namespaces; }
+
+void AvCallManager::setAllowIpExposure(bool allow) { d->iceManager->setAllowIpExposure(allow); }
 
 void AvCallManager::setBasePort(int port)
 {

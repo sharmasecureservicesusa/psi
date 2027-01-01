@@ -29,7 +29,7 @@ TabDlg *TabManager::getTabs(QWidget *widget)
 
 QChar TabManager::tabKind(QWidget *widget)
 {
-    QChar retval = 0;
+    QChar retval;
     if (widget) {
         const QString name = widget->objectName();
         if (name == "ChatDlg") {
@@ -55,9 +55,10 @@ bool TabManager::shouldBeTabbed(QWidget *widget)
 
 TabDlg *TabManager::newTabs(QWidget *widget)
 {
-    QChar   kind = tabKind(widget);
-    QString group, grouping = PsiOptions::instance()->getOption("options.ui.tabs.grouping").toString();
-    for (const QString &g : grouping.split(':')) {
+    QChar       kind = tabKind(widget);
+    QString     group, grouping = PsiOptions::instance()->getOption("options.ui.tabs.grouping").toString();
+    const auto &items = grouping.split(':');
+    for (const QString &g : items) {
         if (g.contains(kind)) {
             group = g;
             break;
@@ -67,6 +68,9 @@ TabDlg *TabManager::newTabs(QWidget *widget)
     QString geometryOption = QString("options.ui.tabs.group-state.%1.size").arg(group);
 
     TabDlg *tab = new TabDlg(this, geometryOption, tabDlgDelegate_);
+    // Match the tab group's geometry policy even after moving tabs between windows.
+    if (!group.isEmpty())
+        tab->setWindowRole(QStringLiteral("psi-tabs-") + group);
     tab->setUserManagementEnabled(userManagement_);
     tab->setTabBarShownForSingles(tabSingles_);
     tab->setSimplifiedCaptionEnabled(simplifiedCaption_);
@@ -94,7 +98,7 @@ void TabManager::tabDestroyed(QObject *obj)
         if (preferedTabsetForKind_[it.key()] != obj)
             continue;
         bool ok = false;
-        for (TabDlg *tabDlg : tabs_) {
+        for (TabDlg *tabDlg : std::as_const(tabs_)) {
             // currently destroyed tab is removed from the list a few lines above
             if (tabsetToKinds_[tabDlg].contains(it.key())) {
                 preferedTabsetForKind_[it.key()] = tabDlg;
@@ -154,7 +158,7 @@ void TabManager::setUserManagementEnabled(bool enabled)
     }
 
     userManagement_ = enabled;
-    for (TabDlg *tab : tabs_) {
+    for (TabDlg *tab : std::as_const(tabs_)) {
         tab->setUserManagementEnabled(enabled);
     }
 }
@@ -166,7 +170,7 @@ void TabManager::setTabBarShownForSingles(bool enabled)
     }
 
     tabSingles_ = enabled;
-    for (TabDlg *tab : tabs_) {
+    for (TabDlg *tab : std::as_const(tabs_)) {
         tab->setTabBarShownForSingles(enabled);
     }
 }
@@ -178,7 +182,7 @@ void TabManager::setSimplifiedCaptionEnabled(bool enabled)
     }
 
     simplifiedCaption_ = enabled;
-    for (TabDlg *tab : tabs_) {
+    for (TabDlg *tab : std::as_const(tabs_)) {
         tab->setSimplifiedCaptionEnabled(enabled);
     }
 }

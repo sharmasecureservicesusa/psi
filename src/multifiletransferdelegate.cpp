@@ -127,20 +127,32 @@ void MultiFileTransferDelegate::paint(QPainter *painter, const QStyleOptionViewI
     painter->restore();
 
     // generate and draw status line
-    quint64 fullSize      = index.data(MultiFileTransferModel::FullSizeRole).toULongLong();
-    quint64 curSize       = index.data(MultiFileTransferModel::CurrentSizeRole).toULongLong();
-    int     timeRemaining = index.data(MultiFileTransferModel::TimeRemainingRole).toInt();
+
+    const int hashingPercent = index.data(MultiFileTransferModel::HashingPercentRole).toInt();
+    bool    fullSizeDefined = index.data(MultiFileTransferModel::FullSizeDefinedRole).toBool();
+    quint64 fullSize        = fullSizeDefined ? index.data(MultiFileTransferModel::FullSizeRole).toULongLong() : 0;
+    quint64 curSize         = index.data(MultiFileTransferModel::CurrentSizeRole).toULongLong();
+    int     timeRemaining   = index.data(MultiFileTransferModel::TimeRemainingRole).toInt();
 
     // -----------------------------
     // Transfer current status line
     // -----------------------------
     QString s;
     s.reserve(128);
-    {
+    if (hashingPercent >= 0) {
+        s = tr("Computing checksums… %1%").arg(hashingPercent);
+    } else {
         qlonglong div;
-        QString   unit = TextUtil::sizeUnit(qlonglong(fullSize), &div);
+        QString   unit;
 
-        s = TextUtil::roundedNumber(qint64(curSize), div) + '/' + TextUtil::roundedNumber(qint64(fullSize), div) + unit;
+        if (fullSizeDefined) {
+            unit = TextUtil::sizeUnit(qlonglong(fullSize), &div);
+            s    = TextUtil::roundedNumber(qint64(curSize), div) + '/' + TextUtil::roundedNumber(qint64(fullSize), div)
+                + unit;
+        } else {
+            unit = TextUtil::sizeUnit(qlonglong(curSize), &div);
+            s    = TextUtil::roundedNumber(qint64(curSize), div) + "/" + tr("not defined");
+        }
         QString space(" ");
 
         switch (state) {
@@ -188,7 +200,7 @@ void MultiFileTransferDelegate::paint(QPainter *painter, const QStyleOptionViewI
             break;
         }
         case MultiFileTransferModel::Failed:
-            s += (space + tr("[Failed]") + index.data(MultiFileTransferModel::ErrorStringRole).toString());
+            s += (space + tr("[Failed]") + space + index.data(MultiFileTransferModel::ErrorStringRole).toString());
             break;
         case MultiFileTransferModel::Done:
             s += (space + tr("[Done]"));
@@ -229,8 +241,8 @@ void MultiFileTransferDelegate::paint(QPainter *painter, const QStyleOptionViewI
 
     // Progress bar background
     pp.fillPath(ppath, QBrush(Qt::lightGray, Qt::SolidPattern));
-    // transferred
-    int progressWidth = static_cast<int>(ppImg.width() * (curSize / double(fullSize)) + 0.5);
+    const double fraction = hashingPercent >= 0 ? hashingPercent / 100.0 : (fullSize ? curSize / double(fullSize) : 0.0);
+    const int progressWidth = qRound(ppImg.width() * fraction);
     if (progressWidth) {
         pp.setClipRect(0, 0, progressWidth, progressHeight);
         pp.fillPath(ppath, QBrush(progressTexture));
@@ -312,7 +324,11 @@ bool MultiFileTransferDelegate::editorEvent(QEvent *event, QAbstractItemModel *m
             connect(menu->addAction(tr("Open Destination Folder")), &QAction::triggered, this,
                     [model, index]() { model->setData(index, 1, MultiFileTransferModel::OpenDirRole); });
         }
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         menu->popup(me->globalPos());
+#else
+        menu->popup(me->globalPosition().toPoint());
+#endif
         return true;
     }
     return false;

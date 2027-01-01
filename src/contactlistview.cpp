@@ -19,14 +19,17 @@
 
 #include "contactlistview.h"
 
+#include "coloropt.h"
 #include "contactlistitem.h"
 #include "contactlistitemmenu.h"
 #include "contactlistmodel.h"
 #include "contactlistproxymodel.h"
 #include "debug.h"
+#include "psiapplication.h"
 #include "psioptions.h"
 #include "psitooltip.h"
 
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QHeaderView>
@@ -34,8 +37,14 @@
 #include <QLinearGradient>
 #include <QPainter>
 #include <QScrollBar>
+#include <QScopedValueRollback>
+#include <QShowEvent>
+#include <QTimer>
 #include <QSortFilterProxyModel>
 #include <QTreeView>
+#include <QWindow>
+
+static const QString contactListBackgroundOptionPath(QStringLiteral("options.ui.look.colors.contactlist.background"));
 
 ContactListView::ContactListView(QWidget *parent) : HoverableTreeView(parent), contextMenuActive_(false)
 {
@@ -50,17 +59,76 @@ ContactListView::ContactListView(QWidget *parent) : HoverableTreeView(parent), c
     header()->hide();
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-#if QT_VERSION < QT_VERSION_CHECK(5, 7, 0)
-    verticalScrollBar()->setSingleStep(1); // makes scrolling really slow with qt>=5.7. w/o it Qt has some adaptive algo
-#endif
     // setItemDelegate(new PsiContactListViewDelegate(this));
 
-#ifdef Q_OS_MAC
     setFrameShape(QFrame::NoFrame);
-#endif
 
     connect(this, &ContactListView::doubleClicked, this, &ContactListView::itemActivated);
+    connect(ColorOpt::instance(), &ColorOpt::changed, this, [this](const QString &option) {
+        if (option == contactListBackgroundOptionPath)
+            updatePalette();
+    });
+    if (auto *app = qobject_cast<PsiApplication *>(qApp))
+        connect(app, &PsiApplication::applicationPaletteChanged, this, &ContactListView::updatePalette);
+    updatePalette();
     // showStatus_ = PsiOptions::instance()->getOption("options.ui.contactlist.status-messages.show").toBool();
+}
+
+void ContactListView::updatePalette()
+{
+    if (paletteUpdateInProgress_)
+        return;
+    QScopedValueRollback<bool> guard(paletteUpdateInProgress_, true);
+
+    // Snapshot the palette *before* setPalette(): Qt can synchronously send
+    // PaletteChange from that call. A later genuine desktop change will have
+    // a different snapshot and can be reconciled independently.
+    lastDesktopPalette_ = QApplication::palette();
+    lastRosterBackground_ = ColorOpt::instance()->color(contactListBackgroundOptionPath);
+    QPalette palette;
+    palette.setColor(QPalette::Base, lastRosterBackground_);
+    setPalette(palette);
+
+    // QAbstractScrollArea may keep the viewport's old palette even after the
+    // parent inherits a new desktop palette. Reset these local overrides.
+    viewport()->setPalette({});
+    horizontalScrollBar()->setPalette({});
+    verticalScrollBar()->setPalette({});
+    viewport()->update();
+}
+
+void ContactListView::schedulePaletteReconciliation(bool force)
+{
+    if (paletteUpdateInProgress_)
+        return;
+    forcePaletteRefresh_ = forcePaletteRefresh_ || force;
+    if (paletteRefreshScheduled_)
+        return;
+    paletteRefreshScheduled_ = true;
+    QTimer::singleShot(0, this, [this] {
+        paletteRefreshScheduled_ = false;
+        const bool force = forcePaletteRefresh_;
+        forcePaletteRefresh_ = false;
+        // Not every platform delivers ApplicationPaletteChange to the app.
+        // PaletteChange on the tree or a subsequent show must also repair a
+        // stale Base/viewport palette, including after a stylesheet repolish.
+        if (force || lastDesktopPalette_ != QApplication::palette()
+            || lastRosterBackground_ != ColorOpt::instance()->color(contactListBackgroundOptionPath))
+            updatePalette();
+    });
+}
+
+void ContactListView::changeEvent(QEvent *event)
+{
+    HoverableTreeView::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
+        schedulePaletteReconciliation(event->type() == QEvent::StyleChange);
+}
+
+void ContactListView::showEvent(QShowEvent *event)
+{
+    HoverableTreeView::showEvent(event);
+    schedulePaletteReconciliation();
 }
 
 static void setExpandedState(QTreeView *view, QAbstractItemModel *model, const QModelIndex &parent)
@@ -113,11 +181,17 @@ void ContactListView::updateContextMenu()
 
     // FIXME: need to implement context menu merging
     if (selectedIndexes().count() == 1) {
-        QModelIndex      index = realIndex(selectedIndexes().first());
+        QModelIndex      index = realIndex(selectedIndexes().constFirst());
         ContactListItem *item  = realModel()->toItem(index);
         if (item) {
             contextMenu_ = createContextMenuFor(item);
             addContextMenuActions();
+
+            if (qApp->platformName() == QLatin1String("wayland")) {
+                // see https://bugs.kde.org/show_bug.cgi?id=453532
+                contextMenu_->winId();
+                contextMenu_->windowHandle()->setTransientParent(window()->windowHandle());
+            }
         }
     }
 }
@@ -145,7 +219,8 @@ void ContactListView::focusOutEvent(QFocusEvent *event)
 void ContactListView::addContextMenuActions()
 {
     if (contextMenu_) {
-        for (QAction *action : contextMenu_->availableActions()) {
+        const auto &acts = contextMenu_->availableActions();
+        for (QAction *action : acts) {
             addContextMenuAction(action);
         }
     }
@@ -155,9 +230,11 @@ void ContactListView::addContextMenuAction(QAction *action) { addAction(action);
 
 void ContactListView::removeContextMenuActions()
 {
-    if (contextMenu_)
-        for (QAction *action : contextMenu_->availableActions())
+    if (contextMenu_) {
+        const auto &acts = contextMenu_->availableActions();
+        for (QAction *action : acts)
             removeAction(action);
+    }
 }
 
 void ContactListView::contextMenuEvent(QContextMenuEvent *e)
@@ -248,7 +325,11 @@ void ContactListView::keyPressEvent(QKeyEvent *event)
             if (item->isGroup()) {
                 toggleExpandedState(currentIndex());
             } else {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
                 QContextMenuEvent e(QContextMenuEvent::Keyboard, visualRect(currentIndex()).center());
+#else
+                QContextMenuEvent e(QContextMenuEvent::Keyboard, visualRect(currentIndex()).center(), QCursor::pos());
+#endif
                 QCoreApplication::sendEvent(this, &e);
             }
         } else {
@@ -311,7 +392,12 @@ void ContactListView::activate(const QModelIndex &index) { itemActivated(index);
 
 void ContactListView::itemActivated(const QModelIndex &index)
 {
-    model()->setData(index, QVariant(true), ContactListModel::ActivateRole);
+    if (activateAction == Activate) {
+        model()->setData(index, QVariant(true), ContactListModel::ActivateRole);
+    } else {
+        emit contactSelected(
+            model()->data(index, ContactListModel::ContactListItemRole).value<ContactListItem *>()->contact());
+    }
 }
 
 static QAbstractItemModel *realModel(QAbstractItemModel *model)

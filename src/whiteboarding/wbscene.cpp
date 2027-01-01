@@ -19,7 +19,10 @@
 
 #include "wbscene.h"
 
-WbScene::WbScene(SxeSession *session, QObject *parent) : QGraphicsScene(parent) { session_ = session; };
+WbScene::WbScene(XMPP::Jingle::SXE::Document *document, QObject *parent) : QGraphicsScene(parent)
+{
+    document_ = document;
+};
 
 void WbScene::queueTransformationRegeneration(WbItem *item)
 {
@@ -29,14 +32,14 @@ void WbScene::queueTransformationRegeneration(WbItem *item)
 
 void WbScene::regenerateTransformations()
 {
-    for (QPointer<WbItem> item : pendingTranformations_) {
+    for (QPointer<WbItem> item : std::as_const(pendingTranformations_)) {
         if (item) {
             // qDebug() << QString("Regenerating %1 transform.").arg((unsigned int) &(*item)).toLatin1();
             item->regenerateTransform();
         }
     }
     pendingTranformations_.clear();
-    session_->flush();
+    document_->flush();
 }
 
 QPointF WbScene::selectionCenter() const
@@ -48,7 +51,7 @@ QPointF WbScene::selectionCenter() const
     }
 
     QRectF box = items.at(0)->sceneBoundingRect();
-    for (QGraphicsItem *item : items) {
+    for (QGraphicsItem *item : std::as_const(items)) {
         box = box.united(item->sceneBoundingRect());
     }
 
@@ -72,28 +75,29 @@ void WbScene::group()
     if (selectedItems().size() > 1) {
         // Create the group
         QDomElement temp = QDomDocument().createElement("g");
-        temp.setAttribute("id", "e" + SxeSession::generateUUID());
-        const QDomNode group = session_->insertNodeAfter(temp, session_->document().documentElement());
+        temp.setAttribute("id", "e" + XMPP::Jingle::SXE::Document::generateUUID());
+        const QDomNode group = document_->insertNodeAfter(temp, document_->document().documentElement());
 
         // Arrange the items by Z coordinate
         QList<QGraphicsItem *> selected = selectedItems();
         std::sort(selected.begin(), selected.end(), zValueLessThan);
 
         // Reparent each selected item
-        for (QGraphicsItem *item : selected) {
+        for (QGraphicsItem *item : std::as_const(selected)) {
             WbItem *wbitem = dynamic_cast<WbItem *>(item);
             if (wbitem)
-                session_->insertNodeAfter(wbitem->node(), group);
+                document_->insertNodeAfter(wbitem->node(), group);
         }
         clearSelection();
 
-        session_->flush();
+        document_->flush();
     }
 }
 
 void WbScene::ungroup()
 {
-    for (QGraphicsItem *item : selectedItems()) {
+    const auto &gItems = selectedItems();
+    for (QGraphicsItem *item : gItems) {
         // find the QDomElement matching the selected item
         WbItem *wbitem = dynamic_cast<WbItem *>(item);
         if (wbitem) {
@@ -102,7 +106,7 @@ void WbScene::ungroup()
             if (group.nodeName() == "g") {
                 QDomNodeList children = group.childNodes();
 
-                QMatrix groupTransform = WbItem::parseSvgTransform(group.attribute("transform"));
+                QTransform groupTransform = WbItem::parseSvgTransform(group.attribute("transform"));
 
                 for (int i = children.size() - 1; i >= 0; i--) {
                     QDomElement child = children.at(i).toElement();
@@ -110,24 +114,24 @@ void WbScene::ungroup()
 
                         if (!groupTransform.isIdentity()) {
                             // combine the transformations of the group and the child
-                            QMatrix childTransform = WbItem::parseSvgTransform(child.attribute("transform"));
-                            session_->setAttribute(child, "transform",
-                                                   WbItem::toSvgTransform(childTransform * groupTransform));
+                            QTransform childTransform = WbItem::parseSvgTransform(child.attribute("transform"));
+                            document_->setAttribute(child, "transform",
+                                                    WbItem::toSvgTransform(childTransform * groupTransform));
                         }
 
                         // move the child from the group to the root <svg/>
-                        session_->insertNodeAfter(children.at(i), session_->document().documentElement(), group);
+                        document_->insertNodeAfter(children.at(i), document_->document().documentElement(), group);
                     }
                 }
 
                 // delete the group itself
-                session_->removeNode(group);
+                document_->removeNode(group);
             }
         }
     }
     clearSelection();
 
-    session_->flush();
+    document_->flush();
 }
 
 void WbScene::bring(int n, bool toExtremum)
@@ -136,7 +140,8 @@ void WbScene::bring(int n, bool toExtremum)
         return;
 
     // bring each selected item
-    for (QGraphicsItem *selecteditem : selectedItems()) {
+    const auto &gItems = selectedItems();
+    for (QGraphicsItem *selecteditem : gItems) {
 
         if (!(selecteditem->parentItem() && selecteditem->parentItem()->isSelected())) {
 
@@ -177,16 +182,16 @@ void WbScene::bring(int n, bool toExtremum)
 
                     if (referencewbitem && !referencewbitem->node().isNull()) {
                         if (n > 0)
-                            session_->insertNodeAfter(selectedwbitem->node(), selectedwbitem->node().parentNode(),
-                                                      referencewbitem->node());
-                        else
-                            session_->insertNodeBefore(selectedwbitem->node(), selectedwbitem->node().parentNode(),
+                            document_->insertNodeAfter(selectedwbitem->node(), selectedwbitem->node().parentNode(),
                                                        referencewbitem->node());
+                        else
+                            document_->insertNodeBefore(selectedwbitem->node(), selectedwbitem->node().parentNode(),
+                                                        referencewbitem->node());
                     }
                 }
             }
         }
     }
 
-    session_->flush();
+    document_->flush();
 }

@@ -42,6 +42,7 @@
 #include <QLayout>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QTimer>
 #include <QVBoxLayout>
 
 //----------------------------------------------------------------------------
@@ -53,7 +54,7 @@ StatusShowDlg::StatusShowDlg(const UserListItem &u) : QDialog(nullptr)
     setAttribute(Qt::WA_DeleteOnClose);
     // build the dialog
     QVBoxLayout *vb = new QVBoxLayout(this);
-    vb->setMargin(8);
+    vb->setContentsMargins(8, 8, 8, 8);
     PsiTextView *te = new PsiTextView(this);
     vb->addWidget(te);
     QHBoxLayout *hb = new QHBoxLayout;
@@ -84,15 +85,15 @@ class StatusSetDlg::Private {
 public:
     Private() = default;
 
-    PsiCon *         psi = nullptr;
-    PsiAccount *     pa  = nullptr;
+    PsiCon          *psi = nullptr;
+    PsiAccount      *pa  = nullptr;
     Status           s;
     bool             withPriority = false;
-    ChatEdit *       te           = nullptr;
-    StatusComboBox * cb_type      = nullptr;
-    QComboBox *      cb_preset    = nullptr;
-    QLineEdit *      le_priority  = nullptr;
-    QCheckBox *      save         = nullptr;
+    ChatEdit        *te           = nullptr;
+    StatusComboBox  *cb_type      = nullptr;
+    QComboBox       *cb_preset    = nullptr;
+    QLineEdit       *le_priority  = nullptr;
+    QCheckBox       *save         = nullptr;
     Jid              j;
     QList<XMPP::Jid> jl;
     setStatusEnum    setStatusMode;
@@ -150,7 +151,7 @@ void StatusSetDlg::init()
 
     // build the dialog
     QVBoxLayout *vb = new QVBoxLayout(this);
-    vb->setMargin(8);
+    vb->setContentsMargins(8, 8, 8, 8);
     QHBoxLayout *hb1 = new QHBoxLayout;
     vb->addLayout(hb1);
 
@@ -175,11 +176,12 @@ void StatusSetDlg::init()
     hb1->addWidget(l);
     d->cb_preset = new QComboBox(this);
     d->cb_preset->addItem(tr("<None>"));
-    for (QVariant name : PsiOptions::instance()->mapKeyList("options.status.presets", true)) {
+    const auto &names = PsiOptions::instance()->mapKeyList("options.status.presets", true);
+    for (const QVariant &name : names) {
         StatusPreset sp;
         sp.fromOptions(PsiOptions::instance(), name.toString());
         sp.filterStatus();
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
         d->cb_preset->addItem(sp.name());
 #else
         d->cb_preset->addItem(PsiIconset::instance()->status(sp.status()).icon(), sp.name());
@@ -219,6 +221,13 @@ void StatusSetDlg::init()
     ShortcutManager::connect("common.close", this, SLOT(close()));
     ShortcutManager::connect("status.set", this, SLOT(doButton()));
 
+    // Give to a user 5s to type status and if not then just apply the empty
+    QTimer::singleShot(5000, this, [this]() {
+        // if user didn't started typing the status
+        if (d->te->toPlainText().isEmpty()) {
+            this->doButton();
+        }
+    });
     resize(400, 240);
 }
 
@@ -243,8 +252,8 @@ void StatusSetDlg::doButton()
             // Get preset
             bool ok = false;
             text    = QInputDialog::getText(this, CAP(tr("New Status Preset")),
-                                         tr("Please enter a name for the new status preset:"), QLineEdit::Normal, text,
-                                         &ok);
+                                            tr("Please enter a name for the new status preset:"), QLineEdit::Normal, text,
+                                            &ok);
             if (!ok)
                 return;
 
@@ -310,7 +319,7 @@ void StatusSetDlg::chooseStatusPreset(int x)
     if (x < 1)
         return;
 
-    QString base = PsiOptions::instance()->mapLookup("options.status.presets", d->cb_preset->itemText(x));
+    QString base = *PsiOptions::instance()->mapLookup("options.status.presets", d->cb_preset->itemText(x));
     d->te->setPlainText(PsiOptions::instance()->getOption(base + ".message").toString());
     if (PsiOptions::instance()->getOption(base + ".force-priority").toBool()) {
         d->le_priority->setText(QString::number(PsiOptions::instance()->getOption(base + ".priority").toInt()));

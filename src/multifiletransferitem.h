@@ -21,18 +21,17 @@
 #define MULTIFILETRANSFERITEM_H
 
 #include "multifiletransfermodel.h"
-
-#include <QScopedPointer>
+#include <memory>
 
 class MultiFileTransferItem : public QObject {
     Q_OBJECT
 public:
-    MultiFileTransferItem(MultiFileTransferModel::Direction direction, const QString &displayName, quint64 fullSize,
-                          QObject *parent);
+    MultiFileTransferItem(MultiFileTransferModel::Direction direction, const QString &displayName,
+                          std::optional<quint64> fullSize, QObject *parent);
     ~MultiFileTransferItem();
 
-    const QString &                   displayName() const;
-    quint64                           fullSize() const;
+    const QString                    &displayName() const;
+    std::optional<quint64>            fullSize() const;
     quint64                           currentSize() const;
     quint64                           offset() const; // initial offset
     QIcon                             icon() const;
@@ -56,10 +55,13 @@ public:
     void setFileName(const QString &filePath);
     void setOffset(quint64 offset); // set initial offset
 
+    int  hashingPercent() const { return hashingPercent_; }
+    void setHashingPercent(int percent);
     void updateStats();
 public slots:
     void setCurrentSize(quint64 newCurrentSize);
 signals:
+    void hashingPercentChanged();
     void descriptionChanged();  // user changes description
     void rejectRequested();     // user selects reject in UI
     void deleteFileRequested(); // user selects delete file from context menu
@@ -69,9 +71,10 @@ signals:
     void aboutToBeDeleted(); // just this object. mostly to notify the model
     void updated();          // to notify model mostly
 private:
+    int hashingPercent_ = -1;
     friend class MultiFileTransferModel;
     struct Private;
-    QScopedPointer<Private> d;
+    std::unique_ptr<Private> d;
 };
 
 #endif // MULTIFILETRANSFERITEM_H

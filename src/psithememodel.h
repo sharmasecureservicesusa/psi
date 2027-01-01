@@ -26,6 +26,7 @@
 
 class PsiThemeProvider;
 class Theme;
+class QTimer;
 
 struct ThemeItemInfo {
     QString     id;
@@ -35,6 +36,9 @@ struct ThemeItemInfo {
     QStringList authors;
     QString     creation;
     QString     homeUrl;
+    QStringList features;
+    QStringList stylesList;
+    QString     currentStyle;
 
     bool hasPreview;
     bool isValid   = false;
@@ -45,7 +49,14 @@ class PsiThemeModel : public QAbstractListModel {
     Q_OBJECT
 
 public:
-    enum ThemeRoles { IdRole = Qt::UserRole + 1, HasPreviewRole, TitleRole, IsCurrent };
+    enum ThemeRoles {
+        IdRole = Qt::UserRole + 1,
+        HasPreviewRole,
+        TitleRole,
+        IsCurrent,
+        CurrentStyleRole,
+        StylesListRole
+    };
 
     PsiThemeModel(PsiThemeProvider *provider, QObject *parent);
     ~PsiThemeModel();
@@ -65,8 +76,9 @@ private slots:
 
 private:
     struct Loader;
-    Loader *                      loader   = nullptr;
-    PsiThemeProvider *            provider = nullptr;
+    Loader                       *loader   = nullptr;
+    PsiThemeProvider             *provider = nullptr;
+    QTimer                       *gcTimer  = nullptr;
     QFutureWatcher<ThemeItemInfo> themeWatcher;
     QFuture<ThemeItemInfo>        themesFuture;
     QList<ThemeItemInfo>          themesInfo;

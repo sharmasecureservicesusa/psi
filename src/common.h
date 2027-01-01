@@ -20,8 +20,8 @@
 #ifndef COMMON_H
 #define COMMON_H
 
+#include "iris/xmpp_status.h"
 #include "statuspreset.h"
-#include "xmpp_status.h"
 
 #include <QColor>
 #include <QGridLayout>
@@ -30,8 +30,6 @@
 #include <QSize>
 #include <QString>
 #include <QStringList>
-#include <functional>
-
 #if __cplusplus < 201703L
 #define PSI_FALLSTHROUGH
 #else
@@ -76,7 +74,7 @@ public:
     bool nl;
     // int extraOffset;
 
-    bool operator==(const ToolbarPrefs &other);
+    bool operator==(const ToolbarPrefs &other) const;
 };
 
 struct lateMigrationOptions {
@@ -124,6 +122,7 @@ int computeScaleFactor(QPaintDevice *pd);
 #define STATUS_ASK 100
 #define STATUS_NOAUTH 101
 #define STATUS_ERROR 102
+#define STATUS_CONNECT (-1)
 
 QString            status2txt(int status);
 bool               lastPriorityNotEmpty();
@@ -167,8 +166,7 @@ TabbableWidget *findActiveTab();
 #include "x11windowsystem.h"
 #define X11WM_CLASS(x)                                                                                                 \
     {                                                                                                                  \
-        if (QX11Info::isPlatformX11())                                                                                 \
-            X11WindowSystem::instance()->x11wmClass(winId(), (x));                                                     \
+        X11WindowSystem::instance()->x11wmClass(this, (x));                                                            \
     };
 #else
 #define X11WM_CLASS(x) /* dummy */
@@ -203,9 +201,6 @@ QString soundDetectPlayer();
 void    soundPlay(const QString &);
 
 extern Qt::WindowFlags psi_dialog_flags;
-
-// like QT_VERSION, but runtime
-int qVersionInt();
 
 class Activity;
 QString activityIconName(const Activity &);

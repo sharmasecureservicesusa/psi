@@ -20,8 +20,8 @@
 #ifndef DISCODLG_H
 #define DISCODLG_H
 
+#include "iris/xmpp_jid.h"
 #include "ui_disco.h"
-#include "xmpp_jid.h"
 
 #include <QDialog>
 
@@ -43,11 +43,11 @@ public:
 signals:
     void featureActivated(QString feature, Jid jid, QString node);
 
-public:
-    class Private;
-    friend class Private;
+private:
+    void connectAddressNodeSignals();
 
 private:
+    class Private;
     Private *d;
 };
 

@@ -19,18 +19,20 @@
  */
 
 #include "gcuserview.h"
+#include "widgets/OverlayScrollBarManager.h"
 
 #include "avatars.h"
 #include "coloropt.h"
 #include "common.h"
 #include "groupchatdlg.h"
+#include "iris/xmpp_caps.h"
+#include "iris/xmpp_muc.h"
 #include "psiaccount.h"
+#include "psiapplication.h"
 #include "psiiconset.h"
 #include "psioptions.h"
 #include "psitooltip.h"
 #include "userlist.h"
-#include "xmpp_caps.h"
-#include "xmpp_muc.h"
 
 #include <QItemDelegate>
 #include <QMenu>
@@ -58,20 +60,29 @@ public:
         PsiOptions *o    = PsiOptions::instance();
         colorForeground_ = ColorOpt::instance()->color("options.ui.look.colors.contactlist.grouping.header-foreground");
         colorBackground_ = ColorOpt::instance()->color("options.ui.look.colors.contactlist.grouping.header-background");
-        colorModerator_  = o->getOption("options.ui.look.colors.muc.role-moderator").value<QColor>();
-        colorParticipant_ = o->getOption("options.ui.look.colors.muc.role-participant").value<QColor>();
-        colorVisitor_     = o->getOption("options.ui.look.colors.muc.role-visitor").value<QColor>();
-        colorNoRole_      = o->getOption("options.ui.look.colors.muc.role-norole").value<QColor>();
-        showGroups_       = o->getOption("options.ui.muc.userlist.show-groups").toBool();
-        slimGroups_       = o->getOption("options.ui.muc.userlist.use-slim-group-headings").toBool();
-        nickColoring_     = o->getOption("options.ui.muc.userlist.nick-coloring").toBool();
-        showClients_      = o->getOption("options.ui.muc.userlist.show-client-icons").toBool();
-        showAffiliations_ = o->getOption("options.ui.muc.userlist.show-affiliation-icons").toBool();
-        showStatusIcons_  = o->getOption("options.ui.muc.userlist.show-status-icons").toBool();
-        showAvatar_       = o->getOption("options.ui.muc.userlist.avatars.show").toBool();
-        avatarSize_       = pointToPixel(o->getOption("options.ui.muc.userlist.avatars.size").toInt());
-        avatarAtLeft_     = o->getOption("options.ui.muc.userlist.avatars.avatars-at-left").toBool();
-        avatarRadius_     = pointToPixel(o->getOption("options.ui.muc.userlist.avatars.radius").toInt());
+        colorBackground_ = ColorOpt::adaptBackground(colorBackground_, view->palette());
+        colorForeground_
+            = ColorOpt::ensureContrast(colorForeground_, colorBackground_, view->palette().color(QPalette::Text));
+        colorModerator_         = ColorOpt::instance()->color("options.ui.look.colors.muc.role-moderator");
+        colorParticipant_       = ColorOpt::instance()->color("options.ui.look.colors.muc.role-participant");
+        colorVisitor_           = ColorOpt::instance()->color("options.ui.look.colors.muc.role-visitor");
+        colorNoRole_            = ColorOpt::instance()->color("options.ui.look.colors.muc.role-norole");
+        const QColor background = view->palette().color(QPalette::Base);
+        const QColor fallback   = view->palette().color(QPalette::Text);
+        colorModerator_         = ColorOpt::ensureContrast(colorModerator_, background, fallback);
+        colorParticipant_       = ColorOpt::ensureContrast(colorParticipant_, background, fallback);
+        colorVisitor_           = ColorOpt::ensureContrast(colorVisitor_, background, fallback);
+        colorNoRole_            = ColorOpt::ensureContrast(colorNoRole_, background, fallback);
+        showGroups_             = o->getOption("options.ui.muc.userlist.show-groups").toBool();
+        slimGroups_             = o->getOption("options.ui.muc.userlist.use-slim-group-headings").toBool();
+        nickColoring_           = o->getOption("options.ui.muc.userlist.nick-coloring").toBool();
+        showClients_            = o->getOption("options.ui.muc.userlist.show-client-icons").toBool();
+        showAffiliations_       = o->getOption("options.ui.muc.userlist.show-affiliation-icons").toBool();
+        showStatusIcons_        = o->getOption("options.ui.muc.userlist.show-status-icons").toBool();
+        showAvatar_             = o->getOption("options.ui.muc.userlist.avatars.show").toBool();
+        avatarSize_             = pointToPixel(o->getOption("options.ui.muc.userlist.avatars.size").toInt());
+        avatarAtLeft_           = o->getOption("options.ui.muc.userlist.avatars.avatars-at-left").toBool();
+        avatarRadius_           = pointToPixel(o->getOption("options.ui.muc.userlist.avatars.radius").toInt());
 
         QFont font;
         font.fromString(o->getOption("options.ui.look.font.contactlist").toString());
@@ -115,11 +126,7 @@ public:
         p->drawText(rect, groupName);
         if (slimGroups_ && !(o.state & QStyle::State_Selected)) {
             QFontMetrics fm(f);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
             int x = fm.horizontalAdvance(groupName) + 8;
-#else
-            int x = fm.width(groupName) + 8;
-#endif
             int width = rect.width();
             if (x < width - 8) {
                 int h = rect.y() + (rect.height() / 2) - 1;
@@ -139,7 +146,7 @@ public:
         QPalette             palette = o.palette;
         MUCItem::Role        r       = index.data(GCUserModel::StatusRole).value<Status>().mucItem().role();
         QRect                rect    = o.rect;
-        int                  gap     = qMax(int(fontHeight_ / 6), 1);
+        int                  gap     = qMax(int(fontHeight_ / 3), 1);
 
         if (nickColoring_) {
             if (r == MUCItem::Moderator)
@@ -353,7 +360,7 @@ QVariant GCUserModel::data(const QModelIndex &index, int role) const
         case StatusRole:
             return QVariant::fromValue<Status>(contact.status);
         case AvatarRole:
-            return contact.avatar;
+            return _account->avatarFactory()->getMucAvatar(_selfJid.withResource(contact.name));
         case ClientIconRole: {
             UserListItem u;
             Jid          jid = _selfJid.withResource(contact.name);
@@ -407,11 +414,8 @@ GCUserModel::MUCContact *GCUserModel::selfContact() const { return _selfContact.
 void GCUserModel::updateAvatar(const QString &nick)
 {
     QModelIndex index = findIndex(nick);
-    if (index.isValid()) {
-        contacts[index.parent().row()][index.row()]->avatar
-            = _account->avatarFactory()->getMucAvatar(_selfJid.withResource(nick));
+    if (index.isValid())
         emit dataChanged(index, index);
-    }
 }
 
 QString GCUserModel::makeToolTip(const MUCContact &contact) const
@@ -564,28 +568,27 @@ void GCUserModel::updateEntry(const QString &nick, const Status &s)
             emit dataChanged(newParentIndex, newParentIndex,
                              QVector<int>() << Qt::DisplayRole); // TODO check if necessary
         } else {                                                 // new contact
-            emit beginInsertRows(newParentIndex, insertRowNum, insertRowNum);
+            beginInsertRows(newParentIndex, insertRowNum, insertRowNum);
             auto contact    = MUCContact::Ptr(new MUCContact);
             contact->name   = nick;
             contact->status = s;
-            contact->avatar = _account->avatarFactory()->getMucAvatar(_selfJid.withResource(nick));
             contacts[newGroupRole].insert(insertRowNum, contact);
             if (nick == _selfJid.resource()) {
                 _selfContact = contact;
             }
-            emit endInsertRows();
+            endInsertRows();
         }
     } else {
         // just changed status. delegate will decide how to redraw properly
         auto contact    = contacts[contactIndex.parent().row()].at(contactIndex.row());
         contact->status = s;
-        contact->avatar = _account->avatarFactory()->getMucAvatar(_selfJid.withResource(nick));
         emit dataChanged(contactIndex, contactIndex);
     }
 }
 
 void GCUserModel::clear()
 {
+    _selfContact.clear();
     for (int i = LastGroupRole - 1; i >= 0; i--) {
         if (contacts[i].size()) {
             beginRemoveRows(index(i, 0), 0, contacts[i].size() - 1);
@@ -597,15 +600,16 @@ void GCUserModel::clear()
 
 void GCUserModel::updateAll()
 {
-    layoutAboutToBeChanged();
+    emit layoutAboutToBeChanged();
     // TODO sort contacts here? convert all icons to pixmaps for caching purposes?
-    layoutChanged();
+    emit layoutChanged();
 }
 
 bool GCUserModel::hasJid(const Jid &jid)
 {
     for (int gr = 0; gr < LastGroupRole; gr++) {
-        for (auto const &c : contacts[gr]) {
+        const auto &cts = contacts[gr];
+        for (auto const &c : cts) {
             auto const &cj = c->status.mucItem().jid();
             if (!cj.isEmpty() && cj.compare(jid, false)) {
                 return true;
@@ -656,6 +660,7 @@ QStringList GCUserModel::nickList() const
 
 GCUserView::GCUserView(QWidget *parent) : QTreeView(parent)
 {
+    // Keep QTreeView's scroll model; only replace its chrome.
     header()->hide();
     setRootIsDecorated(false);
     sortByColumn(0, Qt::AscendingOrder);
@@ -668,9 +673,35 @@ GCUserView::GCUserView(QWidget *parent) : QTreeView(parent)
     // expandAll(); // doesn't work here
 
     connect(this, SIGNAL(doubleClicked(QModelIndex)), SLOT(qlv_doubleClicked(QModelIndex)));
+    if (auto *app = qobject_cast<PsiApplication *>(qApp))
+        connect(app, &PsiApplication::applicationPaletteChanged, this, &GCUserView::setLooks);
+    Mattermost::OverlayScrollBarManager::attach(*this);
 }
 
 GCUserView::~GCUserView() { }
+
+QStringList GCUserView::visibleNicks() const
+{
+    QStringList result;
+    if (!isVisible() || window()->isMinimized() || viewport()->height() <= 0)
+        return result;
+    const QRect visible = viewport()->rect();
+    QModelIndex index = indexAt(QPoint(visible.center().x(), 0));
+    for (; index.isValid(); index = indexBelow(index)) {
+        const auto rect = visualRect(index);
+        if (rect.top() >= visible.height())
+            break;
+        if (index.parent().isValid() && rect.intersects(visible))
+            result.append(index.data(Qt::DisplayRole).toString());
+    }
+    return result;
+}
+
+void GCUserView::paintEvent(QPaintEvent *event)
+{
+    QTreeView::paintEvent(event);
+    emit visibleRowsPainted();
+}
 
 void GCUserView::mousePressEvent(QMouseEvent *event)
 {
@@ -692,11 +723,10 @@ void GCUserView::qlv_doubleClicked(const QModelIndex &index)
 
     QString nick   = index.data().toString();
     Status  status = index.data(GCUserModel::StatusRole).value<Status>();
-    if (PsiOptions::instance()->getOption(QLatin1String("options.messages.default-outgoing-message-type")).toString()
-        == QLatin1String("message"))
-        action(nick, status, 0); // message
+    if (PsiOptions::defaultToSingleMessage())
+        emit action(nick, status, 0); // message
     else
-        action(nick, status, 1); // chat
+        emit action(nick, status, 1); // chat
 }
 
 void GCUserView::contextMenuEvent(QContextMenuEvent *cm)

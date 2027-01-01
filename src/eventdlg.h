@@ -21,11 +21,11 @@
 #define EVENTDLG_H
 
 #include "advwidget.h"
+#include "iris/xmpp_rosterx.h"
+#include "iris/xmpp_url.h"
 #include "psievent.h"
 #include "ui_addurl.h"
 #include "userlist.h"
-#include "xmpp_rosterx.h"
-#include "xmpp_url.h"
 
 #include <QLineEdit>
 #include <QListWidget>
@@ -36,7 +36,6 @@ class PsiCon;
 class PsiHttpAuthRequest;
 class PsiIcon;
 class QDateTime;
-class QStringList;
 
 namespace XMPP {
 class Jid;
@@ -113,8 +112,6 @@ public:
     EventDlg(const Jid &, PsiAccount *, bool unique);
     ~EventDlg();
 
-    static bool messagingEnabled();
-
     QString text() const;
     bool    isForAll() const;
     void    setHtml(const QString &);
@@ -126,7 +123,7 @@ public:
 
 signals:
     void aChat(const Jid &jid);
-    void aReply(const Jid &jid, const QString &body, const QString &subject, const QString &thread);
+    void aReply(const XMPP::Jid &jid, const QString &body, const QString &subject, const QString &thread);
     void aReadNext(const Jid &);
     void aDeny(const Jid &);
     void aAuth(const Jid &);

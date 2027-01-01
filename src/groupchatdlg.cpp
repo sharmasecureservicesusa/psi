@@ -17,40 +17,67 @@
  *
  */
 
-// TODO: Move all the 'logic' of groupchats into MUCManager. See MUCManager
-// for more details.
+// TODO: Move all the 'logic' of groupchats into MUCManager
 
 #include "groupchatdlg.h"
+#include "ChatToolbarIcons.h"
+#include "widgets/MamHistoryLog.h"
+#include "mucmetadatalog.h"
 
-#include "accountlabel.h"
 #include "avatars.h"
 #include "avcall/avcall.h"
 #include "bookmarkmanager.h"
-#include "busywidget.h"
+#include "chatmediaviewersource.h"
+#include "chatviewcommon.h"
 #include "coloropt.h"
+#include "eventdb.h"
 #include "filesharingmanager.h"
+#include "filesharingpublication.h"
 #include "gcuserview.h"
 #include "groupchattopicdlg.h"
+#include "historysync.h"
 #include "iconaction.h"
 #include "iconselect.h"
 #include "iconwidget.h"
+#include "infodlg.h"
+#include "iris/xmpp_forwarding.h"
+#include "iris/xmpp_mammanager.h"
+#include "iris/xmpp-im/xmpp_moderation.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "languagemanager.h"
 #include "lastactivitytask.h"
 #include "mcmdmanager.h"
 #include "mcmdsimplesite.h"
+#include "messagefileshares.h"
 #include "messageview.h"
 #include "msgmle.h"
+#include "mucalertpolicy.h"
 #include "mucconfigdlg.h"
 #include "mucmanager.h"
 #include "mucreasonseditor.h"
+#include "mucinvite.h"
+#include "nativechathistory.h"
+#include "nativechattheme.h"
 #include "pixmapratiolabel.h"
+#include "widgets/MamChatWidget.h"
 #ifdef PSI_PLUGINS
 #include "pluginmanager.h"
 #endif
+#include "iris/xmpp_caps.h"
+#include "iris/xmpp_message.h"
+#include "iris/xmpp_stanza.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_vcard4.h"
 #include "popupmanager.h"
 #include "psiaccount.h"
+#include "psidisplayedsync.h"
+#include "psiencryptioncontroller.h"
+#include "iris/xmpp_encryption.h"
 #include "psiactionlist.h"
 #include "psicon.h"
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+#include "psicontact.h"
+#endif
 #include "psicontactlist.h"
 #include "psievent.h"
 #include "psiiconset.h"
@@ -59,7 +86,6 @@
 #include "psitooltip.h"
 #include "shortcutmanager.h"
 #include "statusdlg.h"
-#include "stretchwidget.h"
 #include "tabcompletion.h"
 #include "tabdlg.h"
 #include "textutil.h"
@@ -68,41 +94,29 @@
 #include "urlobject.h"
 #include "userlist.h"
 #include "vcardfactory.h"
-#include "xmpp_caps.h"
-#include "xmpp_message.h"
-#include "xmpp_tasks.h"
 
-#include <QAction>
 #include <QCheckBox>
 #include <QClipboard>
-#include <QCloseEvent>
-#include <QContextMenuEvent>
 #include <QCursor>
-#include <QDialogButtonBox>
 #include <QEvent>
 #include <QFormLayout>
-#include <QFrame>
-#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
-#include <QLabel>
-#include <QLayout>
 #include <QList>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
-#include <QPushButton>
-#include <QResizeEvent>
 #include <QScrollBar>
-#include <QSplitter>
+#include <QPushButton>
 #include <QTextCursor>
-#include <QTextDocument> // for TextUtil::escape()
+#include <QLoggingCategory>
 #include <QTimer>
-#include <QToolBar>
 #include <QToolButton>
-#include <QToolTip>
 #include <QVBoxLayout>
-#include <functional>
+#include <QWidgetAction>
+#include <utility>
+#include <optional>
+
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -116,7 +130,9 @@ static const QString geometryOption = "options.ui.muc.size";
 // StatusPingTask
 //----------------------------------------------------------------------------
 #include "filesharedlg.h"
-#include "xmpp_xmlcommon.h"
+#include "iris/xmpp_xmlcommon.h"
+
+Q_LOGGING_CATEGORY(roomSendTiming, "psi.muc.send.timing", QtWarningMsg)
 
 class StatusPingTask : public Task {
     Q_OBJECT
@@ -130,8 +146,9 @@ public:
         QDomElement ping = doc()->createElementNS("urn:xmpp:ping", "ping");
         iq_.appendChild(ping);
         timeout.setSingleShot(true);
-        timeout.setInterval(1000 * 60 * 10);
+        timeout.setInterval(35 * 1000);
         connect(&timeout, SIGNAL(timeout()), SLOT(timeout_triggered()));
+        timeout.start();
         send(iq_);
     }
 
@@ -158,9 +175,17 @@ public:
             } else {
                 XMPP::Stanza::Error err;
                 err.fromXml(tag, client()->stream().baseNS());
-                if (err.condition == XMPP::Stanza::Error::ItemNotFound) {
-                    emit result(NoSuch, id());
-                } else if (err.condition == XMPP::Stanza::Error::NotAcceptable) {
+                if (err.condition == XMPP::Stanza::Error::ErrorCond::ItemNotFound) {
+                    emit result(NoSuch, id()); // Nick changed: not evidence of a lost join.
+                } else if (err.condition == XMPP::Stanza::Error::ErrorCond::ServiceUnavailable
+                           || err.condition == XMPP::Stanza::Error::ErrorCond::FeatureNotImplemented) {
+                    emit result(LoggedIn, id()); // Routed to an occupant client without XEP-0199.
+                } else if (err.condition == XMPP::Stanza::Error::ErrorCond::RemoteServerNotFound
+                           || err.condition == XMPP::Stanza::Error::ErrorCond::RemoteServerTimeout) {
+                    emit result(Timeout, id()); // Unknown state: don't rejoin blindly.
+                } else if (err.condition == XMPP::Stanza::Error::ErrorCond::NotAcceptable
+                           || err.condition == XMPP::Stanza::Error::ErrorCond::NotAllowed
+                           || err.condition == XMPP::Stanza::Error::ErrorCond::BadRequest) {
                     emit result(NotOccupant, id());
                 } else {
                     emit result(OtherErr, id());
@@ -208,28 +233,41 @@ public:
         trackBar = false;
         mCmdManager.registerProvider(this);
         actions = new ActionList("", 0, false);
+        selfPingIdle_.setSingleShot(true);
+        selfPingIdle_.setInterval(15 * 60 * 1000);
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+        // Only the disposable integration build can shorten the idle timer.
+        const int testInterval = qEnvironmentVariableIntValue("PSI_RC_MUC_PING_INTERVAL_MS");
+        if (testInterval > 0)
+            selfPingIdle_.setInterval(testInterval);
+#endif
+        connect(&selfPingIdle_, &QTimer::timeout, this, &Private::automaticSelfPing);
     }
 
     ~Private() { delete actions; }
 
-    GCMainDlg *                            dlg;
+    GCMainDlg                             *dlg;
     int                                    state;
+    bool                                   technicalRemoval = false;
     int                                    mucNameSource;
-    MUCManager *                           mucManager;
-    GCUserModel *                          usersModel;
+    MUCManager                            *mucManager;
+    GCUserModel                           *usersModel;
     QString                                self, prev_self;
     QString                                mucName, discoMucName, discoMucDescription, vcardMucName;
     QString                                password;
     QMap<LanguageManager::LangId, QString> subjectMap;
+    QString                                lastTopic;
+    ChatViewCommon                         nicknameColors; // Native MUC color policy.
+    QDateTime                              lastMsgTime;
     bool                                   nonAnonymous; // got status code 100 ?
-    ActionList *                           actions;
-    IconAction *                           act_bookmark, *act_pastesend;
-    TypeAheadFindBar *                     typeahead;
-    //#ifdef WHITEBOARDING
-    //    IconAction *act_whiteboard;
-    //#endif
+    ActionList                            *actions;
+    IconAction                            *act_bookmark, *act_pastesend;
+    TypeAheadFindBar                      *typeahead;
+    // #ifdef WHITEBOARDING
+    //     IconAction *act_whiteboard;
+    // #endif
     QAction *act_send, *act_scrollup, *act_scrolldown, *act_close;
-    QAction *act_mini_cmd, *act_nick, *act_hide, *act_copy_muc_jid;
+    QAction *act_mini_cmd, *act_nick, *act_hide, *act_copy_muc_jid, *act_invite;
     QAction *act_minimize;
 
     MCmdSimpleSite mCmdSite;
@@ -244,6 +282,17 @@ public:
     bool   alert;
     bool   gcSelfPresenceSupported = false;
     bool   gcSelfAvatarRequested   = false; // when self presence is not supported
+    bool   forceQuit               = false; // ignore hide-when-closing option
+    QTimer selfPingIdle_;
+    bool selfPingPending_ = false;
+    QTimer occupantMetadataTimer_;
+    XMPP::Features roomFeatures;
+    bool initialRosterReady_ = false;
+    QHash<QString, QByteArray> requestedAvatars_;
+    // Bound optional attempts for a room session, including failed hashes.
+    QSet<QString> requestedCaps_;
+    static constexpr int MaxOptionalCapsAttempts = 4096;
+    std::optional<Status> pendingRoomAvatar_;
 
     QStringList hist;
     int         histAt;
@@ -253,6 +302,7 @@ public:
 
     int logSize;
     int rosterSize;
+    int rosterRestoreSize = 150; // The participant list's width before it was hidden.
 
     int logHeight;
     int chateditHeight;
@@ -263,17 +313,14 @@ public:
 
 public:
     ChatEdit *mle() const { return dlg->ui_.mle->chatEdit(); }
-    ChatView *te_log() const { return dlg->ui_.log; }
 
 public slots:
-    void addEmoticon(const PsiIcon *icon) { addEmoticon(icon->defaultText()); }
-
-    void addEmoticon(QString text)
+    void addEmoticon(QString text, QString iconName)
     {
         if (!dlg->isActiveTab())
             return;
 
-        PsiRichText::addEmoticon(mle(), text);
+        PsiRichText::addEmoticon(mle(), text, iconName);
     }
 
     void sp_result(StatusPingTask::Result res, QString id)
@@ -332,6 +379,40 @@ public slots:
                                   .arg(idle->jid().resource(), idle->time().toString(), idle->status()),
                               false);
         }
+    }
+
+    void noteRoomActivity()
+    {
+        if (state == Connected && dlg->account()->isConnected() && !self.isEmpty())
+            selfPingIdle_.start(); // Quiet for 15 minutes before a self-ping.
+    }
+
+    void automaticSelfPing()
+    {
+        if (state != Connected || !dlg->account()->isConnected() || self.isEmpty() || selfPingPending_)
+            return;
+        selfPingPending_ = true;
+        const Jid target = dlg->jid().withResource(self);
+        auto *task = new StatusPingTask(target, dlg->account()->client()->rootTask());
+        connect(task, &StatusPingTask::result, this, [this](StatusPingTask::Result result, const QString &) {
+            selfPingPending_ = false;
+            if (state != Connected || !dlg->account()->isConnected())
+                return;
+            if (result == StatusPingTask::NotOccupant || result == StatusPingTask::OtherErr) {
+                dlg->appendSysMsg(tr("Room membership lost; attempting to rejoin."), false);
+                // A room that forgot its occupant can remain locally 'joined'.
+                // Retire that state before attempting a fresh MUC join.
+                dlg->account()->groupChatLeave(dlg->jid().domain(), dlg->jid().node());
+                state = Idle;
+                dlg->goConn();
+            } else {
+                if (result == StatusPingTask::Timeout)
+                    selfPingIdle_.start(60 * 1000); // Uncertain; retry, don't rejoin.
+                else
+                    noteRoomActivity();
+            }
+        });
+        task->go(true);
     }
 
     void doSPing()
@@ -441,7 +522,13 @@ join <channel>{,<channel>} [pass{,<pass>}
                 LanguageManager::LangId id; // no language identifier
                 auto                    topicMap = dlg->d->subjectMap;
                 topicMap.insert(id, topic);
-                dlg->sendNewTopic(topicMap);
+                // A topic is server-maintained room state, not encrypted chat content.
+                if (dlg->account()->encryptionController()->explicitlySelectedMethod(dlg->jid()).isEmpty()
+                    || QMessageBox::warning(dlg, tr("Room Topic"),
+                                            tr("The room topic is not end-to-end encrypted. Send it anyway?"),
+                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
+                    dlg->sendNewTopic(topicMap);
+                }
             } else if (cmd == "version" && command.count() > 1) {
                 QString           nick    = command[1].trimmed();
                 Jid               target  = dlg->jid().withResource(nick);
@@ -463,7 +550,7 @@ join <channel>{,<channel>} [pass{,<pass>}
                 newstate = oldstate;
                 return true;
             } else if (cmd == "leave") {
-                dlg->close();
+                dlg->leave();
             } else if (!cmd.isEmpty()) {
                 return false;
             }
@@ -499,7 +586,7 @@ join <channel>{,<channel>} [pass{,<pass>}
             }
         }
         QStringList res;
-        for (const QString &cmd : all) {
+        for (const QString &cmd : std::as_const(all)) {
             if (cmd.startsWith(query, Qt::CaseInsensitive)) {
                 res << cmd;
             }
@@ -513,17 +600,8 @@ public:
     void doTrackBar()
     {
         trackBar = false;
-        te_log()->doTrackBar();
+        dlg->nativeTimeline_->markUnreadBoundary();
     }
-    void doFileShare(const QList<Reference> &refs, const QString &desc)
-    {
-        Message m(dlg->jid());
-        m.setType("groupchat");
-        m.setReferences(refs);
-        m.setBody(desc);
-        dlg->aSend(m);
-    }
-
 public:
     QString lastReferrer; // contains nick of last person, who have said "yourNick: ..."
 
@@ -564,13 +642,10 @@ public slots:
 public:
     bool eventFilter(QObject *obj, QEvent *ev)
     {
-        if (obj == te_log()->realTextWidget()) {
-            if (ev->type() == QEvent::MouseButtonPress)
-                mle()->setFocus();
-            return QObject::eventFilter(obj, ev);
-        }
-
-        if (te_log()->handleCopyEvent(obj, ev, mle()))
+        if (obj == mle() && ev->type() == QEvent::ShortcutOverride
+            && static_cast<QKeyEvent *>(ev)->matches(QKeySequence::Copy)
+            && !mle()->textCursor().hasSelection()
+            && dlg->nativeTimeline_->copyCurrentTextSelection())
             return true;
 
         if (obj == mle() && ev->type() == QEvent::KeyPress) {
@@ -591,7 +666,7 @@ public:
     class TabCompletionMUC : public TabCompletion {
     public:
         GCMainDlg::Private *p_;
-        TabCompletionMUC(GCMainDlg::Private *p) : p_(p), nickSeparator(":") {};
+        TabCompletionMUC(GCMainDlg::Private *p) : p_(p), nickSeparator(":") { };
 
         virtual void setup(QString str, int pos, int &start, int &end)
         {
@@ -612,7 +687,7 @@ public:
 
             QString postAdd = atStart_ ? nickSeparator + " " : "";
 
-            for (const QString &nick : nicks) {
+            for (const QString &nick : std::as_const(nicks)) {
                 if (nick.left(toComplete_.length()).toLower() == toComplete_.toLower()) {
                     suggestedNicks << nick + postAdd;
                 }
@@ -671,10 +746,85 @@ void GCMainDlg::onNickInsertClick(const QString &nick)
     ui_.mle->chatEdit()->setFocus();
 }
 
+void GCMainDlg::outgoingReactions(const QString &messageId, const QSet<QString> &reactions)
+{
+    Message m(jid());
+    m.setType(Message::Type::Groupchat);
+    m.setReactions({ messageId, reactions });
+    m.setProcessingHints(Message::Store);
+    QString id = account()->client()->genUniqueId();
+    m.setId(id); // we need id early for message manipulations in chatview
+    m.setTimeStamp(QDateTime::currentDateTime());
+    // d->mle()->appendMessageHistory(m.body());
+
+    emit aSend(m);
+}
+
+bool GCMainDlg::canModerateMessages() const
+{
+    const auto self = d->usersModel->selfContact();
+    return roomInfoKnown_ && d->roomFeatures.test("urn:xmpp:message-moderate:1") && d->state == Private::Connected
+        && account()->isConnected() && self && self->status.mucItem().role() == MUCItem::Moderator;
+}
+
+void GCMainDlg::sendModeratedRetraction(const QString &roomStanzaId)
+{
+    if (!canModerateMessages() || roomStanzaId.isEmpty())
+        return;
+    const Jid room(jid().bare());
+    auto *task = new XMPP::ModeratedRetractionTask(account()->client()->rootTask());
+    task->request(room, { room, roomStanzaId });
+    connect(task, &XMPP::Task::finished, this, [this, task] {
+        if (!task->success())
+            appendSysMsg(tr("Could not retract a message as moderator: %1").arg(task->statusString()), true);
+    });
+    task->go(true);
+}
+
+void GCMainDlg::sendMessageRetraction(const QString &messageId)
+{
+    Message m(jid());
+    m.setId(account()->client()->genUniqueId());
+    m.setType(Message::Type::Groupchat);
+    m.setRetraction(messageId);
+    m.setProcessingHints(Message::Store);
+    // QString id = account()->client()->genUniqueId();
+    // m.setId(id); // we need id early for message manipulations in chatview
+    // m.setTimeStamp(QDateTime::currentDateTime());
+    //  d->mle()->appendMessageHistory(m.body());
+
+    emit aSend(m);
+}
+
 void GCMainDlg::doContactContextMenu(const QString &nick)
+{
+    showContactContextMenu(nick, QCursor::pos());
+}
+
+void GCMainDlg::showContactContextMenu(const QString &nick, const QPoint &globalPosition)
 {
     auto itm = d->usersModel->findEntry(nick);
     if (!itm) {
+        // History can outlive presence. Do not offer moderation/private-MUC
+        // actions against an absent (or possibly reused) occupant address.
+        auto *menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->addAction(tr("%1 is not in the room").arg(nick))->setEnabled(false);
+        connect(menu->addAction(tr("Insert nickname")), &QAction::triggered, this,
+                [this, nick] { onNickInsertClick(nick); });
+        connect(menu->addAction(tr("Copy nickname")), &QAction::triggered, this,
+                [nick] { QApplication::clipboard()->setText(nick); });
+        const auto real = formerParticipantAddresses_.value(nick);
+        if (real.isValid() && !real.isEmpty()) {
+            menu->addSeparator();
+            connect(menu->addAction(tr("Copy last known address")), &QAction::triggered, this,
+                    [real] { QApplication::clipboard()->setText(real.full()); });
+            connect(menu->addAction(tr("User Info")), &QAction::triggered, this,
+                    [this, real] { account()->actionInfo(real); });
+            connect(menu->addAction(tr("Open Chat Window")), &QAction::triggered, this,
+                    [this, real] { account()->actionOpenChat(real); });
+        }
+        menu->popup(globalPosition);
         return;
     }
 
@@ -688,10 +838,11 @@ void GCMainDlg::doContactContextMenu(const QString &nick)
 
     bool     self = d->self == itm->name;
     QAction *act;
-    QMenu *  pm = new QMenu();
+    QMenu   *pm = new QMenu();
     act         = new QAction(IconsetFactory::icon("psi/sendMessage").icon(), tr("Send &Message"), pm);
     pm->addAction(act);
     act->setData(0);
+    act->setVisible(PsiOptions::singleMessagesEnabled());
     act = new QAction(IconsetFactory::icon("psi/start-chat").icon(), tr("Open &Chat Window"), pm);
     pm->addAction(act);
     act->setData(1);
@@ -809,14 +960,26 @@ void GCMainDlg::doContactContextMenu(const QString &nick)
     pm->addAction(act);
     act->setData(3);
 
+#ifdef PSI_PLUGINS
+    auto *pluginMenu = new QMenu(tr("Plugins"), pm);
+    PluginManager::instance()->addMucOccupantMenu(pluginMenu, account(), jid().withResource(itm->name).full());
+    if (!pluginMenu->isEmpty())
+        pm->addMenu(pluginMenu);
+#endif
+
     const QString css = PsiOptions::instance()->getOption("options.ui.chat.css").toString();
     if (!css.isEmpty()) {
         pm->setStyleSheet(css);
     }
     int  x       = -1;
     bool enabled = false;
-    act          = pm->exec(QCursor::pos());
-    if (act) {
+    const QString actionNick = itm->name;
+    act          = pm->exec(globalPosition);
+    if (act
+#ifdef PSI_PLUGINS
+        && !pluginMenu->actions().contains(act)
+#endif
+    ) {
         x       = act->data().toInt();
         enabled = act->isEnabled();
     }
@@ -824,10 +987,13 @@ void GCMainDlg::doContactContextMenu(const QString &nick)
 
     if (x == -1 || !enabled)
         return;
-    lv_action(itm->name, itm->status, x);
+    // Presence may have changed while exec() ran its nested event loop.
+    if (auto *current = d->usersModel->findEntry(actionNick))
+        lv_action(current->name, current->status, x);
 }
 
-GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : TabbableWidget(j.bare(), pa, tabManager)
+GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) :
+    TabbableWidget(j.bare(), pa, tabManager)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     d       = new Private(this);
@@ -835,7 +1001,7 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
     d->mucNameSource       = Private::TitleNone;
     account()->dialogRegister(this, jid());
     connect(account(), SIGNAL(updatedActivity()), SLOT(pa_updatedActivity()));
-    d->mucManager = new MUCManager(account(), jid());
+    d->mucManager = new MUCManager(account()->client(), jid());
 
     d->pending    = 0;
     d->hPending   = 0;
@@ -858,18 +1024,125 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
     setAcceptDrops(true);
 
     ui_.setupUi(this);
+    ui_.pb_rejoin->hide();
+    connect(ui_.pb_rejoin, &QPushButton::clicked, this, [this] {
+        if (d->technicalRemoval && account()->loggedIn()
+            && (d->state == Private::ForcedLeave || d->state == Private::Idle))
+            reactivate();
+    });
+    // Archived failures arrive as regular history entries. Keep the
+    // existing live failure notification until live failure routing is unified.
+    connect(account()->client(), &XMPP::Client::stanzaDecryptionFailed, this,
+            [this](const QString &methodId, const Jid &peer, XMPP::EncryptionJob::Error errorCode,
+                   const QString &error, const XMPP::EncryptionMetadata &metadata) {
+                using Error = XMPP::EncryptionJob::Error;
+                if (peer.bare() != jid().bare() || metadata.details.value(QStringLiteral("archiveReplay")).toBool()
+                    || errorCode == Error::DuplicateMessage || errorCode == Error::Cancelled)
+                    return;
+                const QString sender = peer.resource().isEmpty() ? peer.full() : peer.resource();
+                appendSysMsg(tr("Could not decrypt %1 message from %2: %3").arg(methodId, sender, error));
+            });
+    nativeTimeline_ = new MamChatWidget(ui_.topFrame);
+    nativeTimeline_->setGroupChat(true);
+    connect(account()->displayedSync(), &PsiDisplayedSync::stateChanged, this, [this](const Jid &chat, bool room) {
+        if (room && chat.bare() == jid().bare())
+            updateDisplayedSync();
+    }, Qt::QueuedConnection);
+    connect(account()->displayedSync(), &PsiDisplayedSync::readyChanged, this, &GCMainDlg::updateDisplayedSync,
+            Qt::QueuedConnection);
+    connect(nativeTimeline_, &Mattermost::LongListWidget::visibleRangeChanged, this,
+            [this](int, int) { QTimer::singleShot(0, this, &GCMainDlg::updateDisplayedSync); });
+    // A logical range can become visible before its concrete rows exist.
+    // Re-evaluate displayed state once those rows are materialized.
+    connect(nativeTimeline_, &Mattermost::LongListWidget::materializedRangeChanged, this,
+            [this](int, int) { QTimer::singleShot(0, this, &GCMainDlg::updateDisplayedSync); });
+    nativeTimeline_->setModerationPermissionResolver([this] { return canModerateMessages(); });
+    connect(nativeTimeline_, &MamChatWidget::unreadIncomingCountChanged, this,
+            [this](int) { emit unreadStateChanged(); });
+    connect(nativeTimeline_, &MamChatWidget::unreadTailChanged, this,
+            [this](bool) { emit unreadStateChanged(); });
+    const int logIndex = ui_.hsplitter->indexOf(ui_.log);
+    ui_.hsplitter->replaceWidget(logIndex, nativeTimeline_);
+    delete ui_.log; // .ui layout placeholder, not a message log.
+    // Qt 5 leaves the replacement explicitly hidden after reparenting.
+    nativeTimeline_->show();
+    connect(nativeTimeline_, &MamChatWidget::plainQuotesChanged, ui_.mle, &ChatEditProxy::setPlainQuotes);
+    configureNativeChat(nativeTimeline_, account(), true);
+    installNativeHistoryPayloadLoader(nativeTimeline_, account(), true, [this] { return jid(); },
+                                      [this] { return nick(); });
+    ChatMediaViewerSource::install(nativeTimeline_, account(),
+                                   { account()->id(), account()->jid().bare(), jid().bare(), true });
+    // AvatarCache owns both decoded pixmaps and negative PHOTO lookups.
+    // The chat supplies only the sender identity; never memoize a QPixmap
+    // (including a null one) inside the timeline.
+    nativeTimeline_->setAvatarResolver([this](const MessageView &message) {
+        return account()->avatarFactory()->getMucAvatar(jid().withResource(message.nick()));
+    }, [this] { return nick(); });
+    connect(nativeTimeline_, &MamChatWidget::outgoingReactions, this, &GCMainDlg::outgoingReactions);
+    connect(nativeTimeline_, &MamChatWidget::outgoingMessageRetraction, this, &GCMainDlg::sendMessageRetraction);
+    connect(nativeTimeline_, &MamChatWidget::moderatedRetractionRequested, this, &GCMainDlg::sendModeratedRetraction);
+    connect(nativeTimeline_, &MamChatWidget::editMessageRequested, ui_.mle->chatEdit(), &ChatEdit::startCorrection);
+    connect(nativeTimeline_, &MamChatWidget::contactMenuRequested, this, &GCMainDlg::showContactContextMenu);
+    connect(nativeTimeline_, &MamChatWidget::replyRequested, ui_.mle, &ChatEditProxy::setReply);
+    connect(nativeTimeline_, &MamChatWidget::quoteTextRequested, ui_.mle, &ChatEditProxy::insertAsQuote);
+    connect(nativeTimeline_, &MamChatWidget::forwardMessageRequested, this,
+            [this](const QString &id, const QString &sender, const QString &text) {
+        account()->psi()->invokeForwardMessage(id, XMPP::Jid(sender), text);
+    });
+    // Preserve Psi's established per-nickname coloring policy in both native
+    // layouts, including fixed/hash palettes and muted MAM/history records.
+    nativeTimeline_->setNicknameColorResolver([this](const MessageView &message) -> QColor {
+        if (message.isSpooled() && !PsiOptions::instance()->getOption(
+                QStringLiteral("options.ui.muc.colored-history")).toBool())
+            return ColorOpt::instance()->color(QStringLiteral("options.ui.look.colors.messages.informational"));
+        return QColor(d->nicknameColors.getMucNickColor(message.nick(), message.isLocal()));
+    });
+    connect(PsiOptions::instance(), &PsiOptions::optionChanged, nativeTimeline_,
+            [this](const QString &option) {
+        if (option == QLatin1String("options.ui.muc.use-nick-coloring")
+            || option == QLatin1String("options.ui.muc.use-hash-nick-coloring")
+            || option == QLatin1String("options.ui.muc.colored-history")
+            || option == QLatin1String("options.ui.look.colors.muc.nick-colors"))
+            nativeTimeline_->refreshNicknameColors();
+    });
+    connect(ColorOpt::instance(), &ColorOpt::changed, nativeTimeline_, [this](const QString &option) {
+        if (option == QLatin1String("options.ui.look.colors.messages.informational"))
+            nativeTimeline_->refreshNicknameColors();
+    });
+    connect(nativeTimeline_, &MamChatWidget::nicknameClicked, this, &GCMainDlg::onNickInsertClick);
+    connect(nativeTimeline_, &MamChatWidget::avatarClicked, this,
+            [this](const QString &nickname, bool) {
+        if (!nickname.isEmpty())
+            account()->invokeGCInfo(jid().withResource(nickname));
+    });
+    connect(nativeTimeline_, &MamChatWidget::olderMessagesRequested, this, &GCMainDlg::loadOlderMamMessages,
+            Qt::QueuedConnection);
+    connect(nativeTimeline_, &MamChatWidget::archiveRangeRequested, this, &GCMainDlg::loadMamRange,
+            Qt::QueuedConnection);
+    connect(nativeTimeline_, &MamChatWidget::archiveRangeCancelled, this, [this] {
+        if (mamTask_) {
+            mamTask_->safeDelete();
+            mamTask_.clear();
+        }
+    });
+    connect(nativeTimeline_, &MamChatWidget::archiveSeekUnavailable, this, [this](const QString &) {
+        appendSysMsg(
+            tr("This archive cannot position messages by index. Older history remains available by scrolling."));
+    });
+    connect(account(), &PsiAccount::disconnected, this, [this] {
+        nativeTimeline_->cancelArchiveRanges();
+        mamArchiveReady_ = false;
+        if (mamTask_) {
+            mamTask_->safeDelete();
+            mamTask_.clear();
+        }
+        nativeTimeline_->setHistoryExhausted(localExhausted_);
+        nativeTimeline_->setHistoryLoading(false);
+    });
+    nativeTimeline_->maybeContinueInitialHistoryFill();
     d->tabmode = PsiOptions::instance()->getOption("options.ui.tabs.use-tabs").toBool();
 
-    ui_.log->setSessionData(true, false, jid(), jid().full()); // FIXME change conference name
-#ifdef WEBKIT
-    ui_.log->setAccount(account());
-#else
-    ui_.log->setMediaOpener(account()->fileSharingDeviceOpener());
-#endif
-
-    connect(ui_.log, SIGNAL(showNM(QString)), this, SLOT(doContactContextMenu(QString)));
     connect(URLObject::getInstance(), SIGNAL(openURL(QString)), SLOT(openURL(QString)));
-    connect(ui_.log, SIGNAL(nickInsertClick(QString)), SLOT(onNickInsertClick(QString)));
 
     PsiToolTip::install(ui_.le_topic);
 
@@ -880,12 +1153,18 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
 */
     ui_.tb_emoticons->setIcon(IconsetFactory::icon("psi/smile").icon());
 
-#ifdef Q_OS_MAC
-    // seems its useless hack
-    // connect(ui_.log, SIGNAL(selectionChanged()), SLOT(logSelectionChanged()));
-#endif
 
     ui_.lv_users->setModel(d->usersModel);
+    d->occupantMetadataTimer_.setSingleShot(true);
+    d->occupantMetadataTimer_.setInterval(500);
+    connect(&d->occupantMetadataTimer_, &QTimer::timeout, this, &GCMainDlg::requestVisibleOccupantMetadata);
+    connect(ui_.lv_users, &GCUserView::visibleRowsPainted, this, &GCMainDlg::scheduleOccupantMetadata);
+    connect(nativeTimeline_, &Mattermost::LongListWidget::visibleRangeChanged, this,
+            [this](int, int) { scheduleOccupantMetadata(); });
+    connect(pa->client()->capsManager(), &CapsManager::capsChanged, this, [this](const Jid &address) {
+        if (address.compare(jid(), false) && !address.resource().isEmpty())
+            d->usersModel->updateAvatar(address.resource());
+    });
     connect(ui_.lv_users, SIGNAL(contextMenuRequested(const QString &)), SLOT(doContactContextMenu(const QString &)));
     connect(ui_.lv_users, SIGNAL(action(const QString &, const Status &, int)),
             SLOT(lv_action(const QString &, const Status &, int)));
@@ -896,9 +1175,13 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
 
     // typeahead find bar
     QHBoxLayout *hb3a = new QHBoxLayout();
-    d->typeahead      = new TypeAheadFindBar(ui_.log->textWidget(), tr("Find toolbar"), nullptr);
+    d->typeahead      = new TypeAheadFindBar(nativeTimeline_, tr("Find toolbar"), nullptr);
     hb3a->addWidget(d->typeahead);
     ui_.vboxLayout1->addLayout(hb3a);
+
+    ui_.lb_ident->setAccount(account());
+    ui_.lb_ident->setShowJid(false);
+    connect(account()->psi(), &PsiCon::accountCountChanged, this, &GCMainDlg::updateIdentityVisibility);
 
     ActionList *actList = account()->psi()->actionList()->actionLists(PsiActionList::Actions_Groupchat).at(0);
     for (const QString &name : actList->actions()) {
@@ -918,24 +1201,21 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
         } else if (name == QString::fromLatin1("gchat_html_text")) {
             connect(action, &QAction::triggered, d->mle(), &ChatEdit::doHTMLTextMenu);
         } else if (name == QString::fromLatin1("gchat_icon")) {
-            connect(account()->psi()->iconSelectPopup(), SIGNAL(textSelected(QString)), d, SLOT(addEmoticon(QString)));
+            connect(action, &QAction::triggered, this,
+                    [this]() { account()->psi()->iconSelectPopup()->popupForKeyboard(d->mle()); });
+            connect(account()->psi()->iconSelectPopup(), SIGNAL(emoticonSelected(QString,QString)), d, SLOT(addEmoticon(QString,QString)));
             action->setMenu(pa->psi()->iconSelectPopup());
             ui_.tb_emoticons->setMenu(pa->psi()->iconSelectPopup());
-        } else if (name == QString::fromLatin1("gchat_info")) {
-            connect(action, SIGNAL(triggered()), SLOT(doInfo()));
         } else if (name == QString::fromLatin1("gchat_share_files")) {
-            connect(action, &QAction::triggered, account(), [this]() {
-                FileShareDlg::shareFiles(
-                    account(), jid().withResource(d->self),
-                    [this](const QList<XMPP::Reference> &&rl, const QString &desc) {
-                        d->doFileShare(std::move(rl), desc);
-                    },
-                    this);
-            });
+            connect(action, &QAction::triggered, this, [this]() { shareFiles(); });
         } else if (name == "gchat_pin_tab") {
             connect(action, SIGNAL(triggered()), SLOT(pinTab()));
         } else if (name == QLatin1String("gchat_templates")) {
             action->setMenu(getTemplateMenu());
+        } else if (name == QLatin1String("gchat_paste_send")) {
+            connect(action, SIGNAL(triggered()), SLOT(doPasteAndSend()));
+        } else if (name == QLatin1String("gchat_set_topic")) {
+            connect(action, &QAction::triggered, this, &GCMainDlg::openTopic);
         }
     }
 
@@ -945,10 +1225,10 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
         d->actions->addAction(name, action);
     }
 
-    //#ifdef WHITEBOARDING
-    //    d->act_whiteboard = new IconAction(tr("Open a Whiteboard"), "psi/whiteboard", tr("Open a &Whiteboard"), 0,
-    //    this); connect(d->act_whiteboard, SIGNAL(triggered()), SLOT(openWhiteboard()));
-    //#endif
+    // #ifdef WHITEBOARDING
+    //     d->act_whiteboard = new IconAction(tr("Open a Whiteboard"), "psi/whiteboard", tr("Open a &Whiteboard"), 0,
+    //     this); connect(d->act_whiteboard, SIGNAL(triggered()), SLOT(openWhiteboard()));
+    // #endif
 
     d->act_nick = new QAction(this);
     d->act_nick->setText(tr("Change Nickname..."));
@@ -959,41 +1239,64 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
     connect(d->act_mini_cmd, SIGNAL(triggered()), d, SLOT(doMiniCmd()));
     addAction(d->act_mini_cmd);
 
-    d->act_bookmark  = new IconAction(this);
     auto actSetTopic = d->actions->action("gchat_set_topic");
-    connect(actSetTopic, &IconAction::triggered, this, &GCMainDlg::openTopic);
-    connect(d->act_bookmark, SIGNAL(triggered()), SLOT(doBookmark()));
     ui_.le_topic->addAction(actSetTopic);
+
+    d->act_bookmark = new IconAction(this);
+    connect(d->act_bookmark, SIGNAL(triggered()), SLOT(doBookmark()));
     ui_.le_topic->addAction(d->act_bookmark);
 
+    d->act_invite = new QAction(tr("Invite a Contact..."), this);
+    connect(d->act_invite, &QAction::triggered, this, [this] {
+        if (d->state != Private::Connected || !account()->isAvailable())
+            return;
+        auto *dialog = new MucInviteDialog(jid(), account()->jid(), this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        for (auto *user : *account()->userList()) {
+            if (user->inList() && !user->isSelf() && !user->isConference() && !user->isPrivate()
+                && !user->isTransport())
+                dialog->addContact(user->name(), user->jid());
+        }
+        dialog->prepare();
+        connect(dialog, &QDialog::accepted, this, [this, dialog] {
+            const auto target = dialog->recipient();
+            if (d->state != Private::Connected || !account()->isAvailable() || !target.isValid())
+                return;
+            if (d->usersModel->hasJid(target)) {
+                QMessageBox::information(this, tr("Invite a Contact"), tr("This contact is already in the room."));
+                return;
+            }
+            account()->actionInvite(target, jid().bare());
+        });
+        connect(d->act_invite, &QAction::changed, dialog, [this, dialog] {
+            if (!d->act_invite->isEnabled())
+                dialog->reject();
+        });
+        dialog->open();
+    });
+    ui_.le_topic->addAction(d->act_invite);
+
     d->act_copy_muc_jid = new QAction(tr("Copy Groupchat JID"), this);
-    connect(d->act_copy_muc_jid, SIGNAL(triggered()), SLOT(copyMucJid()));
+    connect(d->act_copy_muc_jid, &QAction::triggered, this,
+            [this]() { QApplication::clipboard()->setText(jid().bare()); });
     ui_.le_topic->addAction(d->act_copy_muc_jid);
 
     BookmarkManager *bm = account()->bookmarkManager();
-    d->act_bookmark->setVisible(bm->isAvailable());
-    if (bm->isAvailable()) {
-        updateBookmarkIcon();
-    }
+    updateBookmarkIcon();
     connect(bm, SIGNAL(availabilityChanged()), SLOT(updateBookmarkIcon()));
     connect(bm, SIGNAL(conferencesChanged(QList<ConferenceBookmark>)), SLOT(updateBookmarkIcon()));
     connect(bm, SIGNAL(conferencesChanged(QList<ConferenceBookmark>)), SLOT(updateMucName()));
     connect(bm, SIGNAL(bookmarksSaved()), SLOT(updateBookmarkIcon()));
 
-    d->act_pastesend = new IconAction(tr("Paste and Send"), "psi/action_paste_and_send", tr("Paste and Send"), 0, this);
-    connect(d->act_pastesend, SIGNAL(triggered()), SLOT(doPasteAndSend()));
+    d->act_pastesend = d->actions->action("gchat_paste_send");
 
     d->act_minimize = new QAction(this);
     connect(d->act_minimize, SIGNAL(triggered()), SLOT(doMinimize()));
     addAction(d->act_minimize);
 
-    int s = PsiIconset::instance()->system().iconSize();
-    ui_.toolbar->setIconSize(QSize(s, s));
-
-    //#ifdef WHITEBOARDING
-    //    ui_.toolbar->addAction(d->act_whiteboard);
-    //#endif
-    ui_.toolbar->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Maximum);
+    // #ifdef WHITEBOARDING
+    //     ui_.toolbar->addAction(d->act_whiteboard);
+    // #endif
 
     // Common actions
     d->act_send = new QAction(this);
@@ -1005,7 +1308,7 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
     connect(ui_.pb_send, SIGNAL(customContextMenuRequested(const QPoint)), SLOT(sendButtonMenu()));
     d->act_close = new QAction(this);
     addAction(d->act_close);
-    connect(d->act_close, SIGNAL(triggered()), SLOT(close()));
+    connect(d->act_close, &QAction::triggered, this, &GCMainDlg::leave);
     d->act_hide = new QAction(this);
     addAction(d->act_hide);
     connect(d->act_hide, SIGNAL(triggered()), SLOT(hideTab()));
@@ -1017,14 +1320,37 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
     connect(d->act_scrolldown, SIGNAL(triggered()), SLOT(scrollDown()));
 
     ui_.mini_prompt->hide();
-    connect(ui_.mle, SIGNAL(textEditCreated(QTextEdit *)), SLOT(chatEditCreated()));
     chatEditCreated();
-    ui_.log->init(); // we are ready to do that now. chatEditCreated() inited last pieces required for this init
 
     d->pm_settings = new QMenu(this);
+    encryptionMenu_ = new QMenu(tr("Encryption"), this);
+    connect(encryptionMenu_, &QMenu::aboutToShow, this, &GCMainDlg::buildEncryptionMenu);
+    encryptionAction_ = d->actions->action("gchat_encryption");
+    d->actions->action("gchat_encryption")->setPsiIcon(nullptr);
+    connect(account()->encryptionController(), &PsiEncryptionController::selectedMethodChanged, this,
+            [this](const Jid &changed, const QString &) {
+                if (changed.bare() == jid().bare())
+                    updateEncryptionAction();
+            });
+    connect(account()->encryptionController(), &PsiEncryptionController::methodsChanged,
+            this, &GCMainDlg::updateEncryptionAction);
+    connect(account()->encryptionController(), &PsiEncryptionController::roomPolicyChanged, this,
+            [this](const QString &bare) {
+                if (bare == jid().bare()) {
+                    closeRoomEncryptionSession();
+                    updateEncryptionAction();
+                }
+            });
+    connect(account()->encryptionController(), &PsiEncryptionController::methodStateChanged,
+            this, [this](const QString &) { updateEncryptionAction(); });
+    updateEncryptionAction();
     connect(d->pm_settings, SIGNAL(aboutToShow()), SLOT(buildMenu()));
     ui_.tb_actions->setMenu(d->pm_settings);
-    ui_.tb_actions->setIcon(IconsetFactory::icon("psi/select").icon());
+
+    // Shows or hides the participant list by moving the splitter.
+    ui_.tb_users->setIcon(IconsetFactory::icon("psi/groupChat").icon());
+    connect(ui_.tb_users, &QToolButton::clicked, this, &GCMainDlg::setUserListVisible);
+    d->rosterRestoreSize = PsiOptions::instance()->getOption("options.ui.muc.roster-restore-width", 150).toInt();
 
     connect(ui_.hsplitter, SIGNAL(splitterMoved(int, int)), this, SLOT(horizSplitterMoved()));
     connect(ui_.vsplitter, SIGNAL(splitterMoved(int, int)), this, SLOT(verticalSplitterMoved(int, int)));
@@ -1043,29 +1369,24 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
 
     if (leftRoster)
         ui_.hsplitter->insertWidget(0, ui_.lv_users); // Swap widgets
+    updateUserListButton();
 
     // resize the vertical splitter
     d->logHeight      = PsiOptions::instance()->getOption("options.ui.chat.log-height").toInt();
     d->chateditHeight = PsiOptions::instance()->getOption("options.ui.chat.chatedit-height").toInt();
-    setVSplitterPosition(d->logHeight, d->chateditHeight);
+    QTimer::singleShot(0, this, [this]() { setVSplitterPosition(d->logHeight, d->chateditHeight); });
 
     X11WM_CLASS("groupchat");
 
     ui_.mle->chatEdit()->setFocus();
-    ui_.log->realTextWidget()->installEventFilter(d);
 
     // Connect signals from MUC manager
-    connect(d->mucManager, SIGNAL(action_error(MUCManager::Action, int, const QString &)),
-            SLOT(action_error(MUCManager::Action, int, const QString &)));
+    connect(d->mucManager, &MUCManager::action_error, this, &GCMainDlg::action_error);
     connect(d->mucManager, SIGNAL(action_success(MUCManager::Action)), d->usersModel, SLOT(updateAll()));
 
     updateMucName();
     updateGCVCard();
-    JT_DiscoInfo *disco = new JT_DiscoInfo(
-        account()->client()->rootTask()); // FIXME in fact xep says we should do this before entering.
-    connect(disco, SIGNAL(finished()), SLOT(discoInfoFinished())); // but we need this just for name for now.
-    disco->get(jid());                                             // From other side we could provide the name outside.
-    disco->go(true);
+    updateConfiguration();
 
     setLooks();
     setToolbuttons();
@@ -1073,8 +1394,6 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
     invalidateTab();
     setConnecting();
 
-    connect(ui_.log->textWidget(), SIGNAL(quote(const QString &)), ui_.mle->chatEdit(),
-            SLOT(insertAsQuote(const QString &)));
     connect(pa->avatarFactory(), &AvatarFactory::avatarChanged, this, &GCMainDlg::avatarUpdated);
 
 #ifdef PSI_PLUGINS
@@ -1084,6 +1403,12 @@ GCMainDlg::GCMainDlg(PsiAccount *pa, const Jid &j, TabManager *tabManager) : Tab
 
 GCMainDlg::~GCMainDlg()
 {
+    resetOccupantMetadata();
+    for (auto *job : std::as_const(pendingEncryptedMessages_))
+        disconnect(job, nullptr, this, nullptr);
+    closeRoomEncryptionSession();
+    if (mamTask_)
+        mamTask_->safeDelete();
     //  Save splitters size
     PsiOptions::instance()->setOption("options.ui.muc.log-width", d->logSize);
     PsiOptions::instance()->setOption("options.ui.muc.roster-width", d->rosterSize);
@@ -1092,8 +1417,6 @@ GCMainDlg::~GCMainDlg()
         account()->groupChatLeave(jid().domain(), jid().node());
     }
 
-    // QMimeSourceFactory *m = ui_.log->mimeSourceFactory();
-    // ui_.log->setMimeSourceFactory(0);
     // delete m;
 
     account()->dialogUnregister(this);
@@ -1117,6 +1440,40 @@ void GCMainDlg::horizSplitterMoved()
 
     PsiOptions::instance()->setOption("options.ui.muc.log-width", d->logSize);
     PsiOptions::instance()->setOption("options.ui.muc.roster-width", d->rosterSize);
+    if (d->rosterSize > 0 && d->rosterSize != d->rosterRestoreSize) {
+        d->rosterRestoreSize = d->rosterSize;
+        PsiOptions::instance()->setOption("options.ui.muc.roster-restore-width", d->rosterRestoreSize);
+    }
+    updateUserListButton();
+}
+
+void GCMainDlg::setUserListVisible(bool visible)
+{
+    QList<int> sizes = ui_.hsplitter->sizes();
+    if (sizes.size() != 2)
+        return;
+    const bool leftRoster = PsiOptions::instance()->getOption("options.ui.muc.roster-at-left").toBool();
+    const int  total      = sizes.first() + sizes.last();
+    // Shown again where the splitter was before, but never wider than the log.
+    const int roster = visible ? qBound(ui_.lv_users->minimumWidth(), d->rosterRestoreSize, qMax(1, total / 2)) : 0;
+    if (leftRoster)
+        sizes = { roster, total - roster };
+    else
+        sizes = { total - roster, roster };
+    ui_.hsplitter->setSizes(sizes);
+    horizSplitterMoved();
+}
+
+void GCMainDlg::updateUserListButton()
+{
+    const QList<int> sizes      = ui_.hsplitter->sizes();
+    const bool       leftRoster = PsiOptions::instance()->getOption("options.ui.muc.roster-at-left").toBool();
+    // Before the first layout the splitter has no sizes yet; use the saved one.
+    const int  roster  = sizes.size() == 2 && (sizes.first() + sizes.last()) > 0 ? (leftRoster ? sizes.first() : sizes.last())
+                                                                            : d->rosterSize;
+    const bool visible = roster > 0;
+    ui_.tb_users->setChecked(visible);
+    ui_.tb_users->setToolTip(visible ? tr("Hide participants") : tr("Show participants"));
 }
 
 void GCMainDlg::verticalSplitterMoved(int, int)
@@ -1157,6 +1514,7 @@ void GCMainDlg::ensureTabbedCorrectly()
         list << d->logSize << d->rosterSize;
     ui_.hsplitter->setSizes(QList<int>() << 0);
     ui_.hsplitter->setSizes(list);
+    updateUserListButton();
     UserListItem *u = account()->find(jid().bare());
     if (u) {
         setTabIcon(PsiIconset::instance()->statusPtr(u)->icon());
@@ -1171,6 +1529,7 @@ void GCMainDlg::ensureTabbedCorrectly()
 void GCMainDlg::setShortcuts()
 {
 
+    d->actions->action("gchat_icon")->setShortcuts(ShortcutManager::instance()->shortcuts("alist.gchat_icon"));
     d->actions->action("gchat_clear")->setShortcuts(ShortcutManager::instance()->shortcuts("chat.clear"));
     d->actions->action("gchat_find")->setShortcuts(ShortcutManager::instance()->shortcuts("chat.find"));
     d->act_send->setShortcuts(ShortcutManager::instance()->shortcuts("chat.send"));
@@ -1186,12 +1545,24 @@ void GCMainDlg::setShortcuts()
     d->act_minimize->setShortcuts(ShortcutManager::instance()->shortcuts("chat.minimize"));
 }
 
-void GCMainDlg::scrollUp() { ui_.log->scrollUp(); }
+void GCMainDlg::scrollUp()
+{
+    nativeTimeline_->verticalScrollBar()->triggerAction(QAbstractSlider::SliderPageStepSub);
+}
 
-void GCMainDlg::scrollDown() { ui_.log->scrollDown(); }
+void GCMainDlg::scrollDown()
+{
+    nativeTimeline_->verticalScrollBar()->triggerAction(QAbstractSlider::SliderPageStepAdd);
+}
 
 void GCMainDlg::closeEvent(QCloseEvent *e)
 {
+    if (!d->forceQuit && PsiOptions::instance()->getOption("options.ui.muc.hide-when-closing").toBool()
+        && !isTabbed()) {
+        hide();
+        e->ignore();
+        return;
+    }
     e->accept();
     if (d->state != Private::Connected)
         account()->groupChatLeave(d->dlg->jid().domain(), d->dlg->jid().node());
@@ -1208,6 +1579,13 @@ void GCMainDlg::activated()
 {
     TabbableWidget::activated();
 
+    // Restoring an already selected room from the tray does not move the
+    // scrollbar or change its visible row range. Re-evaluate read progress
+    // once the window is active and its viewport has settled.
+    QTimer::singleShot(0, nativeTimeline_, &MamChatWidget::refreshVisibleUnreadState);
+    QTimer::singleShot(0, this, &GCMainDlg::updateDisplayedSync);
+    scheduleOccupantMetadata();
+
     if (d->pending > 0) {
         d->pending      = 0;
         d->hPending     = 0;
@@ -1216,8 +1594,9 @@ void GCMainDlg::activated()
             u->setPending(d->pending, d->hPending);
             account()->updateEntry(*u);
         }
-        messagesRead(jid());
+        emit messagesRead(jid());
         invalidateTab();
+        emit unreadStateChanged();
     }
     doFlash(false);
 
@@ -1225,12 +1604,16 @@ void GCMainDlg::activated()
     d->trackBar = false;
 }
 
-void GCMainDlg::mucInfoDialog(const QString &title, const QString &message, const Jid &actor, const QString &reason)
+void GCMainDlg::mucInfoDialog(const QString &title, const QString &message, const MUCItem::Actor &actor,
+                              const QString &reason)
 {
     QString m = message;
 
-    if (!actor.isEmpty())
-        m += tr(" by %1").arg(actor.full());
+    if (!actor.nick.isEmpty())
+        m += tr(" by %1").arg(actor.nick);
+
+    if (!actor.jid.isEmpty())
+        m += tr(" by %1").arg(actor.jid.full());
     m += ".";
 
     if (!reason.isEmpty())
@@ -1245,7 +1628,7 @@ void GCMainDlg::mucInfoDialog(const QString &title, const QString &message, cons
 
 void GCMainDlg::logSelectionChanged()
 {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     // A hack to only give the message log focus when text is selected
 // seems its already useless. at least copy works w/o this hack
 //    if (ui_.log->textCursor().hasSelection())
@@ -1310,17 +1693,99 @@ void GCMainDlg::updateMucName()
     }
 }
 
+MucMessageAuthor::Policy GCMainDlg::messageAuthorPolicy() const
+{
+    using Policy = MucMessageAuthor::Policy;
+    if (!roomInfoKnown_ || d->state != Private::Connected)
+        return Policy::Unknown;
+    if (d->roomFeatures.test(QStringLiteral("urn:xmpp:occupant-id:0")))
+        return Policy::OccupantId;
+    return roomNonAnonymous_ ? Policy::NonAnonymous : Policy::SemiAnonymous;
+}
+
+void GCMainDlg::invalidateRoomConfiguration()
+{
+    roomInfoKnown_ = false;
+    topicModeratorsOnly_ = false;
+    if (d->topicDlg)
+        d->topicDlg->setEditable(canChangeTopic());
+    d->roomFeatures = XMPP::Features();
+    if (nativeTimeline_)
+        nativeTimeline_->refreshRetractionActions();
+    closeRoomEncryptionSession();
+    // Only the current disco task can establish room policy.
+    const auto previous = roomDiscoTask_;
+    roomDiscoTask_.clear();
+    if (previous)
+        previous->safeDelete();
+    updateEncryptionAction();
+}
+
+void GCMainDlg::updateConfiguration()
+{
+    // No encrypted sends or affiliation monitoring while room policy is
+    // being rechecked after a configuration change.
+    invalidateRoomConfiguration();
+
+    auto *disco = new JT_DiscoInfo(account()->client()->rootTask());
+    roomDiscoTask_ = disco;
+    connect(disco, &XMPP::Task::finished, this, &GCMainDlg::discoInfoFinished);
+    disco->get(jid());
+    disco->go(true);
+}
+
 void GCMainDlg::discoInfoFinished()
 {
-    JT_DiscoInfo *               t = static_cast<JT_DiscoInfo *>(sender());
+    auto *t = qobject_cast<JT_DiscoInfo *>(sender());
+    if (!t || t != roomDiscoTask_)
+        return;
+    roomDiscoTask_.clear();
+
+    if (t->success()) {
+        const auto &features = t->item().features();
+        d->roomFeatures = features;
+        roomMembersOnly_ = features.test("muc_membersonly");
+        roomNonAnonymous_ = features.test("muc_nonanonymous");
+        roomInfoKnown_ = true;
+    }
+    if (!mamArchiveReady_ && d->state == Private::Connected) {
+        mamArchiveReady_ = true;
+        qCDebug(PsiMam::historyLog) << "room-disco peer=" << jid().bare() << "archiveReady=" << mamArchiveReady_;
+        nativeTimeline_->setHistoryExhausted(false);
+        nativeTimeline_->maybeContinueInitialHistoryFill();
+    }
+    nativeTimeline_->refreshRetractionActions();
+    updateEncryptionAction();
+
     const DiscoItem::Identities &i = t->item().identities();
     if (i.count() > 0) {
         d->discoMucName = i.first().name;
     }
     auto x = t->item().findExtension(XData::Data_Result, QLatin1String("http://jabber.org/protocol/muc#roominfo"));
-    d->discoMucDescription = x.getField("muc#roominfo_description").value().value(0);
+    // XEP-0045 permits room configuration fields in extended disco info.
+    // Missing policy is not a denial. Let the server decide in that case.
+    const auto changeSubject = x.getField(QLatin1String("muc#roomconfig_changesubject")).value().value(0);
+    topicModeratorsOnly_ = t->success() && (changeSubject == QLatin1String("0") || changeSubject == QLatin1String("false"));
+    if (d->topicDlg)
+        d->topicDlg->setEditable(canChangeTopic());
+    d->discoMucDescription = x.getField(QLatin1String("muc#roominfo_description")).value().value(0);
     if (d->mucNameSource >= Private::TitleDisco) {
         updateMucName();
+    }
+    if (!d->gcSelfPresenceSupported) {
+        if (t->item().features().hasVCard()) {
+            // xep-0486 says either we have "muc#roominfo_avatarhash" with valid hash
+            // or don't have "muc#roominfo_avatarhash" at all and no avatar correspondingly.
+            // unfortunatelly we also have old server without this stuff in disco.
+            // So we are going to update avatar factory only we have "muc#roominfo_avatarhash".
+            // A drawback of this is inability to reset avatar by room configuration update notification.
+            auto field = x.findField(QLatin1String("muc#roominfo_avatarhash"));
+            if (field) {
+                auto avatarHash = field->value().value(0);
+                account()->avatarFactory()->ensureVCardUpdated(jid(), QByteArray::fromHex(avatarHash.toLatin1()),
+                                                               AvatarFactory::MucRoom);
+            }
+        }
     }
 }
 
@@ -1346,12 +1811,12 @@ void GCMainDlg::setMucSelfAvatar()
 
 void GCMainDlg::updateGCVCard()
 {
-    const VCard vcard = VCardFactory::instance()->vcard(jid());
-    QPixmap     avatar;
+    const auto vcard = VCardFactory::instance()->vcard(jid());
+    QPixmap    avatar;
     if (vcard) {
-        d->vcardMucName = vcard.nickName();
+        d->vcardMucName = vcard.nickName().preferred().data.value(0);
         if (d->vcardMucName.isEmpty()) {
-            d->vcardMucName = vcard.fullName();
+            d->vcardMucName = vcard.fullName().preferred();
         }
         if (d->mucNameSource >= Private::TitleVCard) {
             updateMucName();
@@ -1377,23 +1842,23 @@ void MiniCommand_Depreciation_Message(const QString &old, const QString &newCmd,
 void GCMainDlg::mle_returnPressed()
 {
     d->tabCompletion.reset();
-    QString str = d->mle()->toPlainText();
+    QString textToSend = d->mle()->getTextToSend();
 
     if (d->mCmdSite.isActive()) {
-        if (!d->mCmdManager.processCommand(str)) {
-            appendSysMsg(tr("Error: Cannot parse command: ") + str, false);
+        if (!d->mCmdManager.processCommand(textToSend)) {
+            appendSysMsg(tr("Error: Cannot parse command: ") + textToSend, false);
         }
         return;
     }
 
-    if (str.isEmpty())
+    if (textToSend.isEmpty())
         return;
 
-    if (str == "/clear") {
+    if (textToSend == "/clear") {
         doClear();
 
         d->histAt = 0;
-        d->hist.prepend(str);
+        d->hist.prepend(textToSend);
         ui_.mle->chatEdit()->setText("");
 
         QString line1, line2;
@@ -1403,8 +1868,8 @@ void GCMainDlg::mle_returnPressed()
         return;
     }
 
-    if (str.startsWith("/nick ", Qt::CaseInsensitive)) {
-        QString   nick   = str.mid(6).trimmed();
+    if (textToSend.startsWith("/nick ", Qt::CaseInsensitive)) {
+        QString   nick   = textToSend.mid(6).trimmed();
         XMPP::Jid newJid = jid().withResource(nick);
         if (!nick.isEmpty() && newJid.isValid()) {
             d->prev_self = d->self;
@@ -1421,29 +1886,37 @@ void GCMainDlg::mle_returnPressed()
 
     if (d->state != Private::Connected)
         return;
+    if (!account()->isAvailable()) {
+        appendSysMsg(tr("Message not sent. Wait for the connection to recover and try again."), true);
+        return;
+    }
 
     Message m(jid());
-    m.setType("groupchat");
-    m.setBody(str);
+    m.setType(Message::Type::Groupchat);
+    m.setBody(textToSend);
     QString id = account()->client()->genUniqueId();
     m.setId(id); // we need id early for message manipulations in chatview
     if (ui_.mle->chatEdit()->isCorrection()) {
-        m.setReplaceId(ui_.mle->chatEdit()->lastMessageId());
+        m.setReplaceId(ui_.mle->chatEdit()->correctionId());
     }
     ui_.mle->chatEdit()->setLastMessageId(id);
     ui_.mle->chatEdit()->resetCorrection();
 
-    HTMLElement html = d->mle()->toHTMLElement();
-    if (!html.body().isNull())
-        m.setHTML(html);
+    if (PsiOptions::instance()->getOption("options.html.chat.send", true).toBool()) {
+        HTMLElement html = d->mle()->toHTMLElement();
+        if (!html.body().isNull())
+            m.setHTML(html);
+    }
 
     m.setTimeStamp(QDateTime::currentDateTime());
-    emit d->mle()->appendMessageHistory(m.body());
+    ui_.mle->applyReply(m);
+    d->mle()->appendMessageHistory(textToSend);
 
-    aSend(m);
+    emit aSend(m);
 
+    ui_.mle->clearReply();
     d->histAt = 0;
-    d->hist.prepend(str);
+    d->hist.prepend(textToSend);
     ui_.mle->chatEdit()->setText("");
 }
 
@@ -1466,29 +1939,58 @@ void GCMainDlg::le_downPressed()
     }
 }*/
 
+bool GCMainDlg::canChangeTopic() const
+{
+    if (d->state != Private::Connected)
+        return false;
+    const auto self = d->usersModel->selfContact();
+    return !topicModeratorsOnly_ || (self && self->status.mucItem().role() == MUCItem::Moderator);
+}
+
 void GCMainDlg::openTopic()
 {
     if (d->topicDlg) {
         ::bringToFront(d->topicDlg);
     } else {
         d->topicDlg = new GroupchatTopicDlg(this);
+        d->topicDlg->setEncryptionSelected(!account()->encryptionController()->explicitlySelectedMethod(jid()).isEmpty());
         d->topicDlg->setSubjectMap(d->subjectMap);
+        d->topicDlg->setEditable(canChangeTopic());
         d->topicDlg->setAttribute(Qt::WA_DeleteOnClose);
         d->topicDlg->show();
         QObject::connect(d->topicDlg, &GroupchatTopicDlg::accepted, this,
-                         [=]() { sendNewTopic(d->topicDlg->subjectMap()); });
+                         [this]() {
+                             if (canChangeTopic())
+                                 sendNewTopic(d->topicDlg->subjectMap());
+                         });
     }
 }
 
 void GCMainDlg::sendNewTopic(const QMap<LanguageManager::LangId, QString> &topics)
 {
-    Message m(jid());
-    m.setType("groupchat");
-    for (auto it = topics.constBegin(); it != topics.constEnd(); ++it) {
-        m.setSubject(it.value(), LanguageManager::toString(it.key()));
+    auto *client = account()->client();
+    if (!client->hasStream()) {
+        appendSysMsg(tr("The room topic was not sent: no active XMPP stream."), true);
+        return;
     }
+
+    Message m(jid());
+    m.setType(Message::Type::Groupchat);
+    m.setId(client->genUniqueId());
+    // An empty placeholder tab must not clear a translated subject.
+    for (auto it = topics.constBegin(); it != topics.constEnd(); ++it) {
+        if (!it.value().isEmpty())
+            m.setSubject(it.value(), LanguageManager::toString(it.key()));
+    }
+    if (m.subjectMap().isEmpty())
+        m.setSubject(QStringLiteral(""));
     m.setTimeStamp(QDateTime::currentDateTime());
-    aSend(m);
+
+    // XEP-0045 requires the room service to process and persist the subject.
+    // Do not route this dedicated operation through chat message encryption.
+    const auto stanza = m.toStanza(&client->stream());
+    if (stanza.isNull() || !client->sendStanza(stanza.element()))
+        appendSysMsg(tr("The room topic was not sent: could not write the XMPP stanza."), true);
 }
 
 void GCMainDlg::doShowInfo()
@@ -1502,25 +2004,53 @@ void GCMainDlg::doShowInfo()
     ui.lblMucJid->setText(QString("<a href=\"xmpp:%1?join\">%1</a>").arg(jid().bare()));
     ui.lblDiscoName->setText(d->discoMucName);
     ui.lblMucDesc->setText(d->discoMucDescription);
+
+    {
+        QVBoxLayout *layout = new QVBoxLayout;
+        const auto   vcard  = VCardFactory::instance()->vcard(jid());
+        auto         info   = new InfoWidget(InfoWidget::MucView, jid(), vcard, account());
+        layout->addWidget(info);
+        ui.tab_vcard->setLayout(layout);
+        // connect(vcard_, SIGNAL(busy()), ui_.busy, SLOT(start()));
+        // connect(vcard_, SIGNAL(released()), ui_.busy, SLOT(stop()));
+        info->doRefresh();
+    }
+
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->show();
 }
 
-void GCMainDlg::doClear() { ui_.log->clear(); }
+void GCMainDlg::doClear()
+{
+    if (mamTask_) {
+        mamTask_->safeDelete();
+        mamTask_.clear();
+    }
+    if (nativeTimeline_) {
+        nativeTimeline_->clearMessages();
+        nativeTimeline_->setHistoryLoading(false);
+        nativeTimeline_->setHistoryExhausted(true);
+    }
+    ++localHistoryGeneration_; // Discard any in-flight local SQL page after clearing the log.
+    localHistoryLoading_ = false;
+    mamBeforeId_.clear();
+    localBeforeId_ = 0;
+    localExhausted_ = true;
+    mamRefreshTail_ = false;
+    mamExhausted_ = true; // Clearing the window must not immediately replay its history.
+}
 
 void GCMainDlg::doClearButton()
 {
     if (PsiOptions::instance()->getOption("options.ui.chat.warn-before-clear").toBool()) {
-        switch (QMessageBox::warning(
+        auto ret = QMessageBox::warning(
             this, tr("Warning"),
             tr("Are you sure you want to clear the chat window?\n(note: does not affect saved history)"),
-            QMessageBox::Yes, QMessageBox::YesAll, QMessageBox::No)) {
-        case QMessageBox::No:
-            break;
-        case QMessageBox::YesAll:
-            PsiOptions::instance()->setOption("options.ui.chat.warn-before-clear", false);
-            // fall-through
-        case QMessageBox::Yes:
+            QMessageBox::Yes | QMessageBox::YesAll | QMessageBox::No);
+        if (ret == QMessageBox::YesAll || ret == QMessageBox::Yes) {
+            if (ret == QMessageBox::YesAll) {
+                PsiOptions::instance()->setOption("options.ui.chat.warn-before-clear", false);
+            }
             doClear();
         }
     } else {
@@ -1529,6 +2059,11 @@ void GCMainDlg::doClearButton()
 }
 
 void GCMainDlg::doBookmark()
+{
+    doBookmarkAt(ui_.le_topic->mapToGlobal(ui_.le_topic->rect().bottomRight()));
+}
+
+void GCMainDlg::doBookmarkAt(const QPoint &globalPos)
 {
     BookmarkManager *bm = account()->bookmarkManager();
     if (!bm->isAvailable()) {
@@ -1542,26 +2077,34 @@ void GCMainDlg::doBookmark()
         bm->setBookmarks(confs);
         return;
     }
-    ConferenceBookmark &b          = confs[confInd];
-    QDialog *           dlg        = new QDialog(this);
-    QVBoxLayout *       layout     = new QVBoxLayout;
-    QHBoxLayout *       blayout    = new QHBoxLayout;
-    QFormLayout *       formLayout = new QFormLayout;
-    QLineEdit *         txtName    = new QLineEdit;
-    QLineEdit *         txtNick    = new QLineEdit;
-    // QCheckBox *chkAJoin = new QCheckBox;
+    ConferenceBookmark &b = confs[confInd];
+
+    QMenu *menu = new QMenu(this);
+
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    // menu->winId();
+    // menu->windowHandle()->setTransientParent(window()->windowHandle());
+    auto wa  = new QWidgetAction(menu);
+    auto dlg = new QWidget(menu);
+    wa->setDefaultWidget(dlg);
+
+    QVBoxLayout *layout     = new QVBoxLayout(dlg);
+    QHBoxLayout *blayout    = new QHBoxLayout;
+    QFormLayout *formLayout = new QFormLayout;
+    QLineEdit   *txtName    = new QLineEdit;
+    QLineEdit   *txtNick    = new QLineEdit;
+    auto *storeHistory = new QCheckBox(tr("Keep local message history"), dlg);
+    storeHistory->setChecked(b.storeHistory());
+    storeHistory->setToolTip(tr("Store this room's messages on this device when account history logging is enabled."));
     QComboBox *cbAutoJoin = new QComboBox;
     cbAutoJoin->addItems(ConferenceBookmark::joinTypeNames());
     QPushButton *saveBtn = new QPushButton(dlg->style()->standardIcon(QStyle::SP_DialogSaveButton), tr("Save"), dlg);
     QPushButton *deleteBtn
         = new QPushButton(dlg->style()->standardIcon(QStyle::SP_DialogDiscardButton), tr("Delete"), dlg);
-    QPushButton *cancelBtn
-        = new QPushButton(dlg->style()->standardIcon(QStyle::SP_DialogCancelButton), tr("Cancel"), dlg);
 
     blayout->insertStretch(0);
     blayout->addWidget(saveBtn);
     blayout->addWidget(deleteBtn);
-    blayout->addWidget(cancelBtn);
     txtName->setText(b.name());
     txtNick->setText(b.nick());
     cbAutoJoin->setCurrentIndex(b.autoJoin());
@@ -1569,39 +2112,42 @@ void GCMainDlg::doBookmark()
     formLayout->addRow(tr("&Name:"), txtName);
     formLayout->addRow(tr("N&ick:"), txtNick);
     formLayout->addRow(tr("&Auto join:"), cbAutoJoin);
+    formLayout->addRow(storeHistory);
     layout->addLayout(formLayout);
     layout->addLayout(blayout);
-    dlg->setWindowIcon(IconsetFactory::icon("psi/bookmark_remove").icon());
-    dlg->setLayout(layout);
     dlg->setMinimumWidth(300);
-    dlg->connect(saveBtn, SIGNAL(clicked()), dlg, SLOT(accept()));
-    dlg->connect(deleteBtn, SIGNAL(clicked()), dlg, SLOT(reject()));
-    dlg->connect(cancelBtn, SIGNAL(clicked()), dlg, SLOT(reject()));
-    connect(deleteBtn, SIGNAL(clicked()), this, SLOT(doRemoveBookmark()));
-
-    dlg->setWindowTitle(tr("Bookmark conference"));
-    dlg->adjustSize();
-    dlg->move(ui_.le_topic->mapToGlobal(QPoint(ui_.le_topic->width() - dlg->width(), ui_.le_topic->height())));
-    if (dlg->exec() == QDialog::Accepted) {
+    dlg->connect(saveBtn, &QPushButton::clicked, this, [menu, txtName, txtNick, cbAutoJoin, storeHistory, this](bool) {
         ConferenceBookmark conf(txtName->text(), jid(), ConferenceBookmark::JoinType(cbAutoJoin->currentIndex()),
                                 txtNick->text(), d->password);
-        confs[confInd] = conf;
-        bm->setBookmarks(confs);
+        conf.setStoreHistory(storeHistory->isChecked());
 
-        if (getDisplayName() != txtName->text())
-            account()->actionRename(jid(), txtName->text());
-    }
-    delete dlg;
-}
+        auto bm = account()->bookmarkManager();
+        if (bm->isAvailable()) {
+            int                       confInd = bm->indexOfConference(jid());
+            QList<ConferenceBookmark> confs   = bm->conferences();
 
-void GCMainDlg::copyMucJid() { QApplication::clipboard()->setText(jid().bare()); }
+            if (confInd == -1) {
+                confs.append(conf);
+            } else {
+                confs[confInd] = conf;
+            }
+            bm->setBookmarks(confs);
 
-void GCMainDlg::doRemoveBookmark()
-{
-    BookmarkManager *bm = account()->bookmarkManager();
-    if (bm->isAvailable()) {
-        bm->removeConference(jid());
-    }
+            if (getDisplayName() != txtName->text())
+                account()->actionRename(jid(), txtName->text());
+        }
+        menu->close();
+    });
+    dlg->connect(deleteBtn, &QPushButton::clicked, this, [menu, this]() {
+        BookmarkManager *bm = account()->bookmarkManager();
+        if (bm->isAvailable()) {
+            bm->removeConference(jid());
+        }
+        menu->close();
+    });
+
+    menu->addAction(wa);
+    menu->popup(globalPos - QPoint(menu->sizeHint().width(), 0));
 }
 
 void GCMainDlg::configureRoom()
@@ -1612,7 +2158,7 @@ void GCMainDlg::configureRoom()
         auto                 c           = d->usersModel->selfContact();
         MUCItem::Role        role        = c ? c->status.mucItem().role() : MUCItem::UnknownRole;
         MUCItem::Affiliation affiliation = c ? c->status.mucItem().affiliation() : MUCItem::UnknownAffiliation;
-        d->configDlg                     = new MUCConfigDlg(d->mucManager, this);
+        d->configDlg                     = new MUCConfigDlg(account(), d->mucManager, this);
         d->configDlg->setRoleAffiliation(role, affiliation);
         d->configDlg->show();
     }
@@ -1620,9 +2166,12 @@ void GCMainDlg::configureRoom()
 
 void GCMainDlg::goDisc()
 {
+    resetOccupantMetadata();
     if (d->state != Private::Idle && d->state != Private::ForcedLeave) {
         d->state = Private::Idle;
+        invalidateRoomConfiguration();
         d->actions->action("gchat_set_topic")->setEnabled(false);
+        d->act_invite->setEnabled(false);
         setStatusTabIcon(STATUS_OFFLINE);
         appendSysMsg(tr("Disconnected."), true);
         ui_.mle->chatEdit()->setEnabled(false);
@@ -1639,6 +2188,8 @@ void GCMainDlg::goForcedLeave()
     }
 }
 
+QAction *GCMainDlg::inviteAction() const { return d->act_invite; }
+
 bool GCMainDlg::isInactive() const { return d->state == Private::ForcedLeave; }
 
 void GCMainDlg::reactivate()
@@ -1647,15 +2198,11 @@ void GCMainDlg::reactivate()
     goConn();
 }
 
-void GCMainDlg::setJid(const Jid &j)
-{
-    TabbableWidget::setJid(j);
-    d->self = d->prev_self = j.resource();
-}
-
 void GCMainDlg::goConn()
 {
     if (d->state == Private::Idle) {
+        resetOccupantMetadata();
+        ui_.pb_rejoin->hide();
         d->state = Private::Connecting;
         appendSysMsg(tr("Reconnecting..."), true);
 
@@ -1666,6 +2213,7 @@ void GCMainDlg::goConn()
         if (!account()->groupChatJoin(host, room, nick, d->password)) {
             appendSysMsg(tr("Error: You are in or joining this room already!"), true);
             d->state = Private::Idle;
+            ui_.pb_rejoin->setVisible(d->technicalRemoval);
         }
     }
 }
@@ -1680,24 +2228,17 @@ void GCMainDlg::dropEvent(QDropEvent *e)
 {
     Jid droppedJid(e->mimeData()->text());
     if (droppedJid.isValid() && !droppedJid.node().isEmpty() && !d->usersModel->hasJid(droppedJid)) {
-        Message m;
-        m.setTo(this->jid());
-        m.addMUCInvite(MUCInvite(droppedJid));
-        if (!d->password.isEmpty())
-            m.setMUCPassword(d->password);
-        m.setTimeStamp(QDateTime::currentDateTime());
-        account()->dj_sendMessage(m);
+        account()->actionInvite(droppedJid, jid().bare());
     } else {
-        FileShareDlg::shareFiles(
-            account(), jid().withResource(d->self), e->mimeData(),
-            [this](const QList<XMPP::Reference> &&rl, const QString &desc) { d->doFileShare(std::move(rl), desc); },
-            this);
+        shareFiles(e->mimeData());
     }
 }
 
 void GCMainDlg::pa_updatedActivity()
 {
+    ui_.pb_rejoin->setEnabled(account()->loggedIn());
     if (!account()->loggedIn()) {
+        d->selfPingIdle_.stop();
         goDisc();
     } else {
         if (d->state == Private::Idle) {
@@ -1712,9 +2253,16 @@ void GCMainDlg::pa_updatedActivity()
 
 PsiAccount *GCMainDlg::account() const { return TabbableWidget::account(); }
 
+void GCMainDlg::leave()
+{
+    d->forceQuit = true;
+    close();
+}
+
 void GCMainDlg::error(int, const QString &str)
 {
     d->actions->action("gchat_set_topic")->setEnabled(false);
+    d->act_invite->setEnabled(false);
     setStatusTabIcon(STATUS_ERROR);
 
     if (d->state == Private::Connecting)
@@ -1722,7 +2270,10 @@ void GCMainDlg::error(int, const QString &str)
     else
         appendSysMsg(tr("Unexpected groupchat error: %1").arg(str), true);
 
+    resetOccupantMetadata();
     d->state = Private::Idle;
+    ui_.pb_rejoin->setVisible(d->technicalRemoval);
+    invalidateRoomConfiguration();
 }
 
 void GCMainDlg::mucKickMsgHelper(const QString &nick, const Status &s, const QString &nickJid, const QString &title,
@@ -1730,15 +2281,30 @@ void GCMainDlg::mucKickMsgHelper(const QString &nick, const Status &s, const QSt
                                  const QString &someoneBy)
 {
     QString message;
+
+    QString     actor;
+    const auto &actorRef = s.mucItem().actor();
+    if (!actorRef.nick.isEmpty()) {
+        actor = actorRef.nick;
+    } else if (!actorRef.jid.isEmpty()) {
+        actor = actorRef.jid.full();
+    }
     if (nick == d->self) {
         message = youSimple;
         mucInfoDialog(title, message, s.mucItem().actor(), s.mucItem().reason());
-        if (!s.mucItem().actor().isEmpty()) {
-            message = youBy.arg(s.mucItem().actor().full());
+        if (!actor.isEmpty()) {
+            message = youBy.arg(actor);
         }
         goForcedLeave();
-    } else if (!s.mucItem().actor().isEmpty()) {
-        message = someoneBy.arg(nickJid, s.mucItem().actor().full());
+        // A technical removal may also include the ordinary kick code (307).
+        // Keep rejoining explicit, including after an account reconnect.
+        const auto &codes = s.getMUCStatuses();
+        d->technicalRemoval = codes.contains(333) && !s.hasMUCDestroy() && !codes.contains(301)
+            && !codes.contains(321) && !codes.contains(322);
+        ui_.pb_rejoin->setEnabled(account()->loggedIn());
+        ui_.pb_rejoin->setVisible(d->technicalRemoval);
+    } else if (!actor.isEmpty()) {
+        message = someoneBy.arg(nickJid, actor);
     } else {
         message = someoneSimple.arg(nickJid);
     }
@@ -1753,11 +2319,13 @@ void GCMainDlg::mucKickMsgHelper(const QString &nick, const Status &s, const QSt
 void GCMainDlg::gcSelfPresence(const Status &s)
 {
     d->gcSelfPresenceSupported = true;
-    account()->avatarFactory()->statusUpdate(jid().withResource(QString()), s);
+    d->pendingRoomAvatar_ = s;
+    scheduleOccupantMetadata();
 }
 
 void GCMainDlg::presence(const QString &nick, const Status &s)
 {
+    d->noteRoomActivity();
     if (s.hasError()) {
         QString message;
         if (s.errorCode() == 409) {
@@ -1776,13 +2344,6 @@ void GCMainDlg::presence(const QString &nick, const Status &s)
 
     bool isSelf = (nick == d->self);
     if (isSelf) {
-        if (!d->gcSelfPresenceSupported && !d->gcSelfAvatarRequested) {
-            d->gcSelfAvatarRequested = true;
-            VCardFactory::instance()->getVCard(
-                jid(), account()->client()->rootTask(), this, [this]() { GCMainDlg::updateGCVCard(); }, true, false,
-                true);
-        }
-
         if (s.isAvailable())
             setStatusTabIcon(s.type());
         UserListItem *u = account()->find(d->dlg->jid().bare());
@@ -1816,8 +2377,6 @@ void GCMainDlg::presence(const QString &nick, const Status &s)
         auto contact = d->usersModel->findEntry(nick);
         if (contact == nullptr) {
             // contact joining
-            // ui_.log->updateAvatar(jid().withResource(nick), isSelf? ChatViewCommon::LocalParty:
-            // ChatViewCommon::Participant);
 
             MessageView mv(MessageView::MUCJoin);
             if ((!d->connecting || options_->getOption("options.ui.muc.show-initial-joins").toBool())
@@ -1890,11 +2449,15 @@ void GCMainDlg::presence(const QString &nick, const Status &s)
                 bool statusWithPriority = options_->getOption("options.ui.muc.status-with-priority").toBool();
                 if (s.status() != contact->status.status() || s.show() != contact->status.show()
                     || (statusWithPriority && s.priority() != contact->status.priority())) {
-                    ui_.log->dispatchMessage(MessageView::statusMessage(nick, int(s.type()), s.status(), s.priority()));
+                    dispatchMessage(MessageView::statusMessage(nick, int(s.type()), s.status(), s.priority()));
                 }
             }
         }
+        // A reused nickname must not inherit a former occupant's real JID.
+        formerParticipantAddresses_.remove(nick);
         d->usersModel->updateEntry(nick, s);
+        if (isSelf && d->topicDlg)
+            d->topicDlg->setEditable(canChangeTopic());
         // if(!nick.isEmpty())
         //    avatarUpdated(jidForNick(nick)); // only by event from AvatarFactory we should do this
     } else {
@@ -1943,20 +2506,21 @@ void GCMainDlg::presence(const QString &nick, const Status &s)
             suppressDefault = true;
         }
         if (s.getMUCStatuses().contains(333)) {
-            mucKickMsgHelper(nick, s, nickJid, tr("Removed"),
-                             tr("You have been removed from the room due to technical problem"),
-                             tr("You have been removed from the room by %1 due to technical problem"),
-                             tr("%1 has been removed from the room due to technical problem"),
-                             tr("%1 has been removed from the room by %2 due to technical problem"));
+            if (nick == d->self || options_->getOption("options.ui.muc.show-technical-kicks").toBool())
+                mucKickMsgHelper(nick, s, nickJid, tr("Removed"),
+                                 tr("You have been removed from the room due to technical problem"),
+                                 tr("You have been removed from the room by %1 due to technical problem"),
+                                 tr("%1 has been removed from the room due to technical problem"),
+                                 tr("%1 has been removed from the room by %2 due to technical problem"));
             suppressDefault = true;
         } else // 333 and 307 can come together. so "else" is here
             if (s.getMUCStatuses().contains(307)) {
-            // Kick
-            mucKickMsgHelper(nick, s, nickJid, tr("Kicked"), tr("You have been kicked from the room"),
-                             tr("You have been kicked from the room by %1"), tr("%1 has been kicked"),
-                             tr("%1 has been kicked by %2"));
-            suppressDefault = true;
-        }
+                // Kick
+                mucKickMsgHelper(nick, s, nickJid, tr("Kicked"), tr("You have been kicked from the room"),
+                                 tr("You have been kicked from the room by %1"), tr("%1 has been kicked"),
+                                 tr("%1 has been kicked by %2"));
+                suppressDefault = true;
+            }
         if (s.getMUCStatuses().contains(321)) {
             // Remove due to affiliation change
             mucKickMsgHelper(nick, s, nickJid, tr("Removed"),
@@ -1978,6 +2542,7 @@ void GCMainDlg::presence(const QString &nick, const Status &s)
         if (!d->connecting && !suppressDefault && options_->getOption("options.muc.show-joins").toBool()) {
             if (s.getMUCStatuses().contains(303)) {
                 message = tr("%1 is now known as %2").arg(nick, s.mucItem().nick());
+                formerParticipantAddresses_.remove(s.mucItem().nick());
                 d->usersModel->updateEntry(s.mucItem().nick(), s);
                 dispatchMessage(MessageView::nickChangeMessage(nick, s.mucItem().nick()));
             } else {
@@ -1993,84 +2558,206 @@ void GCMainDlg::presence(const QString &nick, const Status &s)
             mv.setJoinLeaveHidden();
             dispatchMessage(mv);
         }
+        if (auto *former = d->usersModel->findEntry(nick)) {
+            const auto real = former->status.mucItem().jid();
+            if (real.isValid() && !real.isEmpty()) {
+                if (formerParticipantAddresses_.size() >= 256)
+                    formerParticipantAddresses_.erase(formerParticipantAddresses_.begin());
+                formerParticipantAddresses_.insert(nick, real);
+            }
+        }
         d->usersModel->removeEntry(nick);
     }
 
-    if (s.caps().isValid()) {
-        Jid caps_jid(s.mucItem().jid().isEmpty() || !d->nonAnonymous ? Jid(jid()).withResource(nick)
-                                                                     : s.mucItem().jid());
-        account()->client()->capsManager()->updateCaps(caps_jid, s.caps());
+    if (isSelf)
+        nativeTimeline_->refreshRetractionActions();
+    if (!nick.isEmpty()) {
+        const Jid occupant = jidForNick(nick);
+        auto *caps = account()->client()->capsManager();
+        if (s.isAvailable() && s.caps().isValid()) {
+            caps->observeCaps(occupant, s.caps());
+            if (d->nonAnonymous && !s.mucItem().jid().isEmpty() && s.mucItem().jid().isValid())
+                caps->observeCaps(s.mucItem().jid(), s.caps());
+        } else if (!s.isAvailable()) {
+            caps->disableCaps(occupant);
+            d->requestedAvatars_.remove(nick);
+        }
+        account()->avatarFactory()->statusUpdate(occupant, s, AvatarFactory::MucUser);
     }
-
-    if (!nick.isEmpty())
-        account()->avatarFactory()->newMucItem(jidForNick(nick), s);
+    // XEP-0045: the room sends the initial occupant presences before our
+    // available self-presence (110). Do not infer readiness from a timer.
+    if (s.isAvailable() && s.getMUCStatuses().contains(110) && !d->initialRosterReady_) {
+        d->initialRosterReady_ = true;
+        qCDebug(MucMetadata::log).noquote() << "MUC_METADATA_READY" << jid().bare()
+                                         << d->usersModel->nickList().size();
+    }
+    scheduleOccupantMetadata();
 }
 
 XMPP::Jid GCMainDlg::jidForNick(const QString &nick) const { return Jid(jid()).withResource(nick); }
 
+void GCMainDlg::resetOccupantMetadata()
+{
+    d->initialRosterReady_ = false;
+    d->occupantMetadataTimer_.stop();
+    d->requestedAvatars_.clear();
+    d->requestedCaps_.clear();
+    d->pendingRoomAvatar_.reset();
+    auto *caps = account()->client()->capsManager();
+    for (const auto &nick : d->usersModel->nickList()) {
+        const auto occupant = jidForNick(nick);
+        caps->disableCaps(occupant);
+        account()->avatarFactory()->forgetMucOccupant(occupant);
+    }
+}
+
+void GCMainDlg::scheduleOccupantMetadata()
+{
+    if (d->initialRosterReady_ && d->state == Private::Connected && account()->isConnected()
+        && isVisible() && !window()->isMinimized() && !d->occupantMetadataTimer_.isActive())
+        d->occupantMetadataTimer_.start();
+}
+
+bool GCMainDlg::needsOccupantAvatar(const QString &nick, const QByteArray &hash) const
+{
+    if (!d->initialRosterReady_ || d->state != Private::Connected || !account()->isConnected()
+        || !isVisible() || window()->isMinimized())
+        return false;
+    const auto *contact = d->usersModel->findEntry(nick);
+    if (!contact || !contact->status.isAvailable() || !contact->status.photoHash()
+        || *contact->status.photoHash() != hash)
+        return false;
+    return (PsiOptions::instance()->getOption("options.ui.muc.userlist.avatars.show").toBool()
+            && ui_.lv_users->visibleNicks().contains(nick))
+        || nativeTimeline_->visibleAvatarNicks().contains(nick);
+}
+
+void GCMainDlg::requestVisibleOccupantMetadata()
+{
+    if (!d->initialRosterReady_ || d->state != Private::Connected || !account()->isConnected()
+        || !isVisible() || window()->isMinimized())
+        return;
+    if (d->pendingRoomAvatar_ && PsiOptions::instance()->getOption("options.ui.chat.avatars.show").toBool()) {
+        const auto status = *d->pendingRoomAvatar_;
+        d->pendingRoomAvatar_.reset();
+        account()->avatarFactory()->statusUpdate(jid(), status, AvatarFactory::MucRoom);
+        scheduleOccupantMetadata();
+        return;
+    }
+    const auto roster = ui_.lv_users->visibleNicks();
+    auto avatars = nativeTimeline_->visibleAvatarNicks();
+    if (PsiOptions::instance()->getOption("options.ui.muc.userlist.avatars.show").toBool())
+        for (const auto &nick : roster)
+            avatars.insert(nick);
+
+    for (const auto &nick : avatars) {
+        if (nick == d->self)
+            continue;
+        const auto *contact = d->usersModel->findEntry(nick);
+        if (!contact || !contact->status.isAvailable() || !contact->status.photoHash())
+            continue;
+        const auto hash = *contact->status.photoHash();
+        if (hash.size() != 20 || d->requestedAvatars_.value(nick) == hash)
+            continue;
+        d->requestedAvatars_.insert(nick, hash);
+        const QPointer<GCMainDlg> guard(this);
+        if (account()->avatarFactory()->requestMucAvatar(jidForNick(nick), hash, [guard, nick, hash] {
+                if (!guard)
+                    return false;
+                if (guard->needsOccupantAvatar(nick, hash))
+                    return true;
+                if (guard->d->requestedAvatars_.value(nick) == hash)
+                    guard->d->requestedAvatars_.remove(nick);
+                return false;
+            })) {
+            scheduleOccupantMetadata();
+            return;
+        }
+    }
+    // Client icons are optional too. Discover only a currently visible row
+    // when the user enabled them, at most one new request per timer tick.
+    if (PsiOptions::instance()->getOption("options.ui.muc.userlist.show-client-icons").toBool()) {
+        auto *caps = account()->client()->capsManager();
+        for (const auto &nick : roster) {
+            if (nick == d->self || d->requestedCaps_.size() >= Private::MaxOptionalCapsAttempts)
+                continue;
+            const auto occupant = jidForNick(nick);
+            const auto spec = caps->capsSpec(occupant);
+            if (!spec.isValid() || d->requestedCaps_.contains(spec.flatten()))
+                continue;
+            d->requestedCaps_.insert(spec.flatten());
+            if (caps->requestCaps(occupant)) {
+                scheduleOccupantMetadata();
+                return;
+            }
+        }
+    }
+}
+
 void GCMainDlg::avatarUpdated(const Jid &jid_)
 {
     if (jid_.compare(jid(), false)) {
+        if (nativeTimeline_)
+            nativeTimeline_->refreshAvatars();
         if (jid_.resource().isEmpty()) {
-            ui_.log->updateAvatar(jid_, ChatViewCommon::RemoteParty);
             setMucSelfAvatar();
             return;
         }
         d->usersModel->updateAvatar(jid_.resource());
-        ui_.log->updateAvatar(jid_,
-                              jid_.resource() == d->self ? ChatViewCommon::LocalParty : ChatViewCommon::Participant);
     }
 }
 
 void GCMainDlg::message(const Message &_m, const PsiEvent::Ptr &e)
 {
-    Message m    = _m;
-    QString from = m.from().resource();
-    d->alert     = false;
+    Message       m    = _m;
+    const Message dm   = m.displayMessage();
+    QString       from = dm.from().resource();
+    d->alert           = false;
 
-    if (m.getMUCStatuses().contains(100)) {
+    if (from == d->self && !dm.spooled() && pendingEchoTimers_.contains(dm.id()))
+        qCDebug(roomSendTiming) << "echoMs" << pendingEchoTimers_.take(dm.id()).elapsed();
+
+    if (dm.getMUCStatuses().contains(100)) {
         d->nonAnonymous = true;
     }
-    if (m.getMUCStatuses().contains(172)) {
+    if (dm.getMUCStatuses().contains(172)) {
         d->nonAnonymous = true;
     }
-    if (m.getMUCStatuses().contains(173)) {
+    if (dm.getMUCStatuses().contains(173)) {
         d->nonAnonymous = false;
     }
-    if (m.getMUCStatuses().contains(174)) {
+    if (dm.getMUCStatuses().contains(174)) {
         d->nonAnonymous = false;
     }
-    if (m.getMUCStatuses().contains(104)) {
-        // new MUC vcard available
-        if (!d->gcSelfPresenceSupported) {
-            // we had to handle avatar hash from presence already
-            VCardFactory::instance()->getVCard(
-                jid(), account()->client()->rootTask(), this, [this]() { GCMainDlg::updateGCVCard(); }, true);
-        }
+    if (dm.getMUCStatuses().contains(104) || dm.getMUCStatuses().contains(172)
+        || dm.getMUCStatuses().contains(173) || dm.getMUCStatuses().contains(174)) {
+        // Room configuration may have changed membership or anonymity.
+        d->mucManager->invalidateMemberCache();
+        updateConfiguration();
     }
 
     PsiOptions *options = PsiOptions::instance();
 
     QString topic;
-    if (!m.subjectMap().isEmpty()) {
+    if (!dm.subjectMap().isEmpty() && dm.isPureSubject()) {
         d->subjectMap.clear();
-        auto sm = m.subjectMap();
+        auto sm = dm.subjectMap();
         for (auto l = sm.constBegin(); l != sm.constEnd(); ++l) {
             d->subjectMap.insert(LanguageManager::fromString(l.key()), l.value());
         }
         auto langs = d->subjectMap.keys();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
         auto langsSet         = QSet<LanguageManager::LangId>(langs.begin(), langs.end());
         auto preferredSubject = LanguageManager::bestUiMatch(langsSet, true);
-#else
-        auto preferredSubject = LanguageManager::bestUiMatch(langs.toSet(), true);
-#endif
         if (preferredSubject.count()) {
             topic = d->subjectMap.value(preferredSubject.first());
         }
     }
 
     if (!topic.isNull()) {
+        if (d->lastTopic == topic) {
+            return; // ignore same topic
+        }
+        d->lastTopic           = topic;
         QString subjectTooltip = TextUtil::plain2rich(topic);
         subjectTooltip         = TextUtil::linkify(subjectTooltip);
         if (options->getOption("options.ui.emoticons.use-emoticons").toBool()) {
@@ -2081,16 +2768,18 @@ void GCMainDlg::message(const Message &_m, const PsiEvent::Ptr &e)
         if (from.isEmpty()) {
             // The topic was set by the server
             // ugly trick
-            int btStart = m.body().indexOf(topic);
-            sysMsg      = btStart > 0 ? m.body().left(btStart).remove(": ") : tr("The topic has been set to");
+            int btStart = dm.body().indexOf(topic);
+            sysMsg      = btStart > 0 ? dm.body().left(btStart).remove(": ") : tr("The topic has been set to");
         } else {
             sysMsg = QString(from) + (topic.isEmpty() ? tr(" has unset the topic") : tr(" has set the topic to"));
         }
         MessageView tv = MessageView::subjectMessage(topic, sysMsg);
-        tv.setDateTime(m.timeStamp());
+        tv.setDateTime(dm.timeStamp());
 
-        ui_.le_topic->setText(
-            topic.replace("\n\n", " || ").replace("\n", " | ").replace("\t", " ").replace(QRegExp("\\s{2,}"), " "));
+        ui_.le_topic->setText(topic.replace("\n\n", " || ")
+                                  .replace("\n", " | ")
+                                  .replace("\t", " ")
+                                  .replace(QRegularExpression("\\s{2,}"), " "));
         ui_.le_topic->setCursorPosition(0);
         ui_.le_topic->setToolTip(QString("<qt><p>%1</p></qt>").arg(subjectTooltip));
 
@@ -2098,77 +2787,141 @@ void GCMainDlg::message(const Message &_m, const PsiEvent::Ptr &e)
         return;
     }
 
-    if (m.body().isEmpty())
+    if (dm.moderatedRetraction().kind == Message::ModeratedRetraction::Kind::Action) {
+        if (dm.from().isBare() && dm.from().compare(jid(), false))
+            nativeTimeline_->applyModeratedRetraction(dm.retraction());
+        return;
+    }
+    if (dm.moderatedRetraction().kind == Message::ModeratedRetraction::Kind::Tombstone)
+        return; // Tombstones are authoritative only inside a verified archive result.
+    MessageView protocol(MessageView::System);
+    if (MessageView::protocolMessage(dm, from == nick(), protocol)) {
+        if (e && e->type() == PsiEvent::Message)
+            protocol.setMucAuthor(e.staticCast<MessageEvent>()->mucAuthor());
+        dispatchMessage(protocol);
+        return;
+    }
+
+    // An attachment-only stanza is visible even with no ordinary <body>.
+    if (dm.body().isEmpty() && !MessageFileShares::hasFileShares(dm))
         return;
 
-    // code to determine if the speaker was addressing this client in chat
-    if (m.body().contains(d->self))
-        d->alert = true;
+    // Do not mistake a nickname mentioned inside somebody else's quote for
+    // a direct mention in the new message.
+    ChatReply quoted = messageReply(dm);
+    QString visibleBody = dm.reply().isValid() ? messageReplyBody(dm) : dm.body();
+    if (!dm.reply().isValid()) {
+        // Old rooms without XEP-0359/MAM may send a plain-text quote instead
+        // of a protocol reference. Extract its author before highlighting.
+        const bool media = !dm.urlList().isEmpty() || !dm.fileSharings().isEmpty();
+        const int quoteEnd = plainQuotePrefix(dm.body(), &quoted, media);
+        if (quoteEnd > 0)
+            visibleBody.remove(0, quoteEnd);
+    }
 
-    if (m.body().left(d->self.length()) == d->self)
-        d->lastReferrer = m.from().resource();
+    if (!d->self.isEmpty() && from != d->self) {
+        if (visibleBody.contains(d->self, Qt::CaseInsensitive))
+            d->alert = true;
+        if (quoted.isValid()) {
+            const XMPP::Jid target(quoted.to);
+            const bool addressedToSelf = !quoted.to.isEmpty() && target.isValid()
+                && (target.compare(jid().withResource(d->self)) || target.compare(account()->jid(), false));
+            const bool referencesOwnMessage = quoted.hasReference() && nativeTimeline_
+                && nativeTimeline_->replyReferencesLocalMessage(quoted);
+            if (MucAlertPolicy::quotesSelf(quoted, d->self, addressedToSelf, referencesOwnMessage))
+                d->alert = true;
+        }
+    }
+
+    if (!d->self.isEmpty() && visibleBody.startsWith(d->self))
+        d->lastReferrer = dm.from().resource();
 
     if (options->getOption("options.ui.muc.use-highlighting").toBool()) {
         QStringList highlightWords = options->getOption("options.ui.muc.highlight-words").toStringList();
-        for (const QString &word : highlightWords) {
-            if (m.body().contains((word), Qt::CaseInsensitive)) {
+        for (const QString &word : std::as_const(highlightWords)) {
+            if (!word.isEmpty() && from != d->self && visibleBody.contains(word, Qt::CaseInsensitive))
                 d->alert = true;
-            }
         }
     }
 
     // play sound?
     if (from == d->self) {
-        if (!m.spooled())
+        if (!dm.spooled())
             account()->playSound(PsiAccount::eSend);
     } else {
         if (d->alert
-            || (options->getOption("options.ui.notifications.sounds.notify-every-muc-message").toBool() && !m.spooled()
+            || (options->getOption("options.ui.notifications.sounds.notify-every-muc-message").toBool() && !dm.spooled()
                 && !from.isEmpty()))
             account()->playSound(PsiAccount::eGroupChat);
 
         if (d->alert
             || (options->getOption("options.ui.notifications.passive-popups.notify-every-muc-message").toBool()
-                && !m.spooled() && !from.isEmpty())) {
-            if (!m.spooled() && !isActiveTab() && !m.from().resource().isEmpty()) {
-                XMPP::Jid    jid = m.from() /*.withDomain("")*/;
+                && !dm.spooled() && !from.isEmpty())) {
+            if (!dm.spooled() && !isActiveTab() && !dm.from().resource().isEmpty()) {
+                XMPP::Jid    jid = dm.from() /*.withDomain("")*/;
                 UserListItem i;
                 i.setPrivate(true);
                 account()->psi()->popupManager()->doPopup(account(), PopupManager::AlertGcHighlight, jid,
-                                                          m.from().resource(), &i, e);
+                                                          dm.from().resource(), &i, e);
             }
         }
     }
 
     if (from.isEmpty()) {
-        auto mv = MessageView::systemMessage(m.body());
-        mv.setDateTime(m.timeStamp());
+        auto mv = MessageView::systemMessage(dm.body());
+        mv.setDateTime(dm.timeStamp());
         dispatchMessage(mv);
     } else
-        appendMessage(m, d->alert);
+        appendMessage(m, d->alert, e && e->type() == PsiEvent::Message ? e.staticCast<MessageEvent>() : MessageEvent::Ptr());
 }
 
 void GCMainDlg::joined()
 {
     if (d->state == Private::Connecting) {
         d->usersModel->clear();
+        d->technicalRemoval = false;
+        ui_.pb_rejoin->hide();
         d->state = Private::Connected;
         d->actions->action("gchat_set_topic")->setEnabled(true);
+        d->act_invite->setEnabled(true);
         setStatusTabIcon(STATUS_ONLINE);
         ui_.mle->chatEdit()->setEnabled(true);
         setConnecting();
         appendSysMsg(tr("Connected."), true);
+        updateConfiguration();
     }
     account()->addMucItem(d->dlg->jid().bare());
+    d->noteRoomActivity();
+    // Local history can render immediately. Start the room archive with
+    // the result of this join's disco, including a failed discovery.
+    mamArchiveReady_ = !roomDiscoTask_;
+    mamRefreshTail_ = !mamBeforeId_.isEmpty();
+    if (nativeTimeline_) {
+        nativeTimeline_->setHistoryExhausted(false);
+        nativeTimeline_->maybeContinueInitialHistoryFill();
+    }
+    scheduleOccupantMetadata();
+    qCDebug(PsiMam::historyLog) << "room-joined account=" << account()->id() << "peer=" << jid().bare()
+                                << "widget=" << nativeTimeline_ << "archiveReady=" << mamArchiveReady_;
 }
 
 void GCMainDlg::setPassword(const QString &p) { d->password = p; }
 
 const QString &GCMainDlg::nick() const { return d->self; }
 
-const QDateTime &GCMainDlg::lastMsgTime() const { return d->te_log()->lastMsgTime(); }
+const QDateTime &GCMainDlg::lastMsgTime() const { return d->lastMsgTime; }
 
 bool GCMainDlg::isLastMessageAlert() const { return d->alert; }
+
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+bool GCMainDlg::rcRosterAlerting() const
+{
+    auto *contact = account()->findContact(jid());
+    if (!contact)
+        qFatal("RC_MUC_PROBE room missing from roster");
+    return contact->alerting();
+}
+#endif
 
 void GCMainDlg::appendSysMsg(const QString &str, bool alert)
 {
@@ -2177,35 +2930,262 @@ void GCMainDlg::appendSysMsg(const QString &str, bool alert)
     dispatchMessage(mv);
 }
 
-void GCMainDlg::dispatchMessage(const MessageView &mv)
+void GCMainDlg::dispatchMessage(const MessageView &mv, const MessageEvent::Ptr &delivery)
 {
-    if (d->trackBar && !mv.isLocal() && !mv.isSpooled())
+    if (mv.type() == MessageView::DeliveryReceipt) {
+        if (nativeTimeline_)
+            nativeTimeline_->appendMessage(mv);
+        return;
+    }
+    // MUC history synchronization uses this timestamp. Do not depend on the
+    // hidden QTextEdit's rendering to maintain it.
+    if ((mv.type() == MessageView::Message || mv.type() == MessageView::Subject)
+        && (!d->lastMsgTime.isValid() || mv.dateTime() > d->lastMsgTime))
+        d->lastMsgTime = mv.dateTime();
+
+    if (d->trackBar && !mv.isLocal() && !mv.isSpooled() && mv.reactionsId().isEmpty())
         d->doTrackBar();
 
-    ui_.log->dispatchMessage(mv);
+    if (nativeTimeline_) {
+        appendLiveHistoryMessage(nativeTimeline_, mv, delivery);
+        if (mv.type() == MessageView::Message)
+            QTimer::singleShot(0, this, &GCMainDlg::updateDisplayedSync);
+    }
     if (mv.isAlert())
         doAlert();
 }
 
-void GCMainDlg::appendMessage(const Message &m, bool alert)
+void GCMainDlg::updateDisplayedSync()
 {
-    // figure out the encryption state
-    bool encChanged = false;
-    bool encEnabled = false;
-    {
-        if (lastWasEncrypted_ != m.wasEncrypted()) {
-            encChanged = true;
+    if (!nativeTimeline_)
+        return;
+    const Jid room(jid().bare());
+    if (nativeTimeline_->applyDisplayedSync(account()->displayedSync()->ids(room, true))) {
+        const auto position = nativeTimeline_->displayedSyncPosition();
+        account()->displayedSync()->notePosition(room, true, position.first, position.second);
+        d->pending = qMin(d->pending, nativeTimeline_->unreadIncomingCount());
+        d->hPending = qMin(d->hPending, nativeTimeline_->unreadIncomingAlertCount());
+        if (auto *u = account()->find(room)) {
+            u->setPending(d->pending, d->hPending);
+            account()->updateEntry(*u);
         }
-        lastWasEncrypted_ = m.wasEncrypted();
-        encEnabled        = lastWasEncrypted_;
+        if (d->pending == 0)
+            doFlash(false);
+        invalidateTab();
+        emit unreadStateChanged();
     }
+    const bool active = isActiveTab();
+    const bool ready = account()->displayedSync()->ready();
+    const bool archiveSettled = !mamBeforeId_.isEmpty() || mamExhausted_;
+    if (active && mamArchiveReady_ && ready && archiveSettled) {
+        const auto position = nativeTimeline_->visibleDisplayedSyncPosition(account()->displayedSync()->knownTime(room, true));
+        qCDebug(PsiMam::historyLog) << "room-mds candidate=" << !position.first.isEmpty()
+                                    << "timeValid=" << position.second.isValid();
+        account()->displayedSync()->publish(room, true, position.first, position.second);
+    } else {
+        qCDebug(PsiMam::historyLog) << "room-mds blocked active=" << active << "archiveReady=" << mamArchiveReady_
+                                    << "pepReady=" << ready << "archiveSettled=" << archiveSettled;
+    }
+}
+
+void GCMainDlg::loadOlderMamMessages()
+{
+    if (!nativeTimeline_ || mamTask_ || localHistoryLoading_)
+        return;
+    qCDebug(PsiMam::historyLog) << "room-load account=" << account()->id() << "peer=" << jid().bare()
+                                << "ready=" << mamArchiveReady_ << "mamExhausted=" << mamExhausted_
+                                << "localExhausted=" << localExhausted_ << "refreshTail=" << mamRefreshTail_
+                                << "before=" << mamBeforeId_;
+    nativeTimeline_->setHistoryLoading(true);
+    const bool initialAtEnd = mamBeforeId_.isEmpty() && nativeTimeline_->isAtEnd();
+    localHistoryLoading_ = true;
+    const quint64 generation = localHistoryGeneration_;
+    const QString localPeer = jid().bare();
+    const bool readLocal = !localExhausted_;
+    prependLocalChatHistoryAsync(
+        nativeTimeline_, account(), localPeer, true, nick(), localBeforeId_, localExhausted_,
+        [this, generation, localPeer, initialAtEnd, readLocal](qint64 before, bool exhausted, bool success) {
+            if (generation != localHistoryGeneration_)
+                return;
+            localHistoryLoading_ = false;
+            if (!success) {
+                nativeTimeline_->setHistoryLoading(false);
+                nativeTimeline_->stopHistoryFill();
+                return;
+            }
+            localBeforeId_ = before;
+            localExhausted_ = exhausted;
+            if (mamTask_)
+                return;
+            if (initialAtEnd)
+                nativeTimeline_->scrollToEnd();
+            // A local page may have satisfied the widget's outstanding demand.
+            // Only another widget request may advance from SQLite to MAM.
+            if (readLocal) {
+                nativeTimeline_->setHistoryLoading(false);
+                const bool archiveAvailable = mamArchiveReady_ && account()->isConnected()
+                    && d->state == Private::Connected && (!mamExhausted_ || mamRefreshTail_);
+                nativeTimeline_->setHistoryExhausted(localExhausted_ && !archiveAvailable);
+                nativeTimeline_->maybeContinueInitialHistoryFill();
+                updateDisplayedSync();
+                return;
+            }
+            if ((mamExhausted_ && !mamRefreshTail_) || !mamArchiveReady_ || !account()->isConnected() || d->state != Private::Connected) {
+                nativeTimeline_->setHistoryLoading(false);
+                nativeTimeline_->setHistoryExhausted(localExhausted_);
+                if (mamExhausted_ && !localExhausted_)
+                    nativeTimeline_->maybeContinueInitialHistoryFill();
+                updateDisplayedSync();
+                return;
+            }
+            const auto room = jid().withResource({});
+            const bool refreshTail = mamRefreshTail_;
+            const QString requestedBefore = refreshTail ? QString() : mamBeforeId_;
+            mamRefreshTail_ = false;
+            if (requestedBefore.isEmpty())
+                mamSeenBeforeIds_.clear();
+            const int stanzaLimit = nativeTimeline_->suggestedOlderHistoryPageSize();
+            qCDebug(PsiMam::historyLog).noquote()
+                << " room request" << room.bare() << "before=" << requestedBefore << "refreshTail=" << refreshTail
+                << "visibleRows=" << nativeTimeline_->messageCount() << "stanzas=" << stanzaLimit
+                << "localExhausted=" << localExhausted_;
+            HistorySync::Query query;
+            query.cursor = requestedBefore;
+            query.limit = stanzaLimit;
+            query.archiveFeatures = d->roomFeatures;
+            auto *task = new HistorySync(account(), query, room.bare(), true, this);
+            mamTask_ = task;
+            connect(task, &HistorySync::finished, this, [this, task, room, requestedBefore] {
+                if (mamTask_ != task)
+                    return;
+                mamTask_.clear();
+                nativeTimeline_->setHistoryLoading(false);
+                if (!task->success() || !room.compare(jid(), false)) {
+                    qCWarning(PsiMam::historyLog) << "room-query-failed account=" << account()->id() << "peer=" << room.bare()
+                                                  << "before=" << requestedBefore << "error=" << task->statusString();
+                    nativeTimeline_->stopHistoryFill();
+                    // A missing/forbidden archive leaves the ordinary live room history intact.
+                    // A reconnect retries from the same cursor after joining the room again.
+                    // Failure is not proof of the archive boundary. Pause automatic
+                    // filling, but let a later user gesture/rejoin retry this cursor.
+                    nativeTimeline_->setHistoryExhausted(false);
+                    task->deleteLater();
+                    return;
+                }
+                const auto    loaded   = nativeArchivePage(account(), task, room, true, nick());
+                const auto   &page     = loaded.messages;
+                const QString oldest   = loaded.uids.value(0);
+                const bool initial = requestedBefore.isEmpty();
+                const bool atEnd = nativeTimeline_->isAtEnd();
+                const bool repeated = !oldest.isEmpty() && (oldest == requestedBefore || mamSeenBeforeIds_.contains(oldest));
+                mamExhausted_       = task->isComplete() || oldest.isEmpty() || repeated;
+                if (repeated) {
+                    qCWarning(PsiMam::historyLog) << "room-cursor-cycle peer=" << room.bare() << "cursor=" << oldest;
+                    nativeTimeline_->stopHistoryFill();
+                }
+                if (!oldest.isEmpty()) {
+                    mamSeenBeforeIds_.insert(oldest);
+                    mamBeforeId_ = oldest;
+                }
+                const int added = nativeTimeline_->prependArchivePage(page);
+                nativeTimeline_->restoreArchiveSnapshot(task->archiveSnapshot().resultCount, task->archiveSnapshot().lastUid);
+                nativeTimeline_->observeArchivePage(loaded.uids, task->resultCount(), task->firstResultIndex(), requestedBefore,
+                                                    {}, true, task->isStable());
+                nativeTimeline_->setHistoryExhausted(mamExhausted_ && localExhausted_);
+                if (initial && atEnd)
+                    nativeTimeline_->scrollToEnd();
+                qCDebug(PsiMam::historyLog).noquote()
+                    << " room result" << room.bare() << "before=" << requestedBefore << "events=" << task->archive().size()
+                    << "visibleCandidates=" << loaded.visibleMessages << "protocolEvents=" << loaded.protocolEvents
+                    << "addedRows=" << added << "totalRows=" << nativeTimeline_->messageCount()
+                    << "fromCache=" << task->fromCache() << "mamExhausted=" << mamExhausted_
+                    << "localExhausted=" << localExhausted_;
+                nativeTimeline_->maybeContinueInitialHistoryFill();
+                task->deleteLater();
+                updateDisplayedSync();
+            });
+            task->go();
+        },
+        {},
+        [this, generation, localPeer] {
+            return generation == localHistoryGeneration_ && jid().bare() == localPeer;
+        });
+}
+
+void GCMainDlg::loadMamRange(const MamHistorySource::Request &request)
+{
+    if (!nativeTimeline_ || !mamArchiveReady_ || !account()->isConnected()) {
+        if (nativeTimeline_)
+            nativeTimeline_->completeArchiveRange(request, false, tr("Account is offline"));
+        return;
+    }
+    if (mamTask_) {
+        mamTask_->safeDelete();
+        mamTask_.clear();
+    }
+    HistorySync::Query query;
+    query.mode          = request.kind == MamHistorySource::Request::Index ? HistorySync::Query::Index
+                 : request.kind == MamHistorySource::Request::After        ? HistorySync::Query::After
+                                                                           : HistorySync::Query::Before;
+    query.cursor        = request.cursor;
+    query.index         = request.index;
+    query.limit         = request.limit;
+    query.snapshotCount = request.snapshotCount;
+    query.archiveFeatures = d->roomFeatures;
+    const auto peer     = jid().withResource({});
+    auto      *task     = new HistorySync(account(), query, peer.bare(), true, this);
+    mamTask_            = task;
+    nativeTimeline_->setHistoryLoading(true);
+    connect(task, &HistorySync::finished, this, [this, task, request, peer] {
+        if (mamTask_ != task)
+            return;
+        mamTask_.clear();
+        const bool samePeer   = peer.compare(jid(), false);
+        const bool positioned = request.kind != MamHistorySource::Request::Index || task->firstResultIndex() >= 0;
+        if (task->success() && samePeer && positioned) {
+            const auto page = nativeArchivePage(account(), task, peer, true, nick());
+            if (!page.uids.isEmpty()
+                && (request.kind == MamHistorySource::Request::Before
+                    || (task->firstResultIndex() >= 0
+                        && (nativeTimeline_->historySource().rankOfUid(mamBeforeId_) < 0
+                            || task->firstResultIndex() < nativeTimeline_->historySource().rankOfUid(mamBeforeId_)))))
+                mamBeforeId_ = page.uids.first();
+            if ((request.kind == MamHistorySource::Request::Before && task->isComplete())
+                || (request.kind == MamHistorySource::Request::Index && task->firstResultIndex() == 0))
+                mamExhausted_ = true;
+            nativeTimeline_->setHistoryExhausted(mamExhausted_ && localExhausted_);
+            nativeTimeline_->prependArchivePage(page.messages);
+            nativeTimeline_->restoreArchiveSnapshot(task->archiveSnapshot().resultCount,
+                                                    task->archiveSnapshot().lastUid);
+            nativeTimeline_->observeArchivePage(
+                page.uids, task->resultCount(), task->firstResultIndex(),
+                request.kind == MamHistorySource::Request::Before ? request.cursor : QString(),
+                request.kind == MamHistorySource::Request::After ? request.cursor : QString(), false, task->isStable());
+        }
+        nativeTimeline_->completeArchiveRange(request, task->success() && samePeer && positioned,
+                                              positioned ? task->statusString()
+                                                         : tr("Archive response omitted the requested index"),
+                                              task->queryComplete());
+        task->deleteLater();
+    });
+    task->go();
+}
+
+void GCMainDlg::appendMessage(const Message &m, bool alert, const MessageEvent::Ptr &delivery)
+{
+    d->noteRoomActivity();
+    Message dm = m.displayMessage();
+    // figure out the encryption state
+    const bool encChanged = !dm.spooled() && dm.decryptionFailure() == Message::DecryptionFailure::None
+        && lastWasEncrypted_ != dm.wasEncrypted();
     if (encChanged) {
-        ui_.log->setEncryptionEnabled(encEnabled);
+        lastWasEncrypted_ = dm.wasEncrypted();
+        const bool encEnabled = lastWasEncrypted_;
         QString msg = QString("<icon name=\"psi/cryptoNo\"> ") + tr("Encryption is disabled");
         if (encEnabled) {
-            if (!m.encryptionProtocol().isEmpty()) {
+            if (!dm.encryptionProtocol().isEmpty()) {
                 msg = QString("<icon name=\"psi/cryptoYes\"> ")
-                    + tr("%1 encryption is enabled").arg(m.encryptionProtocol());
+                    + tr("%1 encryption is enabled").arg(dm.encryptionProtocol());
             } else {
                 msg = QString("<icon name=\"psi/cryptoYes\"> ") + tr("Encryption is enabled");
             }
@@ -2214,25 +3194,46 @@ void GCMainDlg::appendMessage(const Message &m, bool alert)
     }
 
     MessageView mv(MessageView::Message);
-    if (m.containsHTML() && PsiOptions::instance()->getOption("options.html.muc.render").toBool()
-        && !m.html().text().isEmpty()) {
-        mv.setHtml(m.html().toString("span"));
+    if (dm.body() != dm.body(dm.lang()))
+        mv.preserveHistoryPayload();
+    if (PsiOptions::instance()->getOption("options.html.chat.render").toBool()
+        && !dm.html().body().firstChild().isNull()) {
+        mv.setHtml(dm.html().toString("span"));
     } else {
-        mv.setPlainText(m.body());
+        mv.setPlainText(dm.body());
     }
     if (!PsiOptions::instance()->getOption("options.ui.muc.use-highlighting").toBool())
         alert = false;
-    mv.setMessageId(m.id());
+    mv.setMessageId(dm.id());
+    // The room-assigned XEP-0359 ID is the MAM UID for this archive. Keep
+    // that identity across the join-history/live/EDB/MAM delivery paths.
+    const auto archiveId = dm.stanzaId(jid().withResource({})).id;
+    mv.setArchiveId(archiveId);
+    mv.setDisplayedSyncId(archiveId);
+    if (dm.spooled() && !archiveId.isEmpty() && mamBeforeId_.isEmpty() && !mamTask_) {
+        mamBeforeId_ = archiveId;
+        // A page strictly before the join backlog would skip the deliveries
+        // that still need confirmation once room discovery finishes.
+        if (roomDiscoTask_)
+            mamRefreshTail_ = true;
+    }
+    mv.setReactionTargetId(MessageView::reactionTarget(dm));
+    mv.setRetractionTargetId(MessageView::retractionTarget(dm));
+    mv.setRoomStanzaId(dm.stanzaId(Jid(jid().bare())).id);
+    if (delivery)
+        mv.setMucAuthor(delivery->mucAuthor());
+    mv.setEncrypted(dm.wasEncrypted(), dm.encryptionProtocol());
     mv.setAlert(alert);
-    mv.setUserId(m.from().full()); // theoretically, this can be inferred from the chat dialog properties
-    mv.setNick(m.from().resource());
+    mv.setUserId(dm.from().full()); // theoretically, this can be inferred from the chat dialog properties
+    mv.setNick(dm.from().resource());
     mv.setLocal(mv.nick() == d->self);
-    mv.setSpooled(m.spooled());
-    mv.setDateTime(m.timeStamp());
-    mv.setReplaceId(m.replaceId());
-    account()->psi()->fileSharingManager()->fillMessageView(mv, m, account());
+    mv.setSpooled(dm.spooled());
+    mv.setDateTime(dm.timeStamp());
+    mv.setReplaceId(dm.replaceId());
+    account()->psi()->fileSharingManager()->fillMessageView(mv, dm, account());
+    mv.setReplyMetadata(dm);
 
-    dispatchMessage(mv);
+    dispatchMessage(mv, delivery);
 
     // if we're not active, notify the user by changing the title
     if (!isActiveTab() && !mv.isLocal()) {
@@ -2245,6 +3246,7 @@ void GCMainDlg::appendMessage(const Message &m, bool alert)
             account()->updateEntry(*u);
         }
         invalidateTab();
+        emit unreadStateChanged();
     }
 
     // if the message spoke to us, alert the user before closing this window
@@ -2253,7 +3255,7 @@ void GCMainDlg::appendMessage(const Message &m, bool alert)
         d->keepOpen = true;
         QTimer::singleShot(1000, this, SLOT(setKeepOpenFalse()));
                 }*/
-    emit messageAppended(m.body(), ui_.log->textWidget());
+    emit messageAppended(dm.body(), nativeTimeline_);
 }
 
 void GCMainDlg::doAlert()
@@ -2292,7 +3294,7 @@ void GCMainDlg::setLooks()
     // update the fonts
     QFont f;
     f.fromString(PsiOptions::instance()->getOption("options.ui.look.font.chat").toString());
-    ui_.log->setFont(f);
+    nativeTimeline_->setFont(f);
     ui_.mle->chatEdit()->setFont(f);
 
     f.fromString(PsiOptions::instance()->getOption("options.ui.look.font.contactlist").toString());
@@ -2300,12 +3302,10 @@ void GCMainDlg::setLooks()
 
     if (PsiOptions::instance()->getOption("options.ui.contactlist.toolbars.m1.visible").toBool()) {
         ui_.toolbar->show();
-        // ui_.tb_actions->hide();
         ui_.tb_emoticons->hide();
     } else {
         ui_.toolbar->hide();
         ui_.tb_emoticons->setVisible(PsiOptions::instance()->getOption("options.ui.emoticons.use-emoticons").toBool());
-        ui_.tb_actions->show();
     }
 
     if (PsiOptions::instance()->getOption("options.ui.disable-send-button").toBool()) {
@@ -2318,16 +3318,20 @@ void GCMainDlg::setLooks()
                      / 100);
 
     // update the widget icon
-#ifndef Q_OS_MAC
     setWindowIcon(IconsetFactory::icon("psi/start-chat").icon());
-#endif
 
-    ui_.lv_users->setVerticalScrollBarPolicy(
-        PsiOptions::instance()->getOption("options.ui.muc.userlist.disable-scrollbar").toBool()
-            ? Qt::ScrollBarAlwaysOff
-            : Qt::ScrollBarAsNeeded);
     ui_.lv_users->setLooks();
     setMucSelfAvatar();
+    updateIdentityVisibility();
+}
+
+void GCMainDlg::updateIdentityVisibility()
+{
+    const auto *options = PsiOptions::instance();
+    const bool compact  = options->getOption("options.ui.chat.use-small-chats").toBool();
+    ui_.lb_ident->setVisible(!compact && account()->psi()->contactList()->enabledAccounts().count() > 1);
+    ui_.lb_count->setVisible(!compact && options->getOption("options.ui.message.show-character-count").toBool());
+    updateCounter();
 }
 
 void GCMainDlg::setToolbuttons()
@@ -2335,7 +3339,7 @@ void GCMainDlg::setToolbuttons()
     ui_.toolbar->clear();
     PsiOptions *options      = PsiOptions::instance();
     QStringList actionsNames = options->getOption("options.ui.contactlist.toolbars.m1.actions").toStringList();
-    for (const QString &actionName : actionsNames) {
+    for (const QString &actionName : std::as_const(actionsNames)) {
 #ifdef PSI_PLUGINS
         if (actionName.endsWith("-plugin")) {
             QString name = actionName.mid(0, actionName.length() - 7);
@@ -2354,19 +3358,20 @@ void GCMainDlg::setToolbuttons()
         auto action = d->actions->action(actionName);
         if (action) {
             action->addTo(ui_.toolbar);
-            if (actionName == "gchat_icon" || actionName == "gchat_templates") {
-                static_cast<QToolButton *>(ui_.toolbar->widgetForAction(action))
-                    ->setPopupMode(QToolButton::InstantPopup);
+            if (actionName == "gchat_icon" || actionName == "gchat_templates" || actionName == "gchat_encryption") {
+                auto *button = static_cast<QToolButton *>(ui_.toolbar->widgetForAction(action));
+                if (actionName == "gchat_encryption")
+                    button->setMenu(encryptionMenu_);
+                button->setPopupMode(QToolButton::InstantPopup);
             }
         }
     }
+    ChatToolbarIcons::apply(ui_.toolbar, options->getOption(ChatToolbarIcons::OptionKey).toInt(),
+                            PsiIconset::instance()->system().iconSize());
 }
 
 void GCMainDlg::optionsUpdate()
 {
-    /*QMimeSourceFactory *m = ui_.log->mimeSourceFactory();
-    ui_.log->setMimeSourceFactory(PsiIconset::instance()->emoticons.generateFactory());
-    delete m;*/
 
     setLooks();
     setToolbuttons();
@@ -2378,6 +3383,8 @@ void GCMainDlg::optionsUpdate()
 
 void GCMainDlg::lv_action(const QString &nick, const Status &s, int x)
 {
+    if (d->initialRosterReady_ && (x == 0 || x == 1))
+        account()->client()->capsManager()->requestCaps(jidForNick(nick));
     if (x == 0) {
         account()->invokeGCMessage(jid().withResource(nick));
     } else if (x == 1) {
@@ -2478,36 +3485,385 @@ void GCMainDlg::lv_action(const QString &nick, const Status &s, int x)
 
 void GCMainDlg::contextMenuEvent(QContextMenuEvent *) { d->pm_settings->exec(QCursor::pos()); }
 
+void GCMainDlg::shareFiles(const QMimeData *data)
+{
+    FileShareDlg::EncryptionOptions security;
+    auto *controller = account()->encryptionController();
+    const QString initialMethod = controller->explicitlySelectedMethod(jid());
+    using Method = XMPP::EncryptionMethod;
+    const auto methods = controller->methods(Method::XmppStanza | Method::Groupchat);
+    for (const auto &info : methods)
+        security.available = security.available || roomEncryptionError(info.id).isEmpty();
+    security.selected = !initialMethod.isEmpty();
+    security.legacyFileExtension = controller->roomBodyOnly(jid(), initialMethod);
+    security.omemoRoom = initialMethod == QStringLiteral("omemo");
+    if (security.selected && !roomEncryptionError(initialMethod).isEmpty()) {
+        appendSysMsg(tr("Cannot share files: the selected room encryption method is unavailable."), true);
+        return;
+    }
+    const auto finished = [this, initialMethod](const QList<Message> &messages, bool encryptedFile) {
+        if (encryptedFile) {
+            auto *controller = account()->encryptionController();
+            QString method = controller->explicitlySelectedMethod(jid());
+            if (!initialMethod.isEmpty() && initialMethod != method) {
+                appendSysMsg(tr("Encryption changed while uploading the file. Its key was not sent."), true);
+                return;
+            }
+            if (method.isEmpty()) {
+                QPointer<GCMainDlg> guard(this);
+                QMenu choices;
+                const auto methods = controller->methods(Method::XmppStanza | Method::Groupchat);
+                for (const auto &info : methods) {
+                    if (roomEncryptionError(info.id).isEmpty())
+                        choices.addAction(info.icon, info.name)->setData(info.id);
+                }
+                const auto actions = choices.actions();
+                if (actions.size() == 1)
+                    method = actions.constFirst()->data().toString();
+                else if (!actions.isEmpty()) {
+                    choices.setTitle(tr("Select encryption method"));
+                    if (auto *choice = choices.exec(QCursor::pos()))
+                        method = choice->data().toString();
+                    if (!guard)
+                        return;
+                }
+            }
+            if (method.isEmpty() || !roomEncryptionError(method).isEmpty()
+                || !controller->setSelectedMethod(jid(), method)
+                || controller->explicitlySelectedMethod(jid()) != method) {
+                appendSysMsg(tr("Encrypted file was uploaded, but the room is not ready for secure delivery."
+                                " Its key was not sent."), true);
+                return;
+            }
+        }
+        for (auto message : messages) {
+            message.setTo(jid());
+            message.setType(Message::Type::Groupchat);
+            ui_.mle->applyReply(message);
+            sendMessage(message);
+            ui_.mle->clearReply();
+        }
+    };
+    if (data)
+        FileShareDlg::shareFiles(account(), jid().withResource(d->self), {}, data, finished, this, security, ui_.mle);
+    else
+        FileShareDlg::shareFiles(account(), jid().withResource(d->self), {}, finished, this, security, ui_.mle);
+}
+
+void GCMainDlg::cancelPendingEncryptedMessages()
+{
+    const auto pending = std::exchange(pendingEncryptedMessages_, {});
+    QList<QPointer<XMPP::EncryptionJob>> guarded;
+    for (auto *job : pending)
+        guarded.append(QPointer<XMPP::EncryptionJob>(job));
+    for (const auto &job : std::as_const(guarded)) {
+        if (job && !job->isFinished()) {
+            // Queue deletion before completion can retire the encryption session.
+            job->deleteLater();
+            job->fail(XMPP::EncryptionJob::Error::Cancelled, tr("Room membership or encryption policy changed"));
+        }
+    }
+}
+
+void GCMainDlg::closeRoomEncryptionSession()
+{
+    delete roomEncryptionScope_.data();
+    roomEncryptionScope_.clear();
+    pendingEchoTimers_.clear();
+    uncoveredRoomRecipients_.clear();
+    activeRoomMethod_.clear();
+    disconnect(roomMembershipInvalidated_);
+    disconnect(roomMethodUnregistered_);
+    if (roomEncryptionSession_)
+        roomEncryptionSession_->close();
+    roomEncryptionSession_.clear();
+    cancelPendingEncryptedMessages();
+}
+
+QString GCMainDlg::roomEncryptionError(const QString &methodId) const
+{
+    if (d->state != Private::Connected)
+        return tr("The room is not connected");
+    return account()->encryptionController()->groupchatAvailabilityError(jid(), methodId, roomInfoKnown_,
+                                                                          roomMembersOnly_, roomNonAnonymous_);
+}
+
+void GCMainDlg::updateEncryptionAction()
+{
+    if (!encryptionAction_)
+        return;
+    auto *controller = account()->encryptionController();
+    const QString method = controller->explicitlySelectedMethod(jid());
+    const bool selected = !method.isEmpty();
+    if (d->topicDlg)
+        d->topicDlg->setEncryptionSelected(selected);
+    const auto error = selected ? roomEncryptionError(method) : QString();
+    const bool enabled = selected && error.isEmpty();
+    if (!enabled || activeRoomMethod_ != method)
+        closeRoomEncryptionSession();
+    if (enabled && !roomEncryptionScope_) {
+        roomEncryptionScope_ = new QObject(this);
+        activeRoomMethod_ = method;
+    }
+    using Method = XMPP::EncryptionMethod;
+    const bool needsMembers = enabled && controller->groupchatRequirements(method).testFlag(Method::MemberJids);
+    d->mucManager->setMemberDiscoveryEnabled(needsMembers);
+
+    const auto methods = controller->methods(Method::XmppStanza | Method::Groupchat);
+    const bool available = !methods.isEmpty() || selected;
+    encryptionAction_->setVisible(available);
+    encryptionAction_->setEnabled(available);
+    encryptionAction_->setChecked(selected);
+    const auto icon = IconsetFactory::icon(selected ? "psi/cryptoYes" : "psi/cryptoNo").icon();
+    encryptionAction_->setIcon(icon);
+    const auto info = controller->methodInfo(method);
+    const QString name = info.name.isEmpty() ? method : info.name;
+    encryptionAction_->setToolTip(!selected ? tr("Encryption is disabled")
+                                  : error.isEmpty() ? tr("Encryption: %1").arg(name)
+                                                    : tr("Encryption: %1 (%2)").arg(name, error));
+    encryptionMenu_->setIcon(icon);
+    encryptionMenu_->menuAction()->setEnabled(available);
+    encryptionMenu_->menuAction()->setVisible(available);
+}
+
+void GCMainDlg::buildEncryptionMenu()
+{
+    delete encryptionMenu_->findChild<QMenu *>(QStringLiteral("encryptionExtraMenu"), Qt::FindDirectChildrenOnly);
+    encryptionMenu_->clear();
+    auto *controller = account()->encryptionController();
+    using Method = XMPP::EncryptionMethod;
+    auto *extra = controller->populateMethodMenu(encryptionMenu_, jid(), Method::XmppStanza | Method::Groupchat,
+                                   [this](const QString &id) { return roomEncryptionError(id); },
+                                   [this, controller](const QString &id) {
+        if (id.isEmpty() || roomEncryptionError(id).isEmpty())
+            controller->setSelectedMethod(jid(), id);
+        updateEncryptionAction();
+    });
+    if (extra)
+        extra->menuAction()->setVisible(!extra->isEmpty());
+}
+
+void GCMainDlg::sendMessage(Message &message)
+{
+    auto *controller = account()->encryptionController();
+    const QString methodId = controller->explicitlySelectedMethod(jid());
+    if (methodId.isEmpty()) {
+        account()->dj_sendMessage(message);
+        return;
+    }
+    prepareEncryptedGroupchat(message, methodId, true);
+}
+
+void GCMainDlg::prepareEncryptedGroupchat(const Message &message, const QString &methodId, bool allowTrustPrompt)
+{
+    auto *controller = account()->encryptionController();
+    const auto error = roomEncryptionError(methodId);
+    if (!error.isEmpty() || controller->explicitlySelectedMethod(jid()) != methodId || !roomEncryptionScope_) {
+        appendSysMsg(tr("Encrypted message was NOT sent: %1").arg(error.isEmpty()
+                         ? tr("The room encryption selection changed") : error), true);
+        return;
+    }
+    using Method = XMPP::EncryptionMethod;
+    if (!controller->groupchatRequirements(methodId).testFlag(Method::MemberJids)) {
+        sendEncryptedGroupchat(message, methodId, { jid() }, allowTrustPrompt);
+        return;
+    }
+    const QPointer<QObject> scope = roomEncryptionScope_;
+    QElapsedTimer membership;
+    membership.start();
+    d->mucManager->requestMemberJids(this, [this, scope, message, methodId, allowTrustPrompt, membership](
+                                              bool ok, const QList<Jid> &members, const QString &error) {
+        if (!scope || !ok || members.isEmpty()) {
+            appendSysMsg(tr("Encrypted message was NOT sent: %1").arg(!scope
+                             ? tr("The room encryption selection changed")
+                             : ok ? tr("The room has no known member JIDs") : error), true);
+            return;
+        }
+        qCDebug(roomSendTiming) << "membershipMs" << membership.elapsed() << "members" << members.size();
+        sendEncryptedGroupchat(message, methodId, members, allowTrustPrompt);
+    });
+}
+
+void GCMainDlg::sendEncryptedGroupchat(const Message &message, const QString &methodId, const QList<Jid> &members,
+                                       bool allowTrustPrompt)
+{
+    auto *controller = account()->encryptionController();
+    if (!roomEncryptionScope_ || !roomEncryptionError(methodId).isEmpty()
+        || controller->explicitlySelectedMethod(jid()) != methodId) {
+        appendSysMsg(tr("Encrypted message was NOT sent: the room encryption policy changed"), true);
+        return;
+    }
+
+    auto *client = account()->client();
+    if (!client->hasStream()) {
+        appendSysMsg(tr("Encrypted message was NOT sent: no active XMPP stream"), true);
+        return;
+    }
+    using Method = XMPP::EncryptionMethod;
+    if (!roomEncryptionSession_ || roomEncryptionSession_->isClosing()) {
+        disconnect(roomMembershipInvalidated_);
+        disconnect(roomMethodUnregistered_);
+        auto *registry = client->encryptionManager();
+        XMPP::EncryptionContext sessionContext;
+        // Bind the session to the room; the current member list is supplied per operation.
+        sessionContext.recipients = { jid() };
+        roomEncryptionSession_ = registry->startSession(methodId, Method::XmppStanza | Method::Groupchat,
+                                                         sessionContext);
+        if (roomEncryptionSession_) {
+            if (controller->groupchatRequirements(methodId).testFlag(Method::MemberJids))
+                roomMembershipInvalidated_ = connect(d->mucManager, &MUCManager::memberSnapshotInvalidated, this,
+                                                      &GCMainDlg::cancelPendingEncryptedMessages);
+            roomMethodUnregistered_ = connect(registry, &XMPP::EncryptionManager::methodUnregistered, this,
+                                              [this](const QString &id) {
+                if (roomEncryptionSession_ && roomEncryptionSession_->methodId() == id)
+                    closeRoomEncryptionSession();
+            });
+        }
+    }
+    if (!roomEncryptionSession_) {
+        appendSysMsg(tr("Encrypted message was NOT sent: the room encryption session is unavailable"), true);
+        return;
+    }
+    XMPP::EncryptionContext context;
+    context.recipients = members;
+    controller->configureGroupchat(jid(), methodId, context);
+    if (MessageFileShares::requiresEncryption(message)) {
+        if (!message.fileSharings().isEmpty() && !AesGcmUrl::parse(QUrl(message.body().trimmed())))
+            context.requireFullContent = true;
+        else
+            context.setBodyOnlyFallback();
+    }
+    // Keep the full affiliation list. The method may tolerate a confirmed
+    // empty device list only for members currently absent from the room.
+    if (roomNonAnonymous_ && controller->groupchatRequirements(methodId).testFlag(Method::MemberJids)) {
+        QSet<QString> present;
+        bool complete = true;
+        for (const auto &nick : d->usersModel->nickList()) {
+            const auto *contact = d->usersModel->findEntry(nick);
+            if (!contact || !contact->status.mucItem().jid().isValid()) {
+                complete = false;
+                break;
+            }
+            present.insert(contact->status.mucItem().jid().bare());
+        }
+        if (complete) {
+            QStringList absent;
+            for (const auto &member : members) {
+                if (!present.contains(member.bare()))
+                    absent.append(member.bare());
+            }
+            context.options.insert(QStringLiteral("offlineRecipients"), absent);
+        }
+    }
+    Message sent = message;
+    const bool addedOob = !controller->roomBodyOnly(jid(), methodId)
+        && MessageFileShares::addMediaLinkOob(sent);
+    if (addedOob)
+        context.setBodyOnlyFallback();
+    if (sent.id().isEmpty())
+        sent.setId(client->genUniqueId());
+    const QPointer<QObject> scope = roomEncryptionScope_;
+    QElapsedTimer encryption;
+    encryption.start();
+    const auto stanza = sent.toStanza(&client->stream());
+    if (addedOob)
+        sent.urlsClear(); // The original message shares its data with sent.
+    auto *job = client->sendEncrypted(stanza.element(), roomEncryptionSession_.data(), context);
+    const auto finished = [this, scope, job, message, methodId, members, allowTrustPrompt, encryption, id = sent.id()] {
+        if (scope && job->success() && roomSendTiming().isDebugEnabled()) {
+            qCDebug(roomSendTiming) << "encryptAndSendMs" << encryption.elapsed();
+            if (pendingEchoTimers_.size() >= 64)
+                pendingEchoTimers_.clear();
+            pendingEchoTimers_[id].start();
+        }
+        pendingEncryptedMessages_.remove(job);
+        if (job->success()) {
+            auto uncovered = job->metadata().details.value(QStringLiteral("uncoveredRecipients")).toStringList();
+            if (scope && methodId == QStringLiteral("omemo") && !message.fileSharings().isEmpty()) {
+                // Iris reports every omitted member on a successful OMEMO group send.
+                // Freeze this operation's audience, never a subsequent roster snapshot.
+                QStringList readers;
+                for (const auto &member : members) {
+                    const auto bare = member.bare();
+                    if (bare != account()->jid().bare() && !uncovered.contains(bare))
+                        readers.append(bare);
+                }
+                account()->psi()->fileSharingManager()->authorizeRoomFiles(account(), message, readers);
+            }
+            uncovered.removeDuplicates();
+            uncovered.sort();
+            if (scope && uncovered != uncoveredRoomRecipients_) {
+                uncoveredRoomRecipients_ = uncovered;
+                if (!uncovered.isEmpty())
+                    appendSysMsg(tr("Encrypted messages cannot be read by the following absent members "
+                                    "because they have no published encryption devices: %1")
+                                     .arg(uncovered.join(QStringLiteral(", ")).toHtmlEscaped()), true);
+            }
+            return; // The MUC service's own echo delivers the outgoing message.
+        }
+        const auto errorText = job->errorString();
+        if (scope && allowTrustPrompt && job->error() == XMPP::EncryptionJob::Error::UntrustedIdentity) {
+            account()->encryptionController()->requestGroupchatTrustDecision(jid(), methodId, members, this, scope.data(),
+                [this, scope, message, methodId, errorText](bool approved) {
+                    if (!scope)
+                        return;
+                    if (approved)
+                        prepareEncryptedGroupchat(message, methodId, false);
+                    else
+                        appendSysMsg(tr("Encrypted message was NOT sent: %1").arg(errorText), true);
+                });
+            return;
+        }
+        appendSysMsg(tr("Encrypted message was NOT sent: %1").arg(errorText), true);
+    };
+    if (job->isFinished()) {
+        finished();
+        job->deleteLater();
+    } else {
+        pendingEncryptedMessages_.insert(job);
+        connect(job, &QObject::destroyed, this, [this, job]() { pendingEncryptedMessages_.remove(job); });
+        connect(job, &XMPP::EncryptionJob::finished, this, finished);
+        connect(job, &XMPP::EncryptionJob::finished, job, &QObject::deleteLater);
+    }
+}
+
 void GCMainDlg::buildMenu()
 {
     // Dialog menu
     d->pm_settings->clear();
 
-    d->actions->action("gchat_info")->addTo(d->pm_settings);
-    d->actions->action("gchat_clear")->addTo(d->pm_settings);
-    d->actions->action("gchat_configure")->addTo(d->pm_settings);
-    //#ifdef WHITEBOARDING
-    //    d->act_whiteboard->addTo( d->pm_settings );
-    //#endif
+    updateEncryptionAction();
+    d->pm_settings->addMenu(encryptionMenu_);
+    d->pm_settings->addSeparator();
+    d->pm_settings->addAction(d->actions->action("gchat_info"));
+    d->pm_settings->addAction(d->actions->action("gchat_clear"));
+    d->pm_settings->addAction(d->actions->action("gchat_configure"));
+    // #ifdef WHITEBOARDING
+    //     d->act_whiteboard->addTo( d->pm_settings );
+    // #endif
     d->pm_settings->addSeparator();
 
-    d->pm_settings->addAction(d->actions->action("gchat_icon"));
-    d->pm_settings->addAction(d->actions->action("gchat_templates"));
-    d->pm_settings->addAction(d->act_pastesend);
     d->pm_settings->addAction(d->act_nick);
     d->pm_settings->addAction(d->act_bookmark);
+    d->pm_settings->addAction(d->act_invite);
     d->pm_settings->addAction(d->actions->action("gchat_set_topic"));
     if (PsiOptions::instance()->getOption("options.ui.tabs.multi-rows").toBool() && d->tabmode) {
         d->pm_settings->addSeparator();
         d->pm_settings->addAction(d->actions->action("gchat_pin_tab"));
     }
+
 #ifdef PSI_PLUGINS
     if (!PsiOptions::instance()->getOption("options.ui.contactlist.toolbars.m1.visible").toBool()) {
         d->pm_settings->addSeparator();
         PluginManager::instance()->addGCToolBarButton(this, d->pm_settings, account(), jid().full());
     }
 #endif
-    d->pm_settings->addAction(d->actions->action("gchat_share_files"));
+}
+
+void GCMainDlg::updateCounter()
+{
+    if (!ui_.lb_count->isHidden())
+        ui_.lb_count->setNum(int(d->mle()->messageText().length()));
 }
 
 void GCMainDlg::chatEditCreated()
@@ -2516,15 +3872,12 @@ void GCMainDlg::chatEditCreated()
     d->mCmdSite.setPrompt(ui_.mini_prompt);
     d->tabCompletion.setTextEdit(d->mle());
 
-    ui_.log->setDialog(this);
     ui_.mle->chatEdit()->setDialog(this);
 
     ui_.mle->chatEdit()->installEventFilter(d);
+    connect(d->mle(), &ChatEdit::textChanged, this, &GCMainDlg::updateCounter);
     connect(ui_.mle->chatEdit(), &ChatEdit::fileSharingRequested, this, [this](const QMimeData *data) {
-        FileShareDlg::shareFiles(
-            account(), jid().withResource(d->self), data,
-            [this](const QList<XMPP::Reference> &&rl, const QString &desc) { d->doFileShare(std::move(rl), desc); },
-            this);
+        shareFiles(data);
     });
 }
 
@@ -2534,6 +3887,17 @@ TabbableWidget::State GCMainDlg::state() const
 }
 
 int GCMainDlg::unreadMessageCount() const { return d->pending; }
+
+int GCMainDlg::unreadIncomingCount() const
+{
+    // The tab counter clears on activation, even if the unread tail is still off screen.
+    return nativeTimeline_ ? qMax(d->pending, nativeTimeline_->unreadIncomingCount()) : d->pending;
+}
+
+bool GCMainDlg::hasUnreadIncoming() const
+{
+    return unreadIncomingCount() > 0 || (nativeTimeline_ && nativeTimeline_->hasUnreadTail());
+}
 
 void GCMainDlg::setStatusTabIcon(int status) { setTabIcon(PsiIconset::instance()->statusPtr(jid(), status)->icon()); }
 

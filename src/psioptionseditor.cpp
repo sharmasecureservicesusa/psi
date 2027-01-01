@@ -1,7 +1,8 @@
 #include "psioptionseditor.h"
+#include "iconset.h"
+#include "dialoggeometry.h"
 
 #include "common.h"
-#include "iconset.h"
 #include "psioptions.h"
 #include "textutil.h"
 #include "ui_optioneditor.h"
@@ -27,25 +28,42 @@ protected slots:
 
 protected:
     struct supportedType {
-        const char *   name;
+        const char *name;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         QVariant::Type typ;
+#else
+        QMetaType::Type typ;
+#endif
     };
     static supportedType supportedTypes[];
 };
 
-OptionEditor::supportedType OptionEditor::supportedTypes[]
-    = { { "bool", QVariant::Bool },
-        { "int", QVariant::Int },
-        { "QKeySequence", QVariant::KeySequence },
-        { "QSize", QVariant::Size },
-        { "QString", QVariant::String },
-        { "QColor", QVariant::Color },
-        //    {"QStringList", QVariant::StringList},  doesn't work
-        { nullptr, QVariant::Invalid } };
+OptionEditor::supportedType OptionEditor::supportedTypes[] = {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    { "bool", QVariant::Bool },
+    { "int", QVariant::Int },
+    { "QKeySequence", QVariant::KeySequence },
+    { "QSize", QVariant::Size },
+    { "QString", QVariant::String },
+    { "QColor", QVariant::Color },
+    //    {"QStringList", QVariant::StringList},  doesn't work
+    { nullptr, QVariant::Invalid }
+#else
+    { "bool", QMetaType::Bool },
+    { "int", QMetaType::Int },
+    { "QKeySequence", QMetaType::QKeySequence },
+    { "QSize", QMetaType::QSize },
+    { "QString", QMetaType::QString },
+    { "QColor", QMetaType::QColor },
+    //    {"QStringList", QMetaType::QStringList},  doesn't work
+    { nullptr, QMetaType::Nullptr }
+#endif
+};
 
 OptionEditor::OptionEditor(bool new_, QString name_, QVariant value_)
 {
     setupUi(this);
+    setWindowIcon(IconsetFactory::icon("psi/advanced-plus").icon());
     setAttribute(Qt::WA_DeleteOnClose);
 
     if (new_) {
@@ -65,7 +83,11 @@ OptionEditor::OptionEditor(bool new_, QString name_, QVariant value_)
     if (value_.isValid()) {
         bool ok = false;
         for (int i = 0; supportedTypes[i].name; i++) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
             if (value_.type() == supportedTypes[i].typ) {
+#else
+            if (value_.typeId() == supportedTypes[i].typ) {
+#endif
                 cb_typ->setCurrentIndex(i);
                 le_value->setText(value_.toString());
                 ok = true;
@@ -73,29 +95,34 @@ OptionEditor::OptionEditor(bool new_, QString name_, QVariant value_)
             }
         }
         if (!ok) {
-            QMessageBox::critical(this, tr("Psi: Option Editor"), tr("Can't edit this type of setting, sorry."),
+            QMessageBox::critical(this, CAP(tr("Option Editor")), tr("Can't edit this type of setting, sorry."),
                                   QMessageBox::Close);
             deleteLater();
         }
     }
     resize(sizeHint());
     show();
+    DialogGeometry::fitAfterShow(this);
 }
 
 void OptionEditor::finished()
 {
     QString option = le_option->text();
     if (option.isEmpty() || option.endsWith(".") || option.contains("..") || !PsiOptions::isValidName(option)) {
-        QMessageBox::critical(this, tr("Psi: Option Editor"),
+        QMessageBox::critical(this, CAP(tr("Option Editor")),
                               tr("Please enter option name.\n\n"
                                  "Option names may not be empty, end in '.' or contain '..'."),
                               QMessageBox::Close);
         return;
     }
-    QVariant       strval(le_value->text());
-    QVariant::Type type   = supportedTypes[cb_typ->currentIndex()].typ;
-    QVariant       newval = strval;
+    QVariant strval(le_value->text());
+    auto     type   = supportedTypes[cb_typ->currentIndex()].typ;
+    QVariant newval = strval;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     newval.convert(int(type));
+#else
+    newval.convert(QMetaType(type));
+#endif
     PsiOptions::instance()->setOption(option, newval);
 
     accept();
@@ -110,22 +137,31 @@ PsiOptionsEditor::PsiOptionsEditor(QWidget *parent) : QWidget(parent)
     tm_  = new OptionsTreeModel(o_, this);
     tpm_ = new QSortFilterProxyModel(this);
     tpm_->setSourceModel(tm_);
+    tpm_->setFilterRole(OptionsTreeModel::SearchRole);
+    tpm_->setFilterKeyColumn(-1);
+    tpm_->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    tpm_->setRecursiveFilteringEnabled(true);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->setSpacing(0);
-    layout->setMargin(0);
 
     QHBoxLayout *filterLayout = new QHBoxLayout;
-    le_filter                 = new QLineEdit(this);
+    filterLayout->setSpacing(5);
+    le_filter = new QLineEdit(this);
     le_filter->setProperty("isOption", false);
     le_filter->setToolTip(tr("Options filter"));
     lb_filter = new QLabel(tr("Filter"), this);
     filterLayout->addWidget(lb_filter);
     filterLayout->addWidget(le_filter);
     layout->addItem(filterLayout);
-    connect(le_filter, &QLineEdit::textChanged, this, [this]() { tpm_->setFilterWildcard(le_filter->text()); });
+    le_filter->setClearButtonEnabled(true);
+    connect(le_filter, &QLineEdit::textChanged, this, [this](const QString &text) {
+        tpm_->setFilterWildcard(text);
+        if (!cb_->isChecked() && !text.isEmpty())
+            tv_->expandAll();
+    });
 
     tv_ = new QTreeView(this);
+    tv_->setLayoutDirection(Qt::LeftToRight);
     tv_->setModel(tpm_);
     tv_->setAlternatingRowColors(true);
     layout->addWidget(tv_);
@@ -158,29 +194,32 @@ PsiOptionsEditor::PsiOptionsEditor(QWidget *parent) : QWidget(parent)
     layout->addWidget(lb_comment);
 
     QHBoxLayout *buttonLine = new QHBoxLayout;
+    buttonLine->setSpacing(5);
     layout->addLayout(buttonLine);
 
     cb_ = new QCheckBox(this);
     cb_->setText(tr("Display options as a flat list"));
     cb_->setToolTip(tr("Display options as a flat list."));
     cb_->setProperty("isOption", false);
-    connect(cb_, &QCheckBox::toggled, tm_, [this](bool b) {
-        if (tm_->setFlat(b)) {
-            if (!b) {
-                tpm_->setFilterWildcard(QString());
-                le_filter->setFocusPolicy(Qt::NoFocus);
-            } else {
-                le_filter->setFocusPolicy(Qt::StrongFocus);
-                QTimer::singleShot(0, le_filter, SLOT(setFocus()));
-            }
-            lb_filter->setVisible(b);
-            le_filter->setVisible(b);
-        }
+    connect(cb_, &QCheckBox::toggled, this, [this](bool flat) {
+        tm_->setFlat(flat);
+        if (!flat && !le_filter->text().isEmpty())
+            tv_->expandAll();
+        tv_->setCurrentIndex(tpm_->index(0, 0));
+        le_filter->setFocus();
     });
     cb_->setChecked(true);
     layout->insertWidget(0, cb_);
 
     buttonLine->addStretch(1);
+
+    pb_new = new QPushButton(tr("Add..."), this);
+    buttonLine->addWidget(pb_new);
+    connect(pb_new, SIGNAL(clicked()), SLOT(add()));
+
+    pb_edit = new QPushButton(tr("Edit..."), this);
+    buttonLine->addWidget(pb_edit);
+    connect(pb_edit, SIGNAL(clicked()), SLOT(edit()));
 
     pb_delete = new QPushButton(tr("Delete..."), this);
     buttonLine->addWidget(pb_delete);
@@ -190,25 +229,6 @@ PsiOptionsEditor::PsiOptionsEditor(QWidget *parent) : QWidget(parent)
     buttonLine->addWidget(pb_reset);
     connect(pb_reset, SIGNAL(clicked()), SLOT(resetit()));
 
-    pb_edit = new QPushButton(tr("Edit..."), this);
-    buttonLine->addWidget(pb_edit);
-    connect(pb_edit, SIGNAL(clicked()), SLOT(edit()));
-
-    pb_new = new QPushButton(tr("Add..."), this);
-    buttonLine->addWidget(pb_new);
-    connect(pb_new, SIGNAL(clicked()), SLOT(add()));
-
-    if (parent) {
-        pb_detach = new QToolButton(this);
-        pb_detach->setIcon(IconsetFactory::iconPtr("psi/advanced")->icon());
-        pb_detach->setIconSize(QSize(16, 16));
-        pb_detach->setToolTip(tr("Open a detached option editor window."));
-        buttonLine->addWidget(pb_detach);
-        connect(pb_detach, SIGNAL(clicked()), SLOT(detach()));
-    } else {
-        setWindowIcon(IconsetFactory::icon("psi/advanced-plus").icon());
-        setWindowTitle(CAP(tr("Advanced")));
-    }
 
     connect(tv_->selectionModel(), SIGNAL(currentChanged(const QModelIndex &, const QModelIndex &)),
             SLOT(selectionChanged(const QModelIndex &)));
@@ -216,21 +236,33 @@ PsiOptionsEditor::PsiOptionsEditor(QWidget *parent) : QWidget(parent)
     connect(tv_, SIGNAL(expanded(const QModelIndex &)), SLOT(updateWidth()));
     connect(tv_, SIGNAL(collapsed(const QModelIndex &)), SLOT(updateWidth()));
 
-    tv_->setCurrentIndex(tpm_->index(0, 0, QModelIndex()));
+    selectionChanged(tv_->currentIndex());
 
-    if (!parent)
+    if (!parent) {
         show();
+        DialogGeometry::fitAfterShow(this);
+    }
     updateWidth();
 }
 
 void PsiOptionsEditor::tv_edit(const QModelIndex &idx)
 {
-    // QModelIndex idx = tv_->currentIndex();
+
     QString  option = tm_->indexToOptionName(tpm_->mapToSource(idx));
-    QVariant value  = PsiOptions::instance()->getOption(option);
+    if (option.isEmpty() || o_->isInternalNode(option))
+        return;
+    QVariant value = o_->getOption(option);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     if (value.type() == QVariant::Bool) {
+#else
+    if (value.typeId() == QMetaType::Bool) {
+#endif
         PsiOptions::instance()->setOption(option, QVariant(!value.toBool()));
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     } else if (value.type() == QVariant::Color) {
+#else
+    } else if (value.typeId() == QMetaType::QColor) {
+#endif
         QColorDialog cd(this);
         cd.setCurrentColor(value.value<QColor>());
         if (cd.exec() == QDialog::Accepted) {
@@ -251,6 +283,15 @@ void PsiOptionsEditor::updateWidth()
 
 void PsiOptionsEditor::selectionChanged(const QModelIndex &idx_f)
 {
+    pb_delete->setEnabled(idx_f.isValid());
+    pb_reset->setEnabled(idx_f.isValid());
+    if (!idx_f.isValid()) {
+        pb_edit->setEnabled(false);
+        lb_path->clear();
+        lb_comment->clear();
+        lb_type->setText(tr("(no selection)"));
+        return;
+    }
     QModelIndex idx     = tpm_->mapToSource(idx_f);
     QString     type    = tm_->data(idx.sibling(idx.row(), 1), Qt::DisplayRole).toString();
     QString     comment = tm_->data(idx.sibling(idx.row(), 3), Qt::DisplayRole).toString();
@@ -272,7 +313,7 @@ void PsiOptionsEditor::add()
 {
     QModelIndex idx    = tv_->currentIndex();
     QString     option = tm_->indexToOptionName(tpm_->mapToSource(idx));
-    if (o_->isInternalNode(option)) {
+    if (!option.isEmpty() && o_->isInternalNode(option)) {
         option += ".";
     } else {
         option = option.left(option.lastIndexOf(".") + 1);
@@ -300,7 +341,7 @@ void PsiOptionsEditor::deleteit()
         confirm = tr("Really delete all options starting with %1.?");
     }
     if (QMessageBox::Yes
-        == QMessageBox::warning(this, tr("Psi+: Option Editor"), confirm.arg(option),
+        == QMessageBox::warning(this, CAP(tr("Option Editor")), confirm.arg(option),
                                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)) {
         PsiOptions::instance()->removeOption(option, sub);
     }
@@ -315,20 +356,20 @@ void PsiOptionsEditor::resetit()
         confirm = tr("Really reset all options starting with %1. to default value?");
     }
     if (QMessageBox::Yes
-        == QMessageBox::warning(this, tr("Psi+: Option Editor"), confirm.arg(option),
+        == QMessageBox::warning(this, CAP(tr("Option Editor")), confirm.arg(option),
                                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)) {
         PsiOptions::instance()->resetOption(option);
     }
 }
 
-void PsiOptionsEditor::detach() { new PsiOptionsEditor(); }
-
-void PsiOptionsEditor::bringToFront() { ::bringToFront(this, true); }
-
 void PsiOptionsEditor::keyPressEvent(QKeyEvent *e)
 {
-    if (e->modifiers() & Qt::ControlModifier && e->key() == Qt::Key_F)
-        cb_->setChecked(true);
+    if (e->matches(QKeySequence::Find)) {
+        le_filter->setFocus();
+        le_filter->selectAll();
+        return;
+    }
+    QWidget::keyPressEvent(e);
 }
 
 #include "psioptionseditor.moc"

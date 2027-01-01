@@ -20,31 +20,52 @@ then
                              libotr5-dev \
                              libqca-qt5-2-dev \
                              libqt5svg5-dev \
-                             libqt5webkit5-dev \
                              libqt5x11extras5-dev \
-                             libsignal-protocol-c-dev \
+                             libomemo-c-dev \
                              libsm-dev \
                              libssl-dev \
-                             libtidy-dev \
                              libxss-dev \
                              qt5keychain-dev \
+                             qtbase5-dev \
                              qtmultimedia5-dev \
                              zlib1g-dev
-fi
 
-if [ "${TARGET}" = "macos64" ]
+elif [ "${TARGET}" = "macos64" ]
 then
-    export HOMEBREW_NO_AUTO_UPDATE=1
+    # export HOMEBREW_NO_AUTO_UPDATE=1
+    export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1
     export PACKAGES="ccache \
+                     coreutils \
                      qtkeychain \
-                     qca \
                      minizip \
                      hunspell \
-                     tidy-html5 \
                      libgpg-error \
                      libotr \
-                     libsignal-protocol-c \
+                     libomemo-c \
                     "
     brew install ${PACKAGES}
-fi
+elif [ "${TARGET}" = "windows64" ]
+then
+    # Add MXE repository:
+    sudo apt-get -y install software-properties-common lsb-release
+    sudo apt-key adv --keyserver keyserver.ubuntu.com --recv-keys 86B72ED9
+    sudo add-apt-repository \
+        "deb [arch=amd64] https://pkg.mxe.cc/repos/apt `lsb_release -sc` main"
 
+    export PREFIX="mxe-x86-64-w64-mingw32.shared"
+    sudo apt-get update  -qq
+    sudo apt-get install -qq cmake \
+                             ${PREFIX}-hunspell \
+                             ${PREFIX}-minizip \
+                             ${PREFIX}-libotr \
+                             ${PREFIX}-qtbase \
+                             ${PREFIX}-qttools \
+                             ${PREFIX}-qttranslations \
+                             ${PREFIX}-qtmultimedia \
+                             ${PREFIX}-gstreamer \
+                             ${PREFIX}-gst-plugins-bad \
+                             ${PREFIX}-gst-plugins-good
+else
+    echo "Unknown target!"
+    exit 1
+fi

@@ -1,6 +1,7 @@
 #include "opt_plugins.h"
 
 #include "common.h"
+#include "dialoggeometry.h"
 #include "iconwidget.h"
 #include "optionsdlgbase.h"
 #include "pluginmanager.h"
@@ -10,8 +11,11 @@
 #include "textutil.h"
 #include "ui_opt_plugins.h"
 
+#include <QDir>
 #include <QHeaderView>
+#include <QSignalBlocker>
 #include <QSignalMapper>
+#include <QStyle>
 #include <QToolButton>
 
 class OptPluginsUI : public QWidget, public Ui::OptPlugins {
@@ -100,24 +104,23 @@ void OptionsTabPlugins::listPlugins()
 
     OptPluginsUI *d = static_cast<OptPluginsUI *>(w);
 
+    const QSignalBlocker blocker(d->tw_Plugins);
     d->tw_Plugins->clear();
 
     PluginManager *pm = PluginManager::instance();
 
     QStringList plugins    = pm->availablePlugins();
     const QSize buttonSize = QSize(21, 21);
-    for (const QString &shortName : plugins) {
-        QIcon         icon       = pm->icon(shortName);
-        bool          enabled    = pm->isEnabled(shortName);
-        const QString path       = pm->pathToPlugin(shortName);
-        auto          pluginName = pm->pluginName(shortName);
+    for (const QString &shortName : std::as_const(plugins)) {
+        const QString path        = QDir::toNativeSeparators(pm->pathToPlugin(shortName));
+        auto          pluginName  = pm->pluginName(shortName);
+        auto          description = pm->description(shortName);
 
         auto    vendors = formatVendorText(pm->vendor(shortName), true);
         QString toolTip = QString("<b>%1 %2</b><br/>%3<br/><br/><b>%4:</b><br/>%5<br/><br/><b>%6:</b><br/>%7")
-                              .arg(pluginName, pm->version(shortName), TextUtil::plain2rich(pm->description(shortName)),
-                                   tr("Authors"), vendors, tr("Plugin Path"), path);
+                              .arg(pluginName, pm->version(shortName), TextUtil::plain2rich(description), tr("Authors"),
+                                   vendors, tr("Plugin Path"), TextUtil::escape(path));
 
-        Qt::CheckState   state               = enabled ? Qt::Checked : Qt::Unchecked;
         QTreeWidgetItem *item                = new QTreeWidgetItem(d->tw_Plugins, QTreeWidgetItem::Type);
         auto             truncatedPluginName = QString(pluginName).replace(" Plugin", "");
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
@@ -126,18 +129,12 @@ void OptionsTabPlugins::listPlugins()
         item->setText(C_VERSION, pm->version(shortName));
         item->setTextAlignment(C_VERSION, Qt::AlignHCenter);
         item->setToolTip(C_NAME, toolTip);
-        item->setCheckState(C_NAME, state);
-        if (!enabled && !icon.isNull()) {
-            icon = QIcon(icon.pixmap(icon.availableSizes().at(0), QIcon::Disabled));
-        }
-        item->setIcon(C_NAME, icon);
 
         QToolButton *aboutbutton = new QToolButton(d->tw_Plugins);
         aboutbutton->setIcon(QIcon(IconsetFactory::iconPtr(QLatin1String("psi/info"))->icon()));
         aboutbutton->resize(buttonSize);
         aboutbutton->setObjectName("ab_" + shortName);
         aboutbutton->setToolTip(tr("Show information about plugin"));
-        aboutbutton->setEnabled(enabled);
         d->tw_Plugins->setItemWidget(item, C_ABOUT, aboutbutton);
         connect(aboutbutton, &QToolButton::clicked, this, [item, this](bool) { showPluginInfo(item); });
 
@@ -146,13 +143,16 @@ void OptionsTabPlugins::listPlugins()
         settsbutton->resize(buttonSize);
         settsbutton->setObjectName("sb_" + shortName);
         settsbutton->setToolTip(tr("Open plugin settings dialog"));
-        settsbutton->setEnabled(enabled);
         d->tw_Plugins->setItemWidget(item, C_SETTS, settsbutton);
+        updatePluginState(item);
         connect(settsbutton, &QToolButton::clicked, this, [item, this](bool) { settingsClicked(item); });
     }
     if (d->tw_Plugins->topLevelItemCount() > 0) {
         d->tw_Plugins->sortItems(C_NAME, Qt::AscendingOrder);
-        d->tw_Plugins->header()->setSectionResizeMode(C_NAME, QHeaderView::Stretch);
+        d->tw_Plugins->header()->setSectionResizeMode(C_NAME, QHeaderView::Fixed);
+        d->tw_Plugins->resizeColumnToContents(C_NAME);
+        d->tw_Plugins->header()->setSectionResizeMode(C_DESCRIPTION, QHeaderView::Stretch);
+        d->tw_Plugins->resizeColumnToContents(C_DESCRIPTION);
         d->tw_Plugins->resizeColumnToContents(C_VERSION);
         d->tw_Plugins->resizeColumnToContents(C_ABOUT);
         d->tw_Plugins->resizeColumnToContents(C_SETTS);
@@ -161,27 +161,44 @@ void OptionsTabPlugins::listPlugins()
 
 void OptionsTabPlugins::itemChanged(QTreeWidgetItem *item, int column)
 {
-    Q_UNUSED(column);
-    if (!w)
+    if (!w || column != C_NAME)
         return;
-    OptPluginsUI *d       = static_cast<OptPluginsUI *>(w);
-    bool          enabled = item->checkState(C_NAME) == Qt::Checked;
-    d->tw_Plugins->setCurrentItem(item);
+    auto *tree = static_cast<OptPluginsUI *>(w)->tw_Plugins;
+    tree->setCurrentItem(item);
+    const QString name = item->data(C_NAME, Qt::UserRole).toString();
+    const QString option = QString("%1.%2").arg(PluginManager::loadOptionPrefix, name);
+    PsiOptions::instance()->setOption(option, item->checkState(C_NAME) == Qt::Checked);
+    updatePluginState(item);
+}
 
-    PluginManager *pm     = PluginManager::instance();
-    QString        name   = item->data(C_NAME, Qt::UserRole).toString();
-    QString        option = QString("%1.%2").arg(PluginManager::loadOptionPrefix, name);
-    PsiOptions::instance()->setOption(option, enabled);
+void OptionsTabPlugins::updatePluginState(QTreeWidgetItem *item)
+{
+    auto *tree = item->treeWidget();
+    const QSignalBlocker blocker(tree);
+    auto *pm = PluginManager::instance();
+    const QString name = item->data(C_NAME, Qt::UserRole).toString();
+    const QString option = QString("%1.%2").arg(PluginManager::loadOptionPrefix, name);
+    const bool requested = PsiOptions::instance()->getOption(option, false).toBool();
+    const bool running = pm->isEnabled(name);
 
-    d->tw_Plugins->blockSignals(true); // Block signalls to change item elements
-    d->tw_Plugins->itemWidget(item, C_SETTS)->setEnabled(enabled);
-    d->tw_Plugins->itemWidget(item, C_ABOUT)->setEnabled(enabled);
+    // Keep a failed auto-load request visible so it can be turned off or retried.
+    item->setCheckState(C_NAME, requested ? Qt::Checked : Qt::Unchecked);
+    tree->itemWidget(item, C_SETTS)->setEnabled(running);
+    QString error;
+    if (requested && !running) {
+        const QString reason = pm->enableError(name);
+        error = reason.isEmpty() ? tr("The plugin did not start.") : tr("Not running: %1").arg(reason);
+    } else if (!requested && running)
+        error = tr("The plugin is still running. Restart Psi to disable it.");
+
+    item->setText(C_DESCRIPTION, error.isEmpty() ? pm->description(name) : error);
+    item->setToolTip(C_DESCRIPTION, error.isEmpty() ? QString() : TextUtil::plain2rich(error));
     QIcon icon = pm->icon(name);
-    if (!enabled && !icon.isNull()) {
-        icon = QIcon(icon.pixmap(icon.availableSizes().at(0), QIcon::Disabled));
-    }
+    if (!error.isEmpty())
+        icon = tree->style()->standardIcon(QStyle::SP_MessageBoxWarning);
+    else if (!running && !icon.isNull())
+        icon = QIcon(icon.pixmap(tree->iconSize().isValid() ? tree->iconSize() : QSize(16, 16), QIcon::Disabled));
     item->setIcon(C_NAME, icon);
-    d->tw_Plugins->blockSignals(false); // Release signals blocking
 }
 
 void OptionsTabPlugins::showPluginInfo(QTreeWidgetItem *item)
@@ -200,7 +217,7 @@ void OptionsTabPlugins::showPluginInfo(QTreeWidgetItem *item)
     infoDialog = new QDialog(d);
     ui_.setupUi(infoDialog);
     infoDialog->setWindowTitle(tr("About plugin"));
-    infoDialog->setWindowIcon(QIcon(IconsetFactory::iconPtr("psi/logo_128")->icon()));
+    infoDialog->setWindowIcon(QIcon(IconsetFactory::iconPtr("psi/main")->icon()));
     const QString &shortName = item->data(C_NAME, Qt::UserRole).toString();
     ui_.tb_info->setText(PluginManager::instance()->pluginInfo(shortName));
     auto vendor   = formatVendorText(PluginManager::instance()->vendor(shortName), false);
@@ -212,9 +229,10 @@ void OptionsTabPlugins::showPluginInfo(QTreeWidgetItem *item)
                               .arg(name, PluginManager::instance()->version(shortName), tr("Authors"), vendor));
     ui_.lbl_file->setText(
         QString("<b>%1:</b> %2")
-            .arg(tr("Plugin Path"), TextUtil::escape(PluginManager::instance()->pathToPlugin(shortName))));
+            .arg(tr("Plugin Path"), TextUtil::escape(QDir::toNativeSeparators(PluginManager::instance()->pathToPlugin(shortName)))));
     infoDialog->resize(dialogSize);
     infoDialog->show();
+    DialogGeometry::fitAfterShow(infoDialog);
 
     connect(infoDialog, &QDialog::finished, this, &OptionsTabPlugins::savePluginInfoDialogSize);
 }
@@ -237,7 +255,7 @@ void OptionsTabPlugins::settingsClicked(QTreeWidgetItem *item)
     OptPluginsUI *d = static_cast<OptPluginsUI *>(w);
     const QSize   dialogSize
         = PsiOptions::instance()->getOption("options.ui.save.plugin-settings-dialog-size", QSize(600, 400)).toSize();
-    const QString &    shortName = item->data(C_NAME, Qt::UserRole).toString();
+    const QString     &shortName = item->data(C_NAME, Qt::UserRole).toString();
     PluginsOptionsDlg *sw        = d->findChild<PluginsOptionsDlg *>(shortName);
     if (!sw) {
         sw = new PluginsOptionsDlg(shortName, psi, d);
@@ -280,7 +298,7 @@ QString OptionsTabPlugins::formatVendorText(const QString &text, const bool remo
                 email.remove("<");
                 email.remove(">");
                 author = TextUtil::escape(words.join(" "));
-                author = QString("<a href=\"mailto:%2\">%1</a>").arg(author).arg(TextUtil::escape(email));
+                author = QString("<a href=\"mailto:%2\">%1</a>").arg(author, TextUtil::escape(email));
             }
         }
     }

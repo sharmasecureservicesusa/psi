@@ -22,11 +22,11 @@
 
 #include "applicationinfo.h"
 #include "common.h"
+#include "iris/xmpp_clientstream.h"
+#include "iris/xmpp_jid.h"
+#include "iris/xmpp_roster.h"
 #include "proxy.h"
 #include "varlist.h"
-#include "xmpp_clientstream.h"
-#include "xmpp_jid.h"
-#include "xmpp_roster.h"
 
 #include <QByteArray>
 #include <QList>
@@ -38,6 +38,11 @@ class OptionsTree;
 
 class UserAccount {
 public:
+    enum class Type { Xmpp, Serverless };
+    Type    type = Type::Xmpp;
+    QString serverlessName;
+    QString serverlessInterface; // Empty means automatic selection at login.
+    quint16 serverlessPort = 0;
     UserAccount();
     ~UserAccount();
 
@@ -51,19 +56,20 @@ public:
     QString id;
     QString name;
     QString jid, pass, host, resource, authid, realm;
+    QString scramSaltedHashPassword;
     bool    customAuth;
     bool    storeSaltedHashedPassword;
-    QString scramSaltedHashPassword;
     quint16 port;
     int     priority;
     bool opt_enabled, opt_pass, opt_host, opt_auto, opt_keepAlive, opt_log, opt_connectAfterSleep, opt_autoSameStatus,
-        opt_reconn, opt_ignoreSSLWarnings, opt_compress, opt_sm;
-    XMPP::ClientStream::AllowPlainType allow_plain;
+        opt_reconn, opt_ignoreSSLWarnings, opt_useProxyForUpload, opt_compress, opt_sm;
+    bool opt_remoteSrvLookup; // look up the server with the DNS server of the proxy, when it has one
+
     bool                               req_mutual_auth;
-    bool                               legacy_ssl_probe;
     bool                               opt_automatic_resource, priority_dep_on_status, ignore_global_actions;
+    XMPP::ClientStream::AllowPlainType allow_plain;
     int                                security_level;
-    enum SSLFlag { SSL_No = 0, SSL_Yes = 1, SSL_Auto = 2, SSL_Legacy = 3 } ssl;
+    enum SSLFlag { TLS_No = 0, TLS_Yes = 1, TLS_Auto = 2, Direct_TLS = 3 } ssl;
 
     QString proxyID;
 
@@ -77,6 +83,10 @@ public:
     };
     QMap<QString, GroupData> groupState;
 
+    // XML migration inputs only. PsiAccount clears these after a durable import.
+    // An empty method explicitly selects plaintext. Keep unknown method IDs.
+    QMap<QString, QString> encryptionMethods;
+
     QString pgpSecretKey;
 
     VarList     pgpKnownKeys;
@@ -88,6 +98,7 @@ public:
 
     QStringList alwaysVisibleContacts;
     QStringList localMucBookmarks, ignoreMucBookmarks;
+    QStringList mucHistoryRooms; // Device-local, canonical bare room JIDs.
 
     QString optionsBase;
 

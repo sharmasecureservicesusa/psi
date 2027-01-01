@@ -1,15 +1,35 @@
 #include "textutil.h"
 
 #include "coloropt.h"
-#include "common.h"
+#include "emojiregistry.h"
+#include "messagestyling.h"
 #include "psiiconset.h"
 #include "psioptions.h"
 #include "rtparse.h"
+#include "widgets/EmojiSupport.h"
 
+#include <QApplication>
+#include <QTextBoundaryFinder>
 #include <QTextDocument> // for escape()
+
+#include <QMap>
+#include <algorithm>
 
 QString TextUtil::escape(const QString &plain) { return plain.toHtmlEscaped(); }
 
+/**
+ * Converts a given QString containing escaped XML/HTML entities into their unescaped equivalents.
+ *
+ * This function replaces specific XML/HTML escape sequences within the input string
+ * with their corresponding special characters. The replacements include:
+ * - "&lt;" with "<"
+ * - "&gt;" with ">"
+ * - "&quot;" with "\""
+ * - "&amp;" with "&"
+ *
+ * @param escaped The QString containing escaped XML/HTML entities to be unescaped.
+ * @return A QString where the escape sequences are replaced with their corresponding characters.
+ */
 QString TextUtil::unescape(const QString &escaped)
 {
     QString plain = escaped;
@@ -20,72 +40,110 @@ QString TextUtil::unescape(const QString &escaped)
     return plain;
 }
 
+/**
+ * Quote text for a response with "> " prefix.
+ * Nested quotes and word wrapping are supported.
+ * assert(TextUtil::quote("Hello world", 80, true) == "> Hello world\n\n")
+ * // Line wrapping
+ * assert(TextUtil::quote("This is a very long line that should be wrapped", 20, true) == "> This is a very\n> long line
+ * that should be\n> wrapped\n\n")
+ * // Empty lines
+ * assert(TextUtil::quote("Line1\n\nLine2", 80, false) == "> Line1\n\n> Line2\n\n")
+ * // Empty lines: quoteEmpty
+ * assert(TextUtil::quote("Line1\n\nLine2", 80, true) == "> Line1\n>\n> Line2\n\n")
+ * @param toquote text to quote
+ * @param width width where to wrap text
+ * @param quoteEmpty add > to empty lines
+ * @return
+ */
 QString TextUtil::quote(const QString &toquote, int width, bool quoteEmpty)
 {
-    int ql = 0, col = 0, atstart = 1, ls = 0;
+    int  quoteLevel     = 0;    // amount of leading '>' in the current line
+    int  column         = 0;    // current column
+    bool atLineStart    = true; // at beginning of line
+    int  lastSpaceIndex = 0;    // index of last whitespace to break line
 
-    QString quoted = "> " + toquote; // quote first line
-    QString rxs    = quoteEmpty ? "\n" : "\n(?!\\s*\n)";
-    QRegExp rx(rxs); // quote following lines
-    quoted.replace(rx, "\n> ");
-    rx.setPattern("> +>"); // compress > > > > quotes to >>>>
-    quoted.replace(rx, ">>");
-    quoted.replace(rx, ">>");
-    quoted.replace(QRegExp(" +\n"), "\n"); // remove trailing spaces
+    static const QRegularExpression rxTrimTrailingSpaces(QStringLiteral(" +\n"));
+    static const QRegularExpression rxUnquote1(QStringLiteral("^>+\n"));
+    static const QRegularExpression rxUnquote2(QStringLiteral("\n>+\n"));
+    static const QRegularExpression rxFollowLineEmpty(QStringLiteral("\n"));
+    static const QRegularExpression rxFollowLinePattern(QStringLiteral("\n(?!\\s*\n)"));
+    static const QRegularExpression rxCompress(QStringLiteral("> +>"));
+
+    // quote first line
+    QString            quoted = QStringLiteral("> ") + toquote;
+    QRegularExpression rx     = quoteEmpty ? rxFollowLineEmpty : rxFollowLinePattern;
+    // quote the following lines
+    quoted.replace(rx, QStringLiteral("\n> "));
+    // compress > > > > quotes to >>>>
+    quoted.replace(rxCompress, QStringLiteral(">>"));
+    quoted.replace(rxCompress, QStringLiteral(">>"));
+    // remove trailing spaces before a newline
+    quoted.replace(rxTrimTrailingSpaces, QStringLiteral("\n"));
 
     if (!quoteEmpty) {
-        quoted.replace(QRegExp("^>+\n"), "\n\n"); // unquote empty lines
-        quoted.replace(QRegExp("\n>+\n"), "\n\n");
+        // unquote empty lines
+        quoted.replace(rxUnquote1, QStringLiteral("\n\n"));
+        quoted.replace(rxUnquote2, QStringLiteral("\n\n"));
     }
 
     for (int i = 0; i < int(quoted.length()); i++) {
-        col++;
-        if (atstart && quoted[i] == '>')
-            ql++;
-        else
-            atstart = 0;
+        column++;
+        if (atLineStart && quoted[i] == '>') {
+            quoteLevel++;
+        } else {
+            atLineStart = false;
+        }
 
         switch (quoted[i].toLatin1()) {
         case '\n':
-            ql = col = 0;
-            atstart  = 1;
+            // Reset state at a newline
+            quoteLevel  = 0;
+            column      = 0;
+            atLineStart = true;
             break;
         case ' ':
         case '\t':
-            ls = i;
+            lastSpaceIndex = i;
             break;
         }
         if (quoted[i] == '\n') {
-            ql      = 0;
-            atstart = 1;
+            quoteLevel  = 0;
+            atLineStart = true;
         }
 
-        if (col > width) {
-            if ((ls + width) < i) {
-                ls = i;
-                i  = quoted.length();
-                while ((ls < i) && !quoted[ls].isSpace())
-                    ls++;
-                i = ls;
+        if (column > width) {
+            // If we have no breakable space in range, advance to the next whitespace
+            if ((lastSpaceIndex + width) < i) {
+                // advance to the next whitespace from the position
+                lastSpaceIndex = i;
+                i              = quoted.length();
+                while ((lastSpaceIndex < i) && !quoted[lastSpaceIndex].isSpace()) {
+                    lastSpaceIndex++;
+                }
+                i = lastSpaceIndex;
             }
-            if ((i < int(quoted.length())) && (quoted[ls] != '\n')) {
-                quoted.insert(ls, '\n');
-                ++ls;
-                quoted.insert(ls, QString().fill('>', ql));
-                i += ql + 1;
-                col = 0;
+            if ((i < int(quoted.length())) && (quoted[lastSpaceIndex] != '\n')) {
+                // Insert newline at lastSpaceIndex
+                quoted.insert(lastSpaceIndex, QLatin1Char('\n'));
+                ++lastSpaceIndex;
+                // Re-insert the current quote prefix to the next line
+                quoted.insert(lastSpaceIndex, QString().fill(QLatin1Char('>'), quoteLevel));
+                // count of inserted '>' chars
+                i += (quoteLevel + 1);
+                // Reset wrapping state for the new line
+                column = 0;
             }
         }
     }
-    quoted += "\n\n"; // add two empty lines to quoted text - the cursor
-                      // will be positioned at the end of those.
+    // add two empty lines to the quoted text - the cursor will be positioned at the end of those.
+    quoted += QStringLiteral("\n\n");
     return quoted;
 }
 
 QString TextUtil::plain2rich(const QString &plain)
 {
     QString rich;
-    int     col = 0;
 
     for (int i = 0; i < int(plain.length()); ++i) {
 #ifdef Q_OS_WIN
@@ -94,7 +152,6 @@ QString TextUtil::plain2rich(const QString &plain)
 #endif
         if (plain[i] == '\n') {
             rich += "<br>";
-            col = 0;
         } else if (plain[i] == ' ' && !rich.isEmpty() && rich[rich.size() - 1] == ' ')
             rich += "&nbsp;"; // instead of pre-wrap, which prewraps \n as well
         else if (plain[i] == '\t')
@@ -111,7 +168,6 @@ QString TextUtil::plain2rich(const QString &plain)
             rich += "&amp;";
         else
             rich += plain[i];
-        ++col;
     }
 
     return rich;
@@ -190,7 +246,7 @@ QString TextUtil::rich2plain(const QString &in, bool collapseSpaces)
     return out;
 }
 
-QString TextUtil::resolveEntities(const QString &in)
+QString TextUtil::resolveEntities(const QStringView &in)
 {
     QString out;
 
@@ -201,20 +257,21 @@ QString TextUtil::resolveEntities(const QString &in)
             int n = in.indexOf(';', i);
             if (n == -1)
                 break;
-            QString type = in.mid(i, (n - i));
-            i            = n; // should be n+1, but we'll let the loop increment do it
+            auto type = in.mid(i, (n - i));
 
-            if (type == "amp")
+            i = n; // should be n+1, but we'll let the loop increment do it
+
+            if (type == QLatin1String { "amp" })
                 out += '&';
-            else if (type == "lt")
+            else if (type == QLatin1String { "lt" })
                 out += '<';
-            else if (type == "gt")
+            else if (type == QLatin1String { "gt" })
                 out += '>';
-            else if (type == "quot")
+            else if (type == QLatin1String { "quot" })
                 out += '\"';
-            else if (type == "apos")
+            else if (type == QLatin1String { "apos" })
                 out += '\'';
-            else if (type == "nbsp")
+            else if (type == QLatin1String { "nbsp" })
                 out += char(0xa0);
         } else {
             out += in[i];
@@ -282,6 +339,37 @@ static bool linkify_okEmail(const QString &addy)
     return addy.indexOf("..") == -1;
 }
 
+static void emojiconifyPlainText(RTParse &p, const QString &in)
+{
+    const auto &reg            = EmojiRegistry::instance();
+    int         idx            = 0;
+    int         emojisStartIdx = -1;
+    QStringView ref;
+
+    auto dump_emoji = [&p, &emojisStartIdx, &in, &idx]() {
+        auto code = QStringView { in }.mid(emojisStartIdx, idx - emojisStartIdx).toString();
+        p.putRich(QStringLiteral(R"(<icon text="%1" type="smiley">)").arg(code));
+    };
+    int position;
+    while (std::tie(ref, position) = reg.findEmoji(in, idx), !ref.isEmpty()) {
+        if (emojisStartIdx == -1) {
+            emojisStartIdx = position;
+            p.putPlain(in.left(position));
+        } else if (position != idx) { // a text gap
+            dump_emoji();
+            emojisStartIdx = position;
+            p.putPlain(in.mid(idx, position - idx));
+        }
+        idx = position + ref.size();
+    }
+    if (emojisStartIdx == -1)
+        p.putPlain(in);
+    else {
+        dump_emoji();
+        p.putPlain(in.right(in.size() - idx));
+    }
+}
+
 /**
  * takes a richtext string and heuristically adds links for uris of common protocols
  * @return a richtext string with link markup added
@@ -314,8 +402,20 @@ QString TextUtil::linkify(const QString &in)
             n += 8;
             isUrl = true;
             href  = "";
+        } else if (linkify_pmatch(out, n, "git://")) {
+            n += 6;
+            isUrl = true;
+            href  = "";
         } else if (linkify_pmatch(out, n, "ftp://")) {
             n += 6;
+            isUrl = true;
+            href  = "";
+        } else if (linkify_pmatch(out, n, "ftps://")) {
+            n += 7;
+            isUrl = true;
+            href  = "";
+        } else if (linkify_pmatch(out, n, "sftp://")) {
+            n += 7;
             isUrl = true;
             href  = "";
         } else if (linkify_pmatch(out, n, "news://")) {
@@ -336,7 +436,7 @@ QString TextUtil::linkify(const QString &in)
             href  = "";
         } else if (linkify_pmatch(out, n, "www.")) {
             isUrl = true;
-            href  = "http://";
+            href  = "https://";
         } else if (linkify_pmatch(out, n, "ftp.")) {
             isUrl = true;
             href  = "ftp://";
@@ -363,12 +463,13 @@ QString TextUtil::linkify(const QString &in)
                     || linkify_pmatch(out, x2, "&lt;")) {
                     break;
                 }
-                if (brackets.keys().contains(out.at(x2))) {
+                if (brackets.contains(out.at(x2))) {
                     ++brackets[out.at(x2)];
                 }
             }
             int     len = x2 - x1;
-            QString pre = resolveEntities(out.mid(x1, x2 - x1));
+            QString pre = out.mid(x1, x2 - x1);
+            pre         = resolveEntities(pre);
 
             // go backward hacking off unwanted punctuation
             int cutoff;
@@ -379,7 +480,7 @@ QString TextUtil::linkify(const QString &in)
                     && brackets[pre.at(cutoff)] - brackets[openingBracket[pre.at(cutoff)]] <= 0) {
                     break; // in theory, there could be == above, but these are urls, not math ;)
                 }
-                if (brackets.keys().contains(pre.at(cutoff))) {
+                if (brackets.contains(pre.at(cutoff))) {
                     --brackets[pre.at(cutoff)];
                 }
             }
@@ -396,13 +497,12 @@ QString TextUtil::linkify(const QString &in)
             href = escape(href);
             href = linkify_htmlsafe(href);
             // printf("link: [%s], href=[%s]\n", link.latin1(), href.latin1());
-#ifdef WEBKIT
-            linked = QString("<a href=\"%1\">").arg(href);
-#else
-            auto linkColor = ColorOpt::instance()->color("options.ui.look.colors.messages.link");
+            const QPalette palette = qApp->palette();
+            const auto     linkColor
+                = ColorOpt::ensureContrast(ColorOpt::instance()->color("options.ui.look.colors.messages.link"),
+                                           palette.color(QPalette::Base), palette.color(QPalette::Text));
             // we have visited link as well but it's no applicable to QTextEdit or we have to track visited manually
             linked = QString("<a href=\"%1\" style=\"color:%2\">").arg(href, linkColor.name());
-#endif
             linked += (escape(link) + "</a>" + escape(pre.mid(cutoff)));
             out.replace(x1, len, linked);
             n = x1 + linked.length() - 1;
@@ -450,7 +550,8 @@ QString TextUtil::emoticonify(const QString &in)
     RTParse p(in);
     while (!p.atEnd()) {
         // returns us the first chunk as a plaintext string
-        QString str = p.next();
+        const QString str = p.next();
+        QTextBoundaryFinder graphemes(QTextBoundaryFinder::Grapheme, str);
 
         int i = 0;
         while (i >= 0) {
@@ -460,45 +561,49 @@ QString TextUtil::emoticonify(const QString &in)
 
             int foundPos = -1, foundLen = -1;
 
-            for (const Iconset *iconset : PsiIconset::instance()->emoticons) {
-                QListIterator<PsiIcon *> it = iconset->iterator();
+            for (const Iconset &iconset : std::as_const(PsiIconset::instance()->emoticons)) {
+                QListIterator<PsiIcon *> it = iconset.iterator();
                 while (it.hasNext()) {
                     PsiIcon *icon = it.next();
-                    if (icon->regExp().isEmpty())
+                    if (icon->regExp().pattern().isEmpty())
                         continue;
 
                     // some hackery
                     int  iii = i;
                     bool searchAgain;
 
+                    // search the first occurance of the emoticon in the remaining text
+                    // which is surronded with at least one space
                     do {
                         searchAgain = false;
 
                         // find the closest match
-                        const QRegExp &rx = icon->regExp();
-                        int            n  = rx.indexIn(str, iii);
-                        if (n == -1)
+                        const QRegularExpression &rx    = icon->regExp();
+                        auto                      match = EmojiSupport::nextIconMatch(rx, graphemes, iii);
+
+                        if (!match.hasMatch())
                             continue;
 
-                        if (ePos == -1 || n < ePos || (rx.matchedLength() > foundLen && n < ePos + foundLen)) {
+                        int n = match.capturedStart();
+                        if (ePos == -1 || n < ePos || (match.capturedLength() > foundLen && n < ePos + foundLen)) {
                             bool leftSpace  = n == 0 || (n > 0 && str[n - 1].isSpace());
-                            bool rightSpace = (n + rx.matchedLength() == int(str.length()))
-                                || (n + rx.matchedLength() < int(str.length())
-                                    && str[n + rx.matchedLength()].isSpace());
+                            bool rightSpace = (n + match.capturedLength() == int(str.length()))
+                                || (n + match.capturedLength() < int(str.length())
+                                    && str[n + match.capturedLength()].isSpace());
                             // there must be whitespace at least on one side of the emoticon
-                            if (leftSpace || rightSpace) {
+                            if (leftSpace || rightSpace || EmojiRegistry::instance().isEmoji(match.captured())) {
                                 ePos    = n;
                                 closest = icon;
 
                                 foundPos = n;
-                                foundLen = rx.matchedLength();
+                                foundLen = match.capturedLength();
                                 break;
                             }
 
                             searchAgain = true;
                         }
 
-                        iii = n + rx.matchedLength();
+                        iii = n + match.capturedLength();
                     } while (searchAgain);
                 }
             }
@@ -508,14 +613,16 @@ QString TextUtil::emoticonify(const QString &in)
                 s = str.mid(i);
             else
                 s = str.mid(i, ePos - i);
-            p.putPlain(s);
+            emojiconifyPlainText(p, s);
+            // p.putPlain(s);
 
             if (!closest)
                 break;
 
-            p.putRich(QString("<icon name=\"%1\" text=\"%2\" size=\"%3\" type=\"smiley\">")
-                          .arg(TextUtil::escape(closest->name()), TextUtil::escape(str.mid(foundPos, foundLen)),
-                               QString::number(-1.4)));
+            p.putRich(
+                QString(
+                    R"(<icon name="%1" text="%2" min-height="1.25em" max-height="1.7em" valign="bottom" type="smiley">)")
+                    .arg(TextUtil::escape(closest->name()), TextUtil::escape(str.mid(foundPos, foundLen))));
             i = foundPos + foundLen;
         }
     }
@@ -526,8 +633,8 @@ QString TextUtil::emoticonify(const QString &in)
 
 QString TextUtil::img2title(const QString &in)
 {
-    QString ret = in;
-    QRegExp rxq("<img[^>]+title\\s*=\\s*'([^']+)'[^>]*>"), rxdq("<img[^>]+title\\s*=\\s*\"([^\"]+)\"[^>]*>");
+    QString            ret = in;
+    QRegularExpression rxq("<img[^>]+title\\s*=\\s*'([^']+)'[^>]*>"), rxdq("<img[^>]+title\\s*=\\s*\"([^\"]+)\"[^>]*>");
     ret.replace(rxq, "\\1");
     ret.replace(rxdq, "\\1");
     return ret;
@@ -535,19 +642,7 @@ QString TextUtil::img2title(const QString &in)
 
 QString TextUtil::legacyFormat(const QString &in)
 {
-
-    // enable *bold* stuff
-    // //old code
-    // out=out.replace(QRegExp("(^[^<>\\s]*|\\s[^<>\\s]*)\\*(\\S+)\\*([^<>\\s]*\\s|[^<>\\s]*$)"),"\\1<b>*\\2*</b>\\3");
-    // out=out.replace(QRegExp("(^[^<>\\s\\/]*|\\s[^<>\\s\\/]*)\\/([^\\/\\s]+)\\/([^<>\\s\\/]*\\s|[^<>\\s\\/]*$)"),"\\1<i>/\\2/</i>\\3");
-    // out=out.replace(QRegExp("(^[^<>\\s]*|\\s[^<>\\s]*)_(\\S+)_([^<>\\s]*\\s|[^<>\\s]*$)"),"\\1<u>_\\2_</u>\\3");
-
-    QString out = in;
-    out         = out.replace(QRegExp("(^|\\s|>)_(\\S+)_(?=<|\\s|$)"), "\\1<u>_\\2_</u>"); // underline inside _text_
-    out         = out.replace(QRegExp("(^|\\s|>)\\*(\\S+)\\*(?=<|\\s|$)"), "\\1<b>*\\2*</b>"); // bold *text*
-    out         = out.replace(QRegExp("(^|\\s|>)\\/(\\S+)\\/(?=<|\\s|$)"), "\\1<i>/\\2/</i>"); // italic /text/
-
-    return out;
+    return MessageStyling::toHtml(in);
 }
 
 QString TextUtil::sizeUnit(qlonglong n, qlonglong *div)

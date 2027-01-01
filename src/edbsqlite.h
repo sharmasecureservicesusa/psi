@@ -20,148 +20,233 @@
 #ifndef EDBSQLITE_H
 #define EDBSQLITE_H
 
-#include "edbflatfile.h"
 #include "eventdb.h"
+#include "historyeventfactory.h"
+#include "historysqlreadworker.h"
+#include "iris/xmpp_jid.h"
 #include "psievent.h"
-#include "xmpp_jid.h"
 
 #include <QDateTime>
+
+class QThread;
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QTimer>
 #include <QVariant>
 
-enum QueryType {
-    QueryContactsList,
-    QueryLatest,
-    QueryOldest,
-    QueryDateForward,
-    QueryDateBackward,
-    QueryFindText,
-    QueryRowCount,
-    QueryRowCountBefore,
-    QueryJidRowId,
-    QueryInsertEvent
-};
-
-struct QueryProperty {
-    QueryType type;
-    bool      allAccounts;
-    bool      allContacts;
-    QueryProperty(QueryType tp, bool allAcc, bool allCont)
-    {
-        type        = tp;
-        allAccounts = allAcc;
-        allContacts = allCont;
-    }
-    bool operator==(const QueryProperty &other) const
-    {
-        return (type == other.type && allAccounts == other.allAccounts && allContacts == other.allContacts);
-    }
-};
-uint qHash(const QueryProperty &struc);
-
 class EDBSqLite : public EDB {
     Q_OBJECT
 
-    class QueryStorage;
-    class PreparedQuery : private QSqlQuery {
-    public:
-        void bindValue(const QString &placeholder, const QVariant &val) { QSqlQuery::bindValue(placeholder, val); }
-        bool exec() { return QSqlQuery::exec(); }
-        bool first() { return QSqlQuery::first(); }
-        bool next() { return QSqlQuery::next(); }
-        QSqlRecord record() const { return QSqlQuery::record(); }
-        void       freeResult() { QSqlQuery::finish(); }
-
-    private:
-        friend class QueryStorage;
-        PreparedQuery(QSqlDatabase db);
-        ~PreparedQuery() { }
-    };
-    //--------
-    class QueryStorage {
-    public:
-        QueryStorage();
-        ~QueryStorage();
-        PreparedQuery *getPreparedQuery(QueryType type, bool allAccounts, bool allContacts);
-
-    private:
-        QString getQueryString(QueryType type, bool allAccounts, bool allContacts);
-
-    private:
-        QHash<QueryProperty, PreparedQuery *> queryList;
-    };
-    //--------
 
 public:
-    enum InsertMode { Normal, Import };
-
     EDBSqLite(PsiCon *psi);
     ~EDBSqLite();
-    bool init();
+    bool    init();
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    Q_INVOKABLE QString rcHistoryQueueStats() const;
+#endif
+    void       requestDeleteLocalMessage(const HistoryArchive::Key &, qint64, const QString &, int, QObject *,
+                                         std::function<void(bool)>) override;
+    void       requestDeleteLocalMessages(const HistoryArchive::Key &, const QList<qint64> &, QObject *,
+                                          std::function<void(bool)>) override;
+    void       requestLocalSuppression(const HistoryArchive::Key &, HistoryArchive::Entry, QObject *,
+                                       std::function<void(bool, bool)>) override;
+    void       requestMediaLinks(qint64 position, int limit, QObject *receiver,
+                                 std::function<void(QList<HistoryMediaRefs::Link>, bool)> finished);
+    void       requestChatMediaLinks(const HistoryArchive::Key &, HistoryMediaRefs::Query, QObject *,
+                                     std::function<void(QList<HistoryMediaRefs::Link>, bool)>,
+                                     const QString &fileDatabasePath = {});
+    void       requestChatMediaStatistics(const HistoryArchive::Key &, const QString &fileDatabasePath, QObject *,
+                                          std::function<void(HistoryMediaRefs::Statistics, bool)>,
+                                          HistoryMediaRefs::Filter = {});
+    void       requestLinkedMedia(const QList<QByteArray> &ids, QObject *receiver,
+                                  std::function<void(QSet<QByteArray>, bool)> finished);
+    EDBItemPtr archivedEvent(const HistoryArchive::Key &, const QString &, const QDateTime & = {}) override;
+    void requestArchivedEvent(const HistoryArchive::Key &, const QString &, const QDateTime &, QObject *,
+                              std::function<void(EDBItemPtr, bool)>) override;
+    void       requestLocalPlaintext(const HistoryArchive::Key &, const HistoryArchive::Entry &, QObject *,
+                                     std::function<void(EDBItemPtr, bool)>) override;
+    EDBItemPtr localPlaintext(const HistoryArchive::Key &, const HistoryArchive::Entry &) override;
+    HistoryArchive::DisplayedCursor sentDisplayedCursor(const QString &, const XMPP::Jid &) override;
+    void requestSentDisplayedCursor(const QString &, const XMPP::Jid &, QObject *,
+                                    std::function<void(HistoryArchive::DisplayedCursor, bool)>) override;
 
-    int features() const;
-    int get(const QString &accId, const XMPP::Jid &jid, const QDateTime date, int direction, int start, int len);
-    int find(const QString &accId, const QString &str, const XMPP::Jid &jid, const QDateTime date, int direction);
-    int append(const QString &accId, const XMPP::Jid &jid, const PsiEvent::Ptr &e, int type);
-    int erase(const QString &accId, const XMPP::Jid &jid);
-    QList<ContactItem> contacts(const QString &accId, int type);
-    quint64            eventsCount(const QString &accId, const XMPP::Jid &jid);
-    QString            getStorageParam(const QString &key);
-    void               setStorageParam(const QString &key, const QString &val);
+    int features() const override;
+    int get(const QString &accId, const XMPP::Jid &jid, const QDateTime date, int direction, int start, int len) override;
+    int find(const QString &accId, const QString &str, const XMPP::Jid &jid, const QDateTime date, int direction) override;
+    bool appendTemporaryNote(const QString &, const XMPP::Jid &, const QString &, int) override;
+    int append(const QString &accId, const XMPP::Jid &jid, const PsiEvent::Ptr &e, int type) override;
+    int erase(const QString &accId, const XMPP::Jid &jid) override;
+    QStringList historyAccountIds() const override;
+    QList<ContactItem> contacts(const QString &accId, int type) override;
+    quint64            eventsCount(const QString &accId, const XMPP::Jid &jid) override;
+    QString            getStorageParam(const QString &key) override;
+    void               setStorageParam(const QString &key, const QString &val) override;
 
-    void         setInsertingMode(InsertMode mode);
-    void         setMirror(EDBFlatFile *mirr);
-    EDBFlatFile *mirror() const;
+    EDBResult            localHistoryPage(const QString &, const XMPP::Jid &, qint64, int) override;
+    void                 requestRecentChats(QObject *, RecentChatsCallback) override;
+    void                 requestLocalHistoryPage(const QString &, const XMPP::Jid &, qint64, int, QObject *,
+                                                 std::function<void(EDBResult, bool)>) override;
+    EDBItemPtr            resolvedHistoryEvent(qint64 eventId) override;
+    void                  requestResolvedHistoryEvents(const QList<qint64> &, QObject *,
+                                                      std::function<void(QHash<qint64, EDBItemPtr>, bool)>,
+                                                      HistoryResolution resolution = HistoryResolution::Latest) override;
+    HistoryArchive::Snapshot archiveSnapshot(const HistoryArchive::Key &) override;
+    bool                 saveArchiveSnapshot(const HistoryArchive::Key &, const HistoryArchive::Snapshot &) override;
+    HistoryArchive::Page archivePage(const HistoryArchive::Key &, const QString &, int) override;
+    HistoryArchive::Page archivePageAtIndex(const HistoryArchive::Key &, int, int, int) override;
+    HistoryArchive::Page archivePageAfter(const HistoryArchive::Key &, const QString &, int, int) override;
+    bool                 mergeArchiveIsland(const HistoryArchive::Key &, int, HistoryArchive::Page &) override;
+    bool mergeArchivePage(const HistoryArchive::Key &, const QString &, int, HistoryArchive::Page &) override;
+    void requestArchivePage(ArchiveReadMode, const HistoryArchive::Key &, const QString &, int, int, int, QObject *,
+                            std::function<void(HistoryArchive::Page, HistoryArchive::Snapshot, bool)>) override;
+    void requestStoreArchivePage(const HistoryArchive::Key &, const QString &, int, HistoryArchive::Page, QObject *,
+                                 std::function<void(HistoryArchive::Page, bool)>) override;
 
 private:
-    enum { NotActive, NotCommited, Commited };
     struct item_query_req {
         QString       accId;
         XMPP::Jid     j;
-        int           jidType;
-        int           type; // 0 = latest, 1 = oldest, 2 = random, 3 = write
-        int           start;
-        int           len;
-        int           dir;
-        int           id;
+        int           jidType = 0;
+        int           type = 0;
+        int           start = 0;
+        int           len = 0;
+        int           dir = 0;
+        int           id = 0;
+        qint64        localBefore = 0;
         QDateTime     date;
         QString       findStr;
-        PsiEvent::Ptr event;
+        bool          hasFileShares = false;
+        HistoryEventFactory::Encoded encoded;
+        HistoryArchive::Key archiveKey;
+        HistoryArchive::Page archivePage;
+        HistoryArchive::Entry        identity;
+        QList<qint64> eventIds;
+        HistoryResolution resolution = HistoryResolution::Latest;
+        QList<QByteArray>            publicationIds;
+        QString archiveCursor;
+        HistoryMediaRefs::Query      mediaQuery;
+        QString fileDatabasePath;
+        ArchiveReadMode archiveMode = ArchiveReadMode::Before;
+        int archiveIndex = -1, snapshotCount = -1;
 
-        enum Type { Type_get, Type_append, Type_find, Type_erase };
+        enum Type {
+            Type_get,
+            Type_append,
+            Type_find,
+            Type_erase,
+            Type_recentChats,
+            Type_local,
+            Type_displayed,
+            Type_archiveRead,
+            Type_archiveWrite,
+            Type_resolved,
+            Type_lookup,
+            Type_plaintext,
+            Type_mediaLinks,
+            Type_chatMediaLinks,
+            Type_chatMediaStatistics,
+            Type_mediaLinked,
+            Type_deleteLocal,
+            Type_checkSuppression
+        };
     };
-    int                     status;
-    unsigned int            transactionsCounter;
-    QDateTime               lastCommitTime;
-    unsigned int            maxUncommitedRecs;
-    int                     maxUncommitedSecs;
-    unsigned int            commitByTimeoutSecs;
-    QTimer *                commitTimer;
-    EDBFlatFile *           mirror_;
+    bool                    active_ = false;
     QList<item_query_req *> rlist;
-    QHash<QString, qint64>  jidsCache;
-    QueryStorage            queryes;
+    QThread                 *historyReadThread_ = nullptr;
+    HistorySqlReadWorker    *historyReader_ = nullptr;
+    QHash<int, item_query_req *> pendingReads_;
+    enum class WriteEffect { None, MediaAppend, Erase };
+    QHash<int, WriteEffect> pendingWrites_;
+    int enqueueAppend(item_query_req *);
+    void enqueueRequest(item_query_req *);
+    void scheduleRequestDispatch();
+    bool requestDispatchScheduled_ = false;
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    qint64 appendsSubmitted_ = 0;
+    qint64 appendsDispatched_ = 0;
+    qint64 appendsDelivered_ = 0;
+    qint64 appendsFailed_ = 0;
+    qint64 peakPendingAppends_ = 0;
+#endif
+    struct PendingMediaLinks {
+        QPointer<QObject>                                        receiver;
+        std::function<void(QList<HistoryMediaRefs::Link>, bool)> finished;
+    };
+    struct PendingMediaStatistics {
+        QPointer<QObject> receiver;
+        std::function<void(HistoryMediaRefs::Statistics, bool)> finished;
+    };
+    QHash<int, PendingMediaStatistics> pendingMediaStatistics_;
+    struct PendingMediaLinked {
+        QPointer<QObject>                           receiver;
+        std::function<void(QSet<QByteArray>, bool)> finished;
+    };
+    QHash<int, PendingMediaLinks>  pendingMediaLinks_;
+    QHash<int, PendingMediaLinked> pendingMediaLinked_;
+    struct PendingLocalDeletion {
+        QPointer<QObject>               receiver;
+        std::function<void(bool, bool)> finished;
+    };
+    QHash<int, PendingLocalDeletion> pendingLocalDeletion_;
+    struct PendingRecentChats {
+        QPointer<QObject> receiver;
+        RecentChatsCallback finished;
+    };
+    QHash<int, PendingRecentChats> pendingRecentChats_;
+    struct PendingLocalPage {
+        QPointer<QObject> receiver;
+        std::function<void(EDBResult, bool)> finished;
+    };
+    QHash<int, PendingLocalPage> pendingLocalPages_;
+    struct PendingDisplayedCursor {
+        QPointer<QObject> receiver;
+        std::function<void(HistoryArchive::DisplayedCursor, bool)> finished;
+    };
+    QHash<int, PendingDisplayedCursor> pendingDisplayedCursors_;
+    struct PendingArchiveRead {
+        QPointer<QObject> receiver;
+        std::function<void(HistoryArchive::Page, HistoryArchive::Snapshot, bool)> finished;
+    };
+    struct PendingArchiveWrite {
+        QPointer<QObject> receiver;
+        std::function<void(HistoryArchive::Page, bool)> finished;
+    };
+    QHash<int, PendingArchiveRead> pendingArchiveReads_;
+    QHash<int, PendingArchiveWrite> pendingArchiveWrites_;
+    struct PendingResolved {
+        QPointer<QObject> receiver;
+        std::function<void(QHash<qint64, EDBItemPtr>, bool)> finished;
+    };
+    QHash<int, PendingResolved> pendingResolved_;
+    struct PendingMessageLookup {
+        QPointer<QObject> receiver;
+        std::function<void(EDBItemPtr, bool)> finished;
+        HistoryArchive::Key key;
+        QString uid;
+        bool                                  localPlaintext = false;
+    };
+    QHash<int, PendingMessageLookup> pendingMessageLookups_;
 
 private:
-    bool          appendEvent(const QString &accId, const XMPP::Jid &, const PsiEvent::Ptr &, int);
-    PsiEvent::Ptr getEvent(const QSqlRecord &record);
-    qint64        ensureJidRowId(const QString &accId, const XMPP::Jid &jid, int type);
-    int           rowCount(const QString &accId, const XMPP::Jid &jid, const QDateTime before);
-    bool          eraseHistory(const QString &accId, const XMPP::Jid &);
-    bool          transaction(bool now);
-    bool          rollback();
-    void          startAutocommitTimer();
-    void          stopAutocommitTimer();
-    bool          importExecute();
+    EDBResult     decodeLocalRecords(const QList<QSqlRecord> &rows);
+
+signals:
+    // Emitted in the GUI after the worker has successfully committed.
+    void mediaLinksAdded();
+    void mediaLinksRemoved();
+    void historyReadRequested(HistoryReadRequest request);
+    void historyWriteRequested(HistoryWriteRequest request);
+    void historyReadStopRequested();
 
 private slots:
+    void onHistoryReadCompleted(HistoryReadResult result);
+    void onHistoryWriteCompleted(HistoryWriteResult result);
     void performRequests();
-    bool commit();
 };
 
 #endif // EDBSQLITE_H

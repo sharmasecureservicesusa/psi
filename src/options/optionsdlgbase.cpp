@@ -18,6 +18,7 @@
  */
 
 #include "optionsdlgbase.h"
+#include "dialoggeometry.h"
 
 #include "common.h"
 #include "fancylabel.h"
@@ -27,6 +28,7 @@
 #include "psicon.h"
 #include "psiiconset.h"
 
+#include <QShowEvent>
 #include <QItemDelegate>
 #include <QLabel>
 #include <QLayout>
@@ -109,8 +111,8 @@ public:
     {
         if (option.state & QStyle::State_HasFocus && rect.isValid()) {
             QStyleOptionFocusRect o;
-            o.QStyleOption::      operator=(option);
-            o.rect                        = rect.adjusted(0, 0, 0, -1);
+            o.QStyleOption::operator=(option);
+            o.rect                  = rect.adjusted(0, 0, 0, -1);
             QPalette::ColorGroup cg = (option.state & QStyle::State_Enabled) ? QPalette::Normal : QPalette::Disabled;
             o.backgroundColor       = option.palette.color(
                 cg, (option.state & QStyle::State_Selected) ? QPalette::Highlight : QPalette::Window);
@@ -121,9 +123,9 @@ public:
     // reimplemented
     virtual QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
     {
-        QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
         QSize iconSize;
 #if 0
+        QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
         if (!icon.availableSizes().isEmpty())
             iconSize = icon.availableSizes().first();
         else
@@ -135,11 +137,7 @@ public:
 
         int width = iconSize.width();
         width += 8;
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         width += option.fontMetrics.horizontalAdvance(index.data(Qt::DisplayRole).toString());
-#else
-        width += option.fontMetrics.width(index.data(Qt::DisplayRole).toString());
-#endif
         width += 8;
 
         int height = iconSize.height();
@@ -179,8 +177,8 @@ private slots:
     void connectDataChanged(QWidget *);
 
 public:
-    OptionsDlgBase *          dlg;
-    PsiCon *                  psi;
+    OptionsDlgBase           *dlg;
+    PsiCon                   *psi;
     bool                      dirty, noDirty;
     QHash<QString, QWidget *> id2widget;
     QList<OptionsTab *>       tabs;
@@ -281,7 +279,11 @@ void OptionsDlgBase::Private::createChangedMap()
     //   Do NOT call addWidgetChangedSignal() for them.
     //   Instead, connect the widget's signal to your tab own dataChaged() signal
     changedMap.insert("QButton", SIGNAL(stateChanged(int)));
+#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
     changedMap.insert("QCheckBox", SIGNAL(stateChanged(int)));
+#else
+    changedMap.insert("QCheckBox", SIGNAL(checkStateChanged(Qt::CheckState)));
+#endif
     // qt4 port: there are no stateChangedSignals anymore
     // changedMap.insert("QPushButton", SIGNAL(stateChanged(int)));
     // changedMap.insert("QRadioButton", SIGNAL(stateChanged(int)));
@@ -316,7 +318,7 @@ void OptionsDlgBase::Private::openTab(const QString &id)
     QWidget *tab = id2widget.value(id);
     if (!tab) {
         bool found = false;
-        for (OptionsTab *opttab : tabs) {
+        for (OptionsTab *opttab : std::as_const(tabs)) {
             if (opttab->id() == id) {
                 tab = opttab->widget(); // create the widget
                 if (!tab)
@@ -330,7 +332,7 @@ void OptionsDlgBase::Private::openTab(const QString &id)
 
                 QVBoxLayout *vbox = new QVBoxLayout(w);
                 vbox->setSpacing(0);
-                vbox->setMargin(0);
+                vbox->setContentsMargins(0, 0, 0, 0);
 
                 tab->setParent(w);
                 vbox->addWidget(tab);
@@ -358,7 +360,7 @@ void OptionsDlgBase::Private::openTab(const QString &id)
         }
     }
 
-    for (OptionsTab *opttab : tabs) {
+    for (OptionsTab *opttab : std::as_const(tabs)) {
         if (opttab->id() == id) {
             dlg->lb_pageTitle->setText(opttab->name());
             dlg->lb_pageTitle->setHelp(opttab->desc());
@@ -388,8 +390,8 @@ void OptionsDlgBase::Private::removeTab(const QString &id)
     QWidget *widget = id2widget.take(id);
 
     // clean up side list widget
-    QString tabToSwitch;
-    auto    lwItem = dlg->lv_tabs->currentItem();
+    [[maybe_unused]] QString tabToSwitch;
+    auto                     lwItem = dlg->lv_tabs->currentItem();
     if (lwItem && lwItem->data(Qt::UserRole).toString() == id) {
         auto cr = dlg->lv_tabs->currentRow();
         dlg->lv_tabs->setCurrentRow(cr == (dlg->lv_tabs->count() - 1) ? cr - 1 : cr + 1);
@@ -419,7 +421,8 @@ void OptionsDlgBase::Private::enableCommonControls(bool enable)
 
 void OptionsDlgBase::Private::connectDataChanged(QWidget *widget)
 {
-    for (QWidget *w : widget->findChildren<QWidget *>()) {
+    const auto &widgets = widget->findChildren<QWidget *>();
+    for (QWidget *w : widgets) {
         QVariant isOption = w->property("isOption"); // set to false for ignored widgets
         if (isOption.isValid() && !isOption.toBool()) {
             continue;
@@ -458,7 +461,7 @@ void OptionsDlgBase::Private::doApply()
     if (!dirty)
         return;
 
-    for (OptionsTab *opttab : tabs) {
+    for (OptionsTab *opttab : std::as_const(tabs)) {
         opttab->applyOptions();
     }
 
@@ -488,6 +491,13 @@ OptionsDlgBase::OptionsDlgBase(PsiCon *psi, QWidget *parent) : QDialog(parent)
     connect(buttonBox->button(QDialogButtonBox::Cancel), SIGNAL(clicked()), SLOT(reject()));
 }
 
+void OptionsDlgBase::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    if (!event->spontaneous())
+        DialogGeometry::fitAfterShow(this);
+}
+
 OptionsDlgBase::~OptionsDlgBase()
 {
     d->psi->dialogUnregister(this);
@@ -496,7 +506,20 @@ OptionsDlgBase::~OptionsDlgBase()
 
 PsiCon *OptionsDlgBase::psi() const { return d->psi; }
 
-void OptionsDlgBase::openTab(const QString &id) { d->openTab(id); }
+void OptionsDlgBase::openTab(const QString &id)
+{
+    const int separator = id.indexOf('/');
+    if (separator < 0) {
+        d->openTab(id);
+        return;
+    }
+    const auto parent = id.left(separator);
+    d->openTab(parent);
+    for (auto *tab : std::as_const(d->tabs))
+        if (tab->id() == parent.toUtf8())
+            if (auto *meta = qobject_cast<MetaOptionsTab *>(tab))
+                meta->selectTab(id.mid(separator + 1).toUtf8());
+}
 
 void OptionsDlgBase::removeTab(const QString &id) { d->removeTab(id); }
 

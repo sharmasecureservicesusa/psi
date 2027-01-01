@@ -1,9 +1,10 @@
 #ifndef APPLICATIONINFO_H
 #define APPLICATIONINFO_H
 
+#include <QStringList>
+
 class QLatin1String;
 class QString;
-class QStringList;
 
 class ApplicationInfo {
 public:
@@ -31,6 +32,7 @@ public:
     static QString     historyDir();
     static QString     vCardDir();
     static QString     bobDir();
+    static QString     fileSharingTempDir();
     static QString     documentsDir();
     static QStringList getCertificateStoreDirs();
     static QString     getCertificateStoreSaveDir();

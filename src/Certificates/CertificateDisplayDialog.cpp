@@ -23,11 +23,11 @@
 #include <QDateTime>
 #include <QLabel>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QtCrypto>
 
 CertificateDisplayDialog::CertificateDisplayDialog(const QCA::Certificate &cert, int result, QCA::Validity validity,
-                                                   QWidget *parent) :
-    QDialog(parent)
+                                                   QWidget *parent) : QDialog(parent)
 {
     ui_.setupUi(this);
     setModal(true);
@@ -66,7 +66,7 @@ CertificateDisplayDialog::CertificateDisplayDialog(const QCA::Certificate &cert,
         QString hashstr = QCA::Hash(i == 0 ? "md5" : "sha1")
                               .hashToString(cert.toDER())
                               .toUpper()
-                              .replace(QRegExp("(..)"), ":\\1")
+                              .replace(QRegularExpression("(..)"), ":\\1")
                               .mid(1);
         str += QString("Fingerprint(%1): %2<br>").arg(i == 0 ? "MD5" : "SHA-1", hashstr);
     }
@@ -94,7 +94,7 @@ QString CertificateDisplayDialog::makePropTable(const QString &heading, const QC
 void CertificateDisplayDialog::setLabelStatus(QLabel &l, bool ok)
 {
     QPalette palette;
-    palette.setColor(l.foregroundRole(), ok ? QColor("#2A993B") : QColor("#810000"));
+    palette.setColor(l.foregroundRole(), ok ? QColor(0x2A, 0x99, 0x3B) : QColor(0x81, 0, 0));
     l.setPalette(palette);
 }
 

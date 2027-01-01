@@ -20,8 +20,10 @@
 #include "tabdlg.h"
 
 #include "chatdlg.h"
+#include "coloropt.h"
 #include "iconset.h"
 #include "iconwidget.h"
+#include "psiapplication.h"
 #include "psicon.h"
 #include "psioptions.h"
 #include "psitabwidget.h"
@@ -39,6 +41,7 @@
 #include <QSignalMapper>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVariant>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -116,12 +119,28 @@ TabDlg::TabDlg(TabManager *tabManager, const QString &geometryOption, TabDlgDele
         delegate_->tabWidgetCreated(this, tabWidget_);
 
     QVBoxLayout *vert1 = new QVBoxLayout(this);
-    vert1->setMargin(1);
+    vert1->setContentsMargins(1, 1, 1, 1);
     vert1->addWidget(tabWidget_);
 
     setAcceptDrops(true);
+    connect(ColorOpt::instance(), &ColorOpt::changed, this, [this](const QString &option) {
+        if (option.startsWith(QLatin1String("options.ui.look.colors.chat.")))
+            for (TabbableWidget *tab : std::as_const(tabs_))
+                updateTab(tab);
+    });
+    if (auto *app = qobject_cast<PsiApplication *>(qApp)) {
+        connect(app, &PsiApplication::applicationPaletteChanged, this, [this]() {
+            if (!styleSheet().isEmpty())
+                setStyleSheet(styleSheet());
+            for (TabbableWidget *tab : std::as_const(tabs_))
+                updateTab(tab);
+        });
+    }
 
-    X11WM_CLASS("tabs");
+    auto allInOne = PsiOptions::instance()->getOption("options.ui.tabs.grouping").toString().contains('A');
+    if (!allInOne) {
+        X11WM_CLASS("tabs");
+    }
     setLooks();
 
     act_close_ = new QAction(this);
@@ -195,19 +214,19 @@ void TabDlg::showTabMenu(int tab, QPoint pos, QContextMenuEvent *event)
     Q_UNUSED(event);
     clearMenu(tabMenu_);
 
-    if (tab != -1) {
+    QPointer<TabbableWidget> page = getTab(tab);
+    if (page) {
         QAction *d = nullptr;
         QAction *h = tabMenu_->addAction(tr("Hide Tab"));
-        if (userManagement_) {
-            d = tabMenu_->addAction(tr("Detach Tab"));
-        }
-
         QAction *c = tabMenu_->addAction(tr("Close Tab"));
 
         QHash<QAction *, TabDlg *> sentTos;
         if (userManagement_) {
             QMenu *sendTo = new QMenu(tabMenu_);
             sendTo->setTitle(tr("Send Tab To"));
+            d = sendTo->addAction(tr("New Window"));
+            d->setEnabled(tabWidget_->count() > 1);
+            sendTo->addSeparator();
             for (TabDlg *tabSet : tabManager_->tabSets()) {
                 QAction *act = sendTo->addAction(tabSet->desiredCaption());
                 if (tabSet == this)
@@ -219,24 +238,24 @@ void TabDlg::showTabMenu(int tab, QPoint pos, QContextMenuEvent *event)
 
         QAction *p = nullptr;
         if (PsiOptions::instance()->getOption("options.ui.tabs.multi-rows", true).toBool()) {
-            p = tabMenu_->addAction(tabWidget_->isPagePinned(getTab(tab)) ? tr("Unpin Tab") : tr("Pin Tab"));
+            p = tabMenu_->addAction(tabWidget_->isPagePinned(page) ? tr("Unpin Tab") : tr("Pin Tab"));
         }
 
         QAction *act = tabMenu_->exec(pos);
-        if (!act)
+        if (!act || !page || !managesTab(page))
             return;
         if (act == c) {
-            closeTab(getTab(tab));
+            closeTab(page);
         } else if (act == d) {
-            detachTab(getTab(tab));
+            detachTab(page);
         } else if (act == h) {
-            hideTab(getTab(tab));
+            hideTab(page);
         } else if (p && act == p) {
-            pinTab(getTab(tab));
+            pinTab(page);
         } else {
             TabDlg *target = sentTos[act];
             if (target)
-                queuedSendTabTo(getTab(tab), target);
+                queuedSendTabTo(page, target);
         }
     }
 }
@@ -254,7 +273,11 @@ void TabDlg::tab_aboutToShowMenu(QMenu *menu)
     int tabDlgMetaType = qRegisterMetaType<TabDlg *>("TabDlg*");
     for (TabDlg *tabSet : tabManager_->tabSets()) {
         QAction *act = sendTo->addAction(tabSet->desiredCaption());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         act->setData(QVariant(tabDlgMetaType, &tabSet));
+#else
+        act->setData(QVariant(QMetaType(tabDlgMetaType), &tabSet));
+#endif
         act->setEnabled(tabSet != this);
     }
     connect(sendTo, SIGNAL(triggered(QAction *)), SLOT(menu_sendTabTo(QAction *)));
@@ -300,9 +323,7 @@ void TabDlg::optionsUpdate() { setShortcuts(); }
 void TabDlg::setLooks()
 {
     // set the widget icon
-#ifndef Q_OS_MAC
     setWindowIcon(IconsetFactory::icon("psi/start-chat").icon());
-#endif
     tabWidget_->setTabPosition(QTabWidget::North);
     if (PsiOptions::instance()->getOption("options.ui.tabs.put-tabs-at-bottom").toBool())
         tabWidget_->setTabPosition(QTabWidget::South);
@@ -502,7 +523,16 @@ void TabDlg::updateCaption()
 
 void TabDlg::closeEvent(QCloseEvent *closeEvent)
 {
-    for (TabbableWidget *tab : tabs_) {
+    if (isWindow() && !tabs_.isEmpty() && !QCoreApplication::closingDown()
+#ifndef QT_NO_SESSIONMANAGER
+        && !qApp->isSavingSession()
+#endif
+        && PsiOptions::instance()->getOption("options.ui.tabs.minimize-on-close").toBool()) {
+        closeEvent->ignore();
+        showMinimized();
+        return;
+    }
+    for (TabbableWidget *tab : std::as_const(tabs_)) {
         if (!tab->readyToHide()) {
             closeEvent->ignore();
             return;
@@ -521,7 +551,7 @@ TabbableWidget *TabDlg::getTab(int i) const { return static_cast<TabbableWidget 
 
 TabbableWidget *TabDlg::getTabPointer(PsiAccount *account, QString fullJid)
 {
-    for (TabbableWidget *tab : tabs_) {
+    for (TabbableWidget *tab : std::as_const(tabs_)) {
         if (tab->jid().full() == fullJid && tab->account() == account) {
             return tab;
         }
@@ -560,18 +590,18 @@ void TabDlg::updateTab(TabbableWidget *chat)
     TabbableWidget::State state = chat->state();
     if (state == TabbableWidget::State::Composing) {
         tabWidget_->setTabTextColor(
-            chat, PsiOptions::instance()->getOption("options.ui.look.colors.chat.composing-color").value<QColor>());
+            chat, ColorOpt::instance()->color("options.ui.look.colors.chat.composing-color"));
         tabWidget_->setTabIcon(chat, IconsetFactory::iconPtr("psi/typing")->icon());
     } else {
         if (state == TabbableWidget::State::Highlighted) {
             tabWidget_->setTabTextColor(
                 chat,
-                PsiOptions::instance()->getOption("options.ui.look.colors.chat.unread-message-color").value<QColor>());
+                ColorOpt::instance()->color("options.ui.look.colors.chat.unread-message-color"));
         } else if (state == TabbableWidget::State::Inactive) {
             tabWidget_->setTabTextColor(
-                chat, PsiOptions::instance()->getOption("options.ui.look.colors.chat.inactive-color").value<QColor>());
+                chat, ColorOpt::instance()->color("options.ui.look.colors.chat.inactive-color"));
         } else {
-            tabWidget_->setTabTextColor(chat, palette().color(QPalette::Text));
+            tabWidget_->setTabTextColor(chat, qApp->palette().color(QPalette::Text));
         }
 
         if (chat->unreadMessageCount()) {
@@ -624,9 +654,9 @@ void TabDlg::dropEvent(QDropEvent *event)
         PsiTabWidget *barParent = source->psiTabWidget();
         if (remoteTab >= barParent->count())
             return;
-        QWidget *       widget = barParent->widget(remoteTab);
+        QWidget        *widget = barParent->widget(remoteTab);
         TabbableWidget *chat   = dynamic_cast<TabbableWidget *>(widget);
-        TabDlg *        dlg    = tabManager_->getManagingTabs(chat);
+        TabDlg         *dlg    = tabManager_->getManagingTabs(chat);
         if (!chat || !dlg)
             return;
         dlg->queuedSendTabTo(chat, this);
@@ -635,7 +665,7 @@ void TabDlg::dropEvent(QDropEvent *event)
 
 void TabDlg::extinguishFlashingTabs()
 {
-    for (TabbableWidget *tab : tabs_) {
+    for (TabbableWidget *tab : std::as_const(tabs_)) {
         if (tab->flashing()) {
             tab->blockSignals(true);
             tab->doFlash(false);
@@ -734,6 +764,18 @@ bool TabDlg::eventFilter(QObject *obj, QEvent *event)
 
 int TabDlg::tabCount() const { return tabs_.count(); }
 
+QWidget *TabDlg::createRosterList(QWidget *parent)
+{
+    auto *list = tabWidget_->createRosterList(parent);
+    auto apply = [this](const QString &option) {
+        if (option == QLatin1String("options.ui.tabs.in-roster"))
+            tabWidget_->setRosterListEnabled(PsiOptions::instance()->getOption(option).toBool());
+    };
+    connect(PsiOptions::instance(), &PsiOptions::optionChanged, this, apply);
+    apply(QStringLiteral("options.ui.tabs.in-roster"));
+    return list;
+}
+
 void TabDlg::setUserManagementEnabled(bool enabled)
 {
     if (userManagement_ == enabled) {
@@ -781,7 +823,11 @@ void TabDlg::setSimplifiedCaptionEnabled(bool enabled)
  */
 void TabDlg::tabCloseRequested(int i)
 {
-    TabbableWidget *tw = static_cast<TabbableWidget *>(tabWidget_->page(i));
+    // A delayed close-button click can refer to a tab already removed.
+    // Never dereference a page obtained from an invalid/stale index.
+    auto *tw = qobject_cast<TabbableWidget *>(tabWidget_->page(i));
+    if (!tw || !tabs_.contains(tw))
+        return;
     if (tabWidget_->currentPageIndex() != i) {
         if (!PsiOptions::instance()->getOption("options.ui.tabs.can-close-inactive-tab").toBool()) {
             selectTab(tw);
@@ -804,7 +850,7 @@ bool TabDlg::isTabPinned(QWidget *page) { return tabWidget_->isPagePinned(page);
 
 void TabDlg::updateVSplitters(int log, int chat)
 {
-    for (TabbableWidget *w : tabs_) {
+    for (TabbableWidget *w : std::as_const(tabs_)) {
         w->setVSplitterPosition(log, chat);
     }
 }

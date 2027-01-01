@@ -28,8 +28,8 @@
 RosterAvatarFrame::RosterAvatarFrame(QWidget *parent) : QFrame(parent), statusMessage_("")
 {
     ui_.setupUi(this);
-    layout()->setMargin(
-        PsiOptions::instance()->getOption("options.ui.contactlist.roster-avatar-frame.avatar.margin").toInt());
+    auto margin = PsiOptions::instance()->getOption("options.ui.contactlist.roster-avatar-frame.avatar.margin").toInt();
+    layout()->setContentsMargins(margin, margin, margin, margin);
     layout()->setSpacing(0);
     setMoodIcon("pep/mood");
     setActivityIcon("pep/activities");
@@ -39,6 +39,9 @@ RosterAvatarFrame::RosterAvatarFrame(QWidget *parent) : QFrame(parent), statusMe
     connect(ui_.tb_mood, SIGNAL(pressed()), this, SIGNAL(setMood()));
     connect(ui_.tb_activity, SIGNAL(pressed()), this, SIGNAL(setActivity()));
     connect(PsiOptions::instance(), SIGNAL(optionChanged(QString)), this, SLOT(optionChanged(QString)));
+
+    bool publishingEnabled = PsiOptions::instance()->getOption("options.extended-presence.tune.publish").toBool();
+    ui_.tb_tune->setChecked(publishingEnabled);
 }
 
 void RosterAvatarFrame::setStatusMessage(const QString &message)
@@ -139,7 +142,11 @@ void RosterAvatarFrame::optionChanged(QString option)
         drawAvatar();
     else if (option == "options.ui.look.font.contactlist")
         setFont();
-    else if (option == "options.ui.contactlist.roster-avatar-frame.avatar.margin")
-        layout()->setMargin(
-            PsiOptions::instance()->getOption("options.ui.contactlist.roster-avatar-frame.avatar.margin").toInt());
+    else if (option == "options.ui.contactlist.roster-avatar-frame.avatar.margin") {
+        auto margin = PsiOptions::instance()->getOption(option).toInt();
+        layout()->setContentsMargins(margin, margin, margin, margin);
+    } else if (option == "options.extended-presence.tune.publish") {
+        bool publishingEnabled = PsiOptions::instance()->getOption(option).toBool();
+        ui_.tb_tune->setChecked(publishingEnabled);
+    }
 }

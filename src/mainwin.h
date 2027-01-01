@@ -21,7 +21,7 @@
 #define MAINWIN_H
 
 #include "advwidget.h"
-#include "xmpp_status.h"
+#include "iris/xmpp_status.h"
 
 #include <QList>
 #include <QMainWindow>
@@ -71,11 +71,15 @@ public:
 
 protected:
     // reimplemented
-    bool      eventFilter(QObject *o, QEvent *e);
-    void      resizeEvent(QResizeEvent *e);
-    void      closeEvent(QCloseEvent *);
-    void      changeEvent(QEvent *event);
-    void      enterEvent(QEvent *e);
+    bool eventFilter(QObject *o, QEvent *e);
+    void resizeEvent(QResizeEvent *e);
+    void closeEvent(QCloseEvent *);
+    void changeEvent(QEvent *event);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    void enterEvent(QEvent *e);
+#else
+    void enterEvent(QEnterEvent *e);
+#endif
     void      leaveEvent(QEvent *e);
     void      keyPressEvent(QKeyEvent *);
     QMenuBar *mainMenuBar() const;
@@ -87,11 +91,10 @@ signals:
     void statusChanged(XMPP::Status::Type);
     void statusMessageChanged(QString);
     void changeProfile();
-    void blankMessage();
     void closeProgram();
     void doOptions();
     void doToolbars();
-    void doGroupChat();
+    void doAccounts();
     void doFileTransDlg();
     void accountInfo();
     void recvNextEvent();
@@ -108,17 +111,16 @@ private slots:
     void trayClicked(const QPoint &, int);
     void trayDoubleClicked();
     void trayShow();
+    void doNewBlankMessage();
     void trayHide();
     void trayHideShow();
 
     void doRecvNextEvent();
-    void statusClicked(int);
     void try2tryCloseProgram();
     void tryCloseProgram();
 
     void numAccountsChanged();
     void accountFeaturesChanged();
-    void activatedAccOption(PsiAccount *, int);
 
     void actReadmeActivated();
     void actOnlineWikiActivated();
@@ -128,6 +130,7 @@ private slots:
     void actBugReportActivated();
     void actAboutActivated();
     void actAboutQtActivated();
+    void actAboutPsiMediaActivated();
     void actPlaySoundsActivated(bool);
     void actPublishTuneActivated(bool);
     void actEnableGroupsActivated(bool);

@@ -3,7 +3,9 @@ unset(FORMS)
 unset(SOURCES)
 unset(UI_FORMS)
 
-include_directories(..)
+get_filename_component(ABS_PARENT_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+include_directories(${ABS_PARENT_DIR})
 
 list(APPEND HEADERS
     optionsdlg.h
@@ -14,6 +16,7 @@ list(APPEND HEADERS
     opt_statusauto.h
     opt_iconset.h
     optionsdlgbase.h
+    colorschemeeditor.h
     opt_appearance.h
     opt_advanced.h
     opt_events.h
@@ -23,6 +26,7 @@ list(APPEND HEADERS
     opt_roster_main.h
     opt_roster_muc.h
     opt_groupchat.h
+    opt_media.h
     opt_sound.h
     opt_messages.h
     opt_messages_common.h
@@ -35,6 +39,7 @@ list(APPEND HEADERS
     opt_statusgeneral.h
     opt_theme.h
     opt_accounts.h
+    opt_security.h
 )
 
 list(APPEND SOURCES
@@ -45,6 +50,7 @@ list(APPEND SOURCES
 
     optionsdlg.cpp
     opt_advanced.cpp
+    colorschemeeditor.cpp
     opt_appearance.cpp
     opt_application.cpp
     opt_chat.cpp
@@ -59,6 +65,7 @@ list(APPEND SOURCES
     opt_roster_main.cpp
     opt_roster_muc.cpp
     opt_shortcuts.cpp
+    opt_media.cpp
     opt_sound.cpp
     opt_input.cpp
     opt_status.cpp
@@ -69,6 +76,7 @@ list(APPEND SOURCES
     opt_toolbars.cpp
     opt_tree.cpp
     opt_accounts.cpp
+    opt_security.cpp
 )
 
 list(APPEND FORMS
@@ -104,7 +112,7 @@ list(APPEND FORMS
     ui_options.ui
 )
 
-qt5_wrap_ui(UI_FORMS ${FORMS})
+qt_wrap_ui(UI_FORMS ${FORMS})
 add_library(options STATIC ${SOURCES} ${HEADERS} ${UI_FORMS})
-target_link_libraries(options ${QT_LIBRARIES} tools widgets tabs libpsi_dialogs)
+target_link_libraries(options psi_qr_dialog ${QT_LIBRARIES} tools widgets tabs)
 target_include_directories(options PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})

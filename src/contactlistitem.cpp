@@ -36,6 +36,11 @@ ContactListItem::ContactListItem(ContactListModel *model, Type type, SpecialGrou
     _totalContacts(0), _onlineContacts(0), _shouldBeVisible(type != Type::GroupType), _hidden(false)
 {
     switch (_specialGroupType) {
+    case SpecialGroupType::PendingEvents:
+        _internalName = QStringLiteral("☣special_group_pending_events");
+        _displayName  = QCoreApplication::translate("ContactListItem", "Pending events");
+        break;
+
     case SpecialGroupType::GeneralSpecialGroupType:
         _internalName = QString::fromUtf8("☣special_group_general");
         _displayName  = PsiContact::generalGroupName();
@@ -96,7 +101,7 @@ bool ContactListItem::isEditable() const
         return false;
     } else {
         AbstractTreeItemList children = AbstractTreeItem::children();
-        for (const auto &child : children) {
+        for (const auto &child : std::as_const(children)) {
             ContactListItem *item = static_cast<ContactListItem *>(child);
             if (item->isEditable()) {
                 return true;
@@ -106,7 +111,11 @@ bool ContactListItem::isEditable() const
     }
 }
 
-bool ContactListItem::isDragEnabled() const { return _type == Type::ContactType && !_contact->isSelf(); }
+bool ContactListItem::isDragEnabled() const
+{
+    return isContact() && !_contact->isSelf()
+        && (!parent() || parent()->specialGroupType() != SpecialGroupType::PendingEvents);
+}
 
 bool ContactListItem::isRemovable() const
 {
@@ -147,7 +156,8 @@ ContactListItemMenu *ContactListItem::contextMenu()
         menu = new ContactListAccountMenu(_account, _model);
         break;
     case Type::GroupType:
-        menu = new ContactListGroupMenu(this, _model);
+        if (_specialGroupType != SpecialGroupType::PendingEvents)
+            menu = new ContactListGroupMenu(this, _model);
         break;
     default:
         break;
@@ -162,6 +172,10 @@ bool ContactListItem::lessThan(const ContactListItem *other) const
 {
     if (_type == Type::GroupType && other->_type == Type::GroupType) {
         if (_specialGroupType != other->_specialGroupType) {
+            if (_specialGroupType == SpecialGroupType::PendingEvents)
+                return true;
+            if (other->_specialGroupType == SpecialGroupType::PendingEvents)
+                return false;
             return _specialGroupType < other->_specialGroupType;
         } else {
             return QString::localeAwareCompare(_displayName.toLower(), other->_displayName.toLower()) < 0;
@@ -230,7 +244,7 @@ QString ContactListItem::internalName() const
         res = _account->id();
         break;
     case Type::GroupType:
-        res = account()->id() + "::" + name();
+        res = account()->id() + "::" + (_specialGroupType == SpecialGroupType::PendingEvents ? _internalName : name());
         break;
     default:
         break;
@@ -263,10 +277,10 @@ PsiAccount *ContactListItem::account() const
 
 bool ContactListItem::shouldBeVisible() const { return _shouldBeVisible; }
 
-void ContactListItem::setHidden(bool hidden)
+void ContactListItem::setHidden(bool hidden, bool notifyModel)
 {
     _hidden = hidden;
-    _model->updateItem(this);
+    _model->updateItem(this, notifyModel);
 }
 
 bool ContactListItem::isHidden() const { return _hidden; }
@@ -275,7 +289,7 @@ QList<PsiContact *> ContactListItem::contacts()
 {
     AbstractTreeItemList children = AbstractTreeItem::children();
     QList<PsiContact *>  res;
-    for (const auto &child : children) {
+    for (const auto &child : std::as_const(children)) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
         if (item->isContact()) {
             res << item->_contact;
@@ -290,8 +304,8 @@ QList<PsiContact *> ContactListItem::contacts()
 ContactListItem *ContactListItem::findAccount(PsiAccount *account)
 {
     AbstractTreeItemList children = AbstractTreeItem::children();
-    ContactListItem *    res      = nullptr;
-    for (const auto &child : children) {
+    ContactListItem     *res      = nullptr;
+    for (const auto &child : std::as_const(children)) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
         if (item->isAccount() && item->account() == account) {
             res = item;
@@ -313,13 +327,14 @@ ContactListItem *ContactListItem::findGroup(const QString &groupName)
     }
 
     AbstractTreeItemList children = AbstractTreeItem::children();
-    ContactListItem *    res      = nullptr;
+    ContactListItem     *res      = nullptr;
 
-    for (const auto &child : children) {
+    for (const auto &child : std::as_const(children)) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
 
         if (_type == Type::AccountType) {
-            if (item->isGroup() && item->name() == groupName) {
+            if (item->isGroup() && item->specialGroupType() != SpecialGroupType::PendingEvents
+                && item->name() == groupName) {
                 res = item;
                 break;
             }
@@ -336,8 +351,8 @@ ContactListItem *ContactListItem::findGroup(const QString &groupName)
 ContactListItem *ContactListItem::findGroup(ContactListItem::SpecialGroupType specialGroupType)
 {
     AbstractTreeItemList children = AbstractTreeItem::children();
-    ContactListItem *    res      = nullptr;
-    for (const auto &child : children) {
+    ContactListItem     *res      = nullptr;
+    for (const auto &child : std::as_const(children)) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
         if (item->isGroup() && item->specialGroupType() == specialGroupType) {
             res = item;
@@ -351,8 +366,8 @@ ContactListItem *ContactListItem::findGroup(ContactListItem::SpecialGroupType sp
 ContactListItem *ContactListItem::findContact(PsiContact *contact)
 {
     AbstractTreeItemList children = AbstractTreeItem::children();
-    ContactListItem *    res      = nullptr;
-    for (const auto &child : children) {
+    ContactListItem     *res      = nullptr;
+    for (const auto &child : std::as_const(children)) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
         if (item->contact() == contact) {
             res = item;
@@ -572,7 +587,7 @@ void ContactListItem::updateContactsCount() const
     _shouldBeVisible = false;
 
     AbstractTreeItemList children = AbstractTreeItem::children();
-    for (const auto &child : children) {
+    for (const auto &child : std::as_const(children)) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
         if (item->_type == Type::ContactType) {
             _totalContacts++;
@@ -599,7 +614,7 @@ QList<ContactListItem *> ContactListItem::allChildren() const
 {
     AbstractTreeItemList     children = AbstractTreeItem::children();
     QList<ContactListItem *> res;
-    for (const auto &child : children) {
+    for (const auto &child : std::as_const(children)) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
         res << item;
         res += item->allChildren();

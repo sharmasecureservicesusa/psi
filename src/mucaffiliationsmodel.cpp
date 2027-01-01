@@ -20,6 +20,7 @@
 #include "mucaffiliationsmodel.h"
 
 #include <QFont>
+#include <QIODevice>
 #include <QMimeData>
 #include <QVariant>
 
@@ -104,7 +105,7 @@ bool MUCAffiliationsModel::dropMimeData(const QMimeData *data, Qt::DropAction ac
 
     // Insert the data
     insertRows(real_row, nb_rows, real_index);
-    for (const QString &text : newItems) {
+    for (const QString &text : std::as_const(newItems)) {
         QModelIndex idx = index(real_row, 0, real_index);
         setData(idx, text);
         real_row++;
@@ -123,7 +124,7 @@ QStringList MUCAffiliationsModel::mimeTypes() const
 
 QMimeData *MUCAffiliationsModel::mimeData(const QModelIndexList &indexes) const
 {
-    QMimeData * mimeData = new QMimeData();
+    QMimeData  *mimeData = new QMimeData();
     QByteArray  encodedData;
     QDataStream stream(&encodedData, QIODevice::WriteOnly);
     for (const QModelIndex &index : indexes) {
@@ -251,7 +252,7 @@ QList<MUCItem> MUCAffiliationsModel::changes() const
     // Remove all old items not present in the delta
     for (const MUCItem &item_old : items_old) {
         bool found = false;
-        for (MUCItem item_new : items_delta) {
+        for (const MUCItem &item_new : std::as_const(items_delta)) {
             if (item_new.jid().compare(item_old.jid(), false)) {
                 found = true;
                 break;

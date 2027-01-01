@@ -21,6 +21,8 @@
 #ifndef PSIMEDIA_H
 #define PSIMEDIA_H
 
+#include <QByteArray>
+#include <QList>
 #include <QMetaType>
 #include <QSharedDataPointer>
 #include <QSize>
@@ -29,6 +31,7 @@
 #include <QWidget>
 #endif
 #include <functional>
+#include "screencapture.h"
 
 class QMetaMethod;
 
@@ -182,8 +185,10 @@ private:
 
 class RtpPacket {
 public:
+    enum class Type { Rtp, Rtcp };
+
     RtpPacket();
-    RtpPacket(const QByteArray &rawValue, int portOffset);
+    RtpPacket(const QByteArray &rawValue, Type type);
     RtpPacket(const RtpPacket &other);
     ~RtpPacket();
     RtpPacket &operator=(const RtpPacket &other);
@@ -191,11 +196,44 @@ public:
     bool isNull() const;
 
     QByteArray rawValue() const;
-    int        portOffset() const;
+    Type       type() const;
 
 private:
     class Private;
     QSharedDataPointer<Private> d;
+};
+
+struct SecureRtpPacket {
+    QByteArray      associationId;
+    quint64         epoch = 0;
+    QByteArray      rawValue;
+    RtpPacket::Type type = RtpPacket::Type::Rtp;
+};
+
+struct SecureRtpEndpoint {
+    QByteArray     endpointId;
+    QByteArray     associationId;
+    QString        media;
+    QByteArray     mid;
+    quint16        midExtensionId = 0;
+    QList<int>     incomingPayloadTypes;
+    QList<quint32> incomingSsrcs;
+    QList<quint32> localSsrcs;
+};
+
+enum class SecureRtpError : int {
+    None = 0,
+    NotReady,
+    UnsupportedProfile,
+    InvalidKey,
+    InvalidPacket,
+    Authentication,
+    Replay,
+    StaleEpoch,
+    StreamLimit,
+    KeyExpired,
+    IndexLimit,
+    LibraryFailure
 };
 
 // may drop packets if not read fast enough.
@@ -280,8 +318,15 @@ class RtpSession : public QObject {
 public:
     enum Error { ErrorGeneric, ErrorSystem, ErrorCodec };
 
+    enum class Mode { Plain, Secure };
+
     explicit RtpSession(QObject *parent = nullptr);
+    explicit RtpSession(Mode mode, QObject *parent = nullptr);
     ~RtpSession() override;
+
+    bool               isValid() const;
+    bool               isSecure() const;
+    static QStringList supportedSecureRtpProfiles();
 
     void reset();
 
@@ -434,6 +479,8 @@ public:
     //   which might have varying media contained.
     bool canTransmitAudio() const;
     bool canTransmitVideo() const;
+    bool supportsGroupedCapture() const;
+    bool shareSecureGroupsWith(RtpSession *owner);
 
     // speaker
     int  outputVolume() const; // 0 (mute) to 100
@@ -447,6 +494,25 @@ public:
 
     RtpChannel *audioRtpChannel();
     RtpChannel *videoRtpChannel();
+
+    using ProtectedPacketHandler = std::function<void(const SecureRtpPacket &)>;
+    using SecureRuntimeErrorHandler
+        = std::function<void(const QByteArray &associationId, quint64 epoch, SecureRtpError error)>;
+
+    // Secure mode only. The provider owns SRTP/SRTCP crypto and authenticated
+    // BUNDLE routing; the host supplies DTLS-exported keys and protected network
+    // datagrams tagged with an opaque association/epoch.
+    bool           configureSecureEndpoints(const QList<SecureRtpEndpoint> &endpoints);
+    bool           configureSecureAssociation(const QByteArray &associationId, quint64 epoch, const QString &profile,
+                                              const QByteArray &localMasterKey, const QByteArray &localMasterSalt,
+                                              const QByteArray &remoteMasterKey, const QByteArray &remoteMasterSalt);
+    void           invalidateSecureAssociation(const QByteArray &associationId, quint64 epoch);
+    bool           secureAssociationReady(const QByteArray &associationId) const;
+    quint64        secureAssociationEpoch(const QByteArray &associationId) const;
+    SecureRtpError secureLastError(const QByteArray &associationId) const;
+    void           setProtectedPacketHandler(ProtectedPacketHandler handler);
+    void           setSecureRuntimeErrorHandler(SecureRuntimeErrorHandler handler);
+    bool           receiveProtectedPacket(const SecureRtpPacket &packet);
 
 signals:
     void started();

@@ -18,17 +18,15 @@
  */
 
 #include "common.h"
+#include "avcall/mediadevices.h"
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include "CocoaUtilities/cocoacommon.h"
 #endif
 #include "activity.h"
 #include "applicationinfo.h"
-#include "profiles.h"
-#include "psievent.h"
 #include "psiiconset.h"
 #include "psioptions.h"
-#include "rtparse.h"
 #include "tabdlg.h"
 #ifdef HAVE_X11
 #include "x11windowsystem.h"
@@ -36,7 +34,6 @@
 
 #include <QApplication>
 #include <QBoxLayout>
-#include <QDesktopWidget>
 #include <QDir>
 #include <QFile>
 #include <QLibrary>
@@ -45,18 +42,25 @@
 #include <QObject>
 #include <QPaintDevice>
 #include <QProcess>
-#include <QRegExp>
-#include <QSound>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QSoundEffect>
+#include <utility>
 #include <QUrl>
 #include <QUuid>
+
 #ifdef __GLIBC__
 #include <langinfo.h>
 #endif
 #ifdef HAVE_KEYCHAIN
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 #include <qt5keychain/keychain.h>
+#else
+#include <qt6keychain/keychain.h>
 #endif
-#include <stdio.h>
-#ifdef Q_OS_MAC
+#endif
+// #include <stdio.h>
+#ifdef Q_OS_MACOS
 #include <Carbon/Carbon.h> // for HIToolbox/InternetConfig
 #include <CoreServices/CoreServices.h>
 #include <sys/stat.h>
@@ -88,7 +92,7 @@ QString clipStatus(const QString &str, int width, int height)
         // only take the first "width" chars
         QString line;
         bool    hasNewline = false;
-        for (int n = 0; at < len; ++n, ++at) {
+        for (; at < len; ++at) {
             if (str.at(at) == '\n') {
                 hasNewline = true;
                 break;
@@ -192,9 +196,9 @@ QString status2txt(int status)
 
 QString logencode(QString str)
 {
-    str.replace(QRegExp("\\\\"), "\\\\"); // backslash to double-backslash
-    str.replace(QRegExp("\\|"), "\\p");   // pipe to \p
-    str.replace(QRegExp("\n"), "\\n");    // newline to \n
+    str.replace(QRegularExpression("\\\\"), "\\\\"); // backslash to double-backslash
+    str.replace(QRegularExpression("\\|"), "\\p");   // pipe to \p
+    str.replace(QRegularExpression("\n"), "\\n");    // newline to \n
     return str;
 }
 
@@ -255,48 +259,69 @@ bool fileCopy(const QString &src, const QString &dest)
     return true;
 }
 
-/** Detect default player helper on unix like systems
- */
-QString soundDetectPlayer()
+static QString existingFullResourcePath(const QString &str)
 {
-    // prefer ALSA on linux
-    if (QFile("/proc/asound").exists()) {
-        return "aplay -q";
+    QString fullPath = str;
+    if (QDir::isRelativePath(str)) {
+        fullPath = ApplicationInfo::resourcesDir() + '/' + str;
     }
-    // fallback to "play"
-    return "play";
+
+    if (!QFile::exists(fullPath)) {
+        return {};
+    }
+    return fullPath;
 }
 
 void soundPlay(const QString &s)
 {
-    if (s.isEmpty())
+    if (s.isEmpty() || s.startsWith('-'))
         return;
 
-    QString str = s;
-    if (str == "!beep") {
+    if (s == QLatin1String("!beep")) {
         QApplication::beep();
         return;
     }
 
-    if (QDir::isRelativePath(str)) {
-        str = ApplicationInfo::resourcesDir() + '/' + str;
+    QString fullPath;
+#if !(defined(Q_OS_WIN) || defined(Q_OS_MACOS))
+    QString player = PsiOptions::instance()
+                         ->getOption("options.ui.notifications.sounds.unix-sound-player")
+                         .toString()
+                         .simplified();
+    if (!player.isEmpty()) {
+        auto fullPath = existingFullResourcePath(s);
+        if (fullPath.isEmpty()) {
+            return;
+        }
+        QStringList args = player.split(' ');
+        args += fullPath;
+        QString prog = args.takeFirst();
+        if (QProcess::startDetached(prog, args)) {
+            return;
+        } else {
+            qWarning("failed to play with %s. Falling back to sound effect", qUtf8Printable(player));
+        }
     }
-
-    if (!QFile::exists(str)) {
-        return;
-    }
-
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
-    QSound::play(str);
-#else
-    QString player = PsiOptions::instance()->getOption("options.ui.notifications.sounds.unix-sound-player").toString();
-    if (player == "")
-        player = soundDetectPlayer();
-    QStringList args = player.split(' ');
-    args += str;
-    QString prog = args.takeFirst();
-    QProcess::startDetached(prog, args);
 #endif
+
+    static QHash<QString, QSoundEffect *> effects;
+    static QByteArray output;
+    const auto selected = MediaDevices::qtId(MediaDevices::Speakers);
+    if (output != selected) {
+        for (auto *cached : std::as_const(effects))
+            cached->deleteLater();
+        effects.clear();
+        output = selected;
+    }
+    auto *effect = effects.value(s);
+    if (!effect) {
+        if (fullPath.isEmpty() && (fullPath = existingFullResourcePath(s)).isEmpty()) {
+            return;
+        }
+        effect = effects[s] = MediaDevices::soundEffect(output, qApp);
+        effect->setSource(QUrl::fromLocalFile(fullPath));
+    }
+    effect->play();
 }
 
 bool lastPriorityNotEmpty()
@@ -420,7 +445,7 @@ void reorderGridLayout(QGridLayout *layout, int maxCols)
 
 TabbableWidget *findActiveTab()
 {
-    QWidget *       chat = QApplication::activeWindow();
+    QWidget        *chat = QApplication::activeWindow();
     TabbableWidget *tw   = nullptr;
     if (chat) {
         TabDlg *td = qobject_cast<TabDlg *>(chat);
@@ -458,7 +483,7 @@ void clearMenu(QMenu *m)
 bool isKde()
 {
     return qgetenv("XDG_SESSION_DESKTOP") == "KDE" || qgetenv("DESKTOP_SESSION").endsWith("plasma")
-        || qgetenv("DESKTOP_SESSION").endsWith("plasma5");
+        || qgetenv("DESKTOP_SESSION").endsWith("plasma5") || qgetenv("DESKTOP_SESSION").endsWith("plasmawayland");
 }
 
 void bringToFront(QWidget *widget, bool)
@@ -467,21 +492,14 @@ void bringToFront(QWidget *widget, bool)
     QWidget *w = widget->window();
 
 #ifdef HAVE_X11
-    if (QX11Info::isPlatformX11()) {
-        // If we're not on the current desktop, do the hide/show trick
-        long   dsk, curr_dsk;
-        Window win = w->winId();
-        if (X11WindowSystem::instance()->desktopOfWindow(&win, &dsk)
-            && X11WindowSystem::instance()->currentDesktop(&curr_dsk)) {
-            // qDebug() << "bringToFront current desktop=" << curr_dsk << " windowDesktop=" << dsk;
-            if ((dsk != curr_dsk) && (dsk != -1)) { // second condition for sticky windows
-                w->hide();
-            }
-        }
-    }
-
-    // FIXME: multi-desktop hacks for Win and Mac required
+    X11WindowSystem::instance()->bringToFront(w);
 #endif
+
+    // dirty hack to bring window to front in wayland desktop session
+    if (qApp->platformName() == "wayland" && qApp->applicationState() & Qt::ApplicationInactive) {
+        w->setWindowFlags(w->windowFlags() | Qt::WindowStaysOnTopHint);
+        w->setWindowFlags(w->windowFlags() & ~Qt::WindowStaysOnTopHint);
+    }
 
     if (w->isMaximized()) {
         w->showMaximized();
@@ -491,6 +509,7 @@ void bringToFront(QWidget *widget, bool)
 
     // if(grabFocus)
     //    w->setActiveWindow();
+
     w->raise();
     w->activateWindow();
 
@@ -549,7 +568,7 @@ ToolbarPrefs::ToolbarPrefs() :
     id = QUuid::createUuid().toString();
 }
 
-bool ToolbarPrefs::operator==(const ToolbarPrefs &other)
+bool ToolbarPrefs::operator==(const ToolbarPrefs &other) const
 {
     return id == other.id && name == other.name && keys == other.keys && dock == other.dock &&
         // dirty == other.dirty &&
@@ -558,41 +577,6 @@ bool ToolbarPrefs::operator==(const ToolbarPrefs &other)
         // index == other.index &&
         nl == other.nl;
     // extraOffset == other.extraOffset;
-}
-
-int versionStringToInt(const char *version)
-{
-    QString str = QString::fromLatin1(version);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-    QStringList parts = str.split('.', Qt::KeepEmptyParts);
-#else
-    QStringList parts = str.split('.', QString::KeepEmptyParts);
-#endif
-    if (parts.count() != 3) {
-        return 0;
-    }
-
-    int versionInt = 0;
-    for (int n = 0; n < 3; ++n) {
-        bool ok;
-        int  x = parts[n].toInt(&ok);
-        if (ok && x >= 0 && x <= 0xff) {
-            versionInt <<= 8;
-            versionInt += x;
-        } else {
-            return 0;
-        }
-    }
-    return versionInt;
-}
-
-int qVersionInt()
-{
-    static int out = -1;
-    if (out == -1) {
-        out = versionStringToInt(qVersion());
-    }
-    return out;
 }
 
 QString activityIconName(const Activity &activity)
@@ -609,180 +593,13 @@ QString activityIconName(const Activity &activity)
     return QLatin1String("activities/") + activity.typeValue() + QLatin1Char('_') + activity.specificTypeValue();
 }
 
-#ifdef WEBKIT
-// all these functions in ifdef were copied from
-// https://raw.githubusercontent.com/qt/qtbase/dev/src/corelib/tools/{qlocale.cpp,qlocale_mac.mm} // 25 Dec 2016
-// and required to support proper date formatting in Adium themes
-static QString qt_readEscapedFormatString(const QString &format, int *idx)
-{
-    int &i = *idx;
-
-    Q_ASSERT(format.at(i) == QLatin1Char('\''));
-    ++i;
-    if (i == format.size())
-        return QString();
-    if (format.at(i).unicode() == '\'') { // "''" outside of a quoted stirng
-        ++i;
-        return QLatin1String("'");
-    }
-
-    QString result;
-
-    while (i < format.size()) {
-        if (format.at(i).unicode() == '\'') {
-            if (i + 1 < format.size() && format.at(i + 1).unicode() == '\'') {
-                // "''" inside of a quoted string
-                result.append(QLatin1Char('\''));
-                i += 2;
-            } else {
-                break;
-            }
-        } else {
-            result.append(format.at(i++));
-        }
-    }
-    if (i < format.size())
-        ++i;
-
-    return result;
-}
-
-static int qt_repeatCount(const QString &s, int i)
-{
-    QChar c = s.at(i);
-    int   j = i + 1;
-    while (j < s.size() && s.at(j) == c)
-        ++j;
-    return j - i;
-}
-
-// original name macToQtFormat
-QString macToQtDatetimeFormat(const QString &sys_fmt)
-{
-    QString result;
-    int     i = 0;
-
-    while (i < sys_fmt.size()) {
-        if (sys_fmt.at(i).unicode() == '\'') {
-            QString text = qt_readEscapedFormatString(sys_fmt, &i);
-            if (text == QLatin1String("'"))
-                result += QLatin1String("''");
-            else
-                result += QLatin1Char('\'') + text + QLatin1Char('\'');
-            continue;
-        }
-
-        QChar c      = sys_fmt.at(i);
-        int   repeat = qt_repeatCount(sys_fmt, i);
-
-        switch (c.unicode()) {
-        // Qt does not support the following options
-        case 'G': // Era (1..5): 4 = long, 1..3 = short, 5 = narrow
-        case 'Y': // Year of Week (1..n): 1..n = padded number
-        case 'U': // Cyclic Year Name (1..5): 4 = long, 1..3 = short, 5 = narrow
-        case 'Q': // Quarter (1..4): 4 = long, 3 = short, 1..2 = padded number
-        case 'q': // Standalone Quarter (1..4): 4 = long, 3 = short, 1..2 = padded number
-        case 'w': // Week of Year (1..2): 1..2 = padded number
-        case 'W': // Week of Month (1): 1 = number
-        case 'D': // Day of Year (1..3): 1..3 = padded number
-        case 'F': // Day of Week in Month (1): 1 = number
-        case 'g': // Modified Julian Day (1..n): 1..n = padded number
-        case 'A': // Milliseconds in Day (1..n): 1..n = padded number
-            break;
-
-        case 'y': // Year (1..n): 2 = short year, 1 & 3..n = padded number
-        case 'u': // Extended Year (1..n): 2 = short year, 1 & 3..n = padded number
-            // Qt only supports long (4) or short (2) year, use long for all others
-            if (repeat == 2)
-                result += QLatin1String("yy");
-            else
-                result += QLatin1String("yyyy");
-            break;
-        case 'M': // Month (1..5): 4 = long, 3 = short, 1..2 = number, 5 = narrow
-        case 'L': // Standalone Month (1..5): 4 = long, 3 = short, 1..2 = number, 5 = narrow
-            // Qt only supports long, short and number, use short for narrow
-            if (repeat == 5)
-                result += QLatin1String("MMM");
-            else
-                result += QString(repeat, QLatin1Char('M'));
-            break;
-        case 'd': // Day of Month (1..2): 1..2 padded number
-            result += QString(repeat, c);
-            break;
-        case 'E': // Day of Week (1..6): 4 = long, 1..3 = short, 5..6 = narrow
-            // Qt only supports long, short and padded number, use short for narrow
-            if (repeat == 4)
-                result += QLatin1String("dddd");
-            else
-                result += QLatin1String("ddd");
-            break;
-        case 'e': // Local Day of Week (1..6): 4 = long, 3 = short, 5..6 = narrow, 1..2 padded number
-        case 'c': // Standalone Local Day of Week (1..6): 4 = long, 3 = short, 5..6 = narrow, 1..2 padded number
-            // Qt only supports long, short and padded number, use short for narrow
-            if (repeat >= 5)
-                result += QLatin1String("ddd");
-            else
-                result += QString(repeat, QLatin1Char('d'));
-            break;
-        case 'a': // AM/PM (1): 1 = short
-            // Translate to Qt uppercase AM/PM
-            result += QLatin1String("AP");
-            break;
-        case 'h': // Hour [1..12] (1..2): 1..2 = padded number
-        case 'K': // Hour [0..11] (1..2): 1..2 = padded number
-        case 'j': // Local Hour [12 or 24] (1..2): 1..2 = padded number
-            // Qt h is local hour
-            result += QString(repeat, QLatin1Char('h'));
-            break;
-        case 'H': // Hour [0..23] (1..2): 1..2 = padded number
-        case 'k': // Hour [1..24] (1..2): 1..2 = padded number
-            // Qt H is 0..23 hour
-            result += QString(repeat, QLatin1Char('H'));
-            break;
-        case 'm': // Minutes (1..2): 1..2 = padded number
-        case 's': // Seconds (1..2): 1..2 = padded number
-            result += QString(repeat, c);
-            break;
-        case 'S': // Fractional second (1..n): 1..n = truncates to decimal places
-            // Qt uses msecs either unpadded or padded to 3 places
-            if (repeat < 3)
-                result += QLatin1Char('z');
-            else
-                result += QLatin1String("zzz");
-            break;
-        case 'z': // Time Zone (1..4)
-        case 'Z': // Time Zone (1..5)
-        case 'O': // Time Zone (1, 4)
-        case 'v': // Time Zone (1, 4)
-        case 'V': // Time Zone (1..4)
-        case 'X': // Time Zone (1..5)
-        case 'x': // Time Zone (1..5)
-            result += QLatin1Char('t');
-            break;
-        default:
-            // a..z and A..Z are reserved for format codes, so any occurrence of these not
-            // already processed are not known and so unsupported formats to be ignored.
-            // All other chars are allowed as literals.
-            if (c < QLatin1Char('A') || c > QLatin1Char('z') || (c > QLatin1Char('Z') && c < QLatin1Char('a'))) {
-                result += QString(repeat, c);
-            }
-            break;
-        }
-
-        i += repeat;
-    }
-
-    return result;
-}
-#endif
-
 int pointToPixel(qreal points)
 {
     // In typography 1 point (also called PostScript point)
     // is 1/72 of an inch
     static const double postScriptPoint = 1 / 72.;
 
-    return qRound(points * (qApp->desktop()->logicalDpiX() * postScriptPoint));
+    return qRound(points * (qApp->primaryScreen()->logicalDotsPerInch() * postScriptPoint));
 }
 
 int computeScaleFactor(QPaintDevice *pd)
@@ -792,7 +609,7 @@ int computeScaleFactor(QPaintDevice *pd)
         if (pd->devicePixelRatio() > 1) {
             factor = 1; // It's autodetected by Qt. it will scale everything on it's own.
         } else {
-            factor = qApp->desktop()->logicalDpiX() / 90;
+            factor = qApp->primaryScreen()->logicalDotsPerInch() / 90;
             if (!factor) {
                 factor = 1;
             }

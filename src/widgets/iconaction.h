@@ -36,12 +36,16 @@ public:
     IconAction(QObject *parent, const QString &name = QString());
     IconAction(const QString &statusTip, const QString &icon, const QString &text, QKeySequence accel, QObject *parent,
                const QString &name = QString(), bool checkable = false);
+
     IconAction(const QString &statusTip, const QString &icon, const QString &text, QList<QKeySequence> accel,
                QObject *parent, const QString &name = QString(), bool checkable = false);
+
     IconAction(const QString &statusTip, const QString &text, QKeySequence accel, QObject *parent,
                const QString &name = QString(), bool checkable = false);
+
     IconAction(const QString &statusTip, const QString &text, QList<QKeySequence> accel, QObject *parent,
                const QString &name = QString(), bool checkable = false);
+
     IconAction(const QString &text, QObject *parent, const QString &icon);
     ~IconAction();
 
@@ -90,6 +94,8 @@ private:
 class IconActionGroup : public IconAction {
     Q_OBJECT
 public:
+    using IconAction::operator=;
+
     IconActionGroup(QObject *parent, const char *name = nullptr, bool exclusive = false);
     ~IconActionGroup();
 

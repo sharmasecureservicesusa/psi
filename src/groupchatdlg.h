@@ -22,15 +22,26 @@
 
 #include "advwidget.h"
 #include "languagemanager.h"
+#include "mucmessageauthor.h"
 #include "mucmanager.h"
 #include "psievent.h"
 #include "tabbablewidget.h"
 #include "ui_groupchatdlg.h"
+#include "widgets/MamHistorySource.h"
 
 #include <QDialog>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QPointer>
+#include <QSet>
 #include <QWidget>
 
 class GCMainDlg;
+class QAction;
+class QMenu;
+class MamChatWidget;
+class QMimeData;
+class HistorySync;
 class MessageView;
 class PsiAccount;
 class PsiCon;
@@ -40,16 +51,40 @@ class QRect;
 
 namespace XMPP {
 class Message;
+class MAMTask;
+class DiscoInfoTask;
+class EncryptedSession;
+class EncryptionJob;
 }
 using namespace XMPP;
 
 class GCMainDlg : public TabbableWidget {
     Q_OBJECT
+    MamChatWidget *nativeTimeline_ = nullptr;
+    QHash<QString, XMPP::Jid> formerParticipantAddresses_;
+    void showContactContextMenu(const QString &nick, const QPoint &globalPosition);
+    QPointer<HistorySync> mamTask_;
+    QString mamBeforeId_;
+    QSet<QString>         mamSeenBeforeIds_;
+    bool mamRefreshTail_ = false;
+    qint64 localBeforeId_ = 0;
+    bool localExhausted_ = false;
+    bool localHistoryLoading_ = false;
+    quint64 localHistoryGeneration_ = 0;
+    bool mamExhausted_ = false;
+    bool mamArchiveReady_ = false;
+    void updateDisplayedSync();
+    void scheduleOccupantMetadata();
+    void requestVisibleOccupantMetadata();
+    void resetOccupantMetadata();
+    bool needsOccupantAvatar(const QString &nick, const QByteArray &hash) const;
 public:
     GCMainDlg(PsiAccount *, const Jid &, TabManager *tabManager);
     ~GCMainDlg();
 
     PsiAccount *account() const;
+
+    void leave();
 
     void             error(int, const QString &);
     void             gcSelfPresence(const Status &s);
@@ -57,38 +92,50 @@ public:
     void             message(const Message &, const PsiEvent::Ptr &e = PsiEvent::Ptr());
     void             joined();
     void             setPassword(const QString &);
-    const QString &  nick() const;
+    const QString   &nick() const;
     const QDateTime &lastMsgTime() const;
     bool             isLastMessageAlert() const;
+#ifdef PSI_RC_MUC_RUNTIME_TEST
+    Q_INVOKABLE bool rcRosterAlerting() const;
+#endif
+    MucMessageAuthor::Policy messageAuthorPolicy() const;
 
     bool        isInactive() const;
+    QAction    *inviteAction() const;
     void        reactivate();
-    void        setJid(const Jid &j);
     void        appendSysMsg(const QString &, bool alert = false);
-    void        dispatchMessage(const MessageView &mv);
+    void        dispatchMessage(const MessageView &mv, const MessageEvent::Ptr &delivery = {});
     QStringList mucRosterContent() const;
+    // Entry point for all outgoing MUC messages, including files, topics and reactions.
+    void sendMessage(Message &message);
 
     // reimplemented
     virtual TabbableWidget::State state() const;
     virtual int                   unreadMessageCount() const;
-    const QString &               getDisplayName() const;
+    int                           unreadIncomingCount() const;
+    bool                          hasUnreadIncoming() const;
+    const QString                &getDisplayName() const;
     virtual QString               desiredCaption() const;
     virtual void                  setVSplitterPosition(int log, int chat);
 
 protected:
     void setShortcuts();
+    void loadOlderMamMessages();
+    void loadMamRange(const MamHistorySource::Request &);
 
     // reimplemented
     void resizeEvent(QResizeEvent *e);
     void dragEnterEvent(QDragEnterEvent *);
     void dropEvent(QDropEvent *);
     void closeEvent(QCloseEvent *);
-    void mucInfoDialog(const QString &title, const QString &message, const Jid &actor, const QString &reason);
+    void mucInfoDialog(const QString &title, const QString &message, const MUCItem::Actor &actor,
+                       const QString &reason);
     void setStatusTabIcon(int status);
 
 signals:
     void aSend(Message &);
     void messagesRead(const Jid &);
+    void unreadStateChanged();
     void messageAppended(const QString &, QWidget *);
 
 public slots:
@@ -99,6 +146,7 @@ public slots:
 
     void optionsUpdate();
     void doBookmark();
+    void doBookmarkAt(const QPoint &globalPos);
 
 private slots:
     void openURL(const QString &);
@@ -118,8 +166,6 @@ private slots:
     void doShowInfo();
     void doClear();
     void doClearButton();
-    void copyMucJid();
-    void doRemoveBookmark();
     void buildMenu();
     void logSelectionChanged();
     void setConnecting();
@@ -139,25 +185,59 @@ private slots:
     void sendTemp(const QString &);
     void psButtonEnabled();
     void horizSplitterMoved();
+    void setUserListVisible(bool visible);
     void verticalSplitterMoved(int, int);
     void doMinimize();
     void avatarUpdated(const Jid &jid);
     void doContactContextMenu(const QString &nick);
+
+    void outgoingReactions(const QString &messageId, const QSet<QString> &reactions);
+    void sendMessageRetraction(const QString &messageId);
+    void sendModeratedRetraction(const QString &roomStanzaId);
+    bool canModerateMessages() const;
 
 public:
     class Private;
     friend class Private;
 
 private:
-    Private *        d;
+    Private         *d;
     Ui::GroupChatDlg ui_;
 
     bool lastWasEncrypted_ = false;
+    QPointer<XMPP::DiscoInfoTask> roomDiscoTask_;
+    bool canChangeTopic() const;
+    bool topicModeratorsOnly_ = false;
+    bool roomInfoKnown_ = false;
+    bool roomMembersOnly_ = false;
+    bool roomNonAnonymous_ = false;
+    QAction *encryptionAction_ = nullptr;
+    QMenu *encryptionMenu_ = nullptr;
+    QPointer<QObject> roomEncryptionScope_;
+    QStringList uncoveredRoomRecipients_;
+    QString activeRoomMethod_;
+
+    QPointer<XMPP::EncryptedSession> roomEncryptionSession_;
+    QMetaObject::Connection roomMembershipInvalidated_;
+    QMetaObject::Connection roomMethodUnregistered_;
+    QSet<XMPP::EncryptionJob *> pendingEncryptedMessages_;
+    QHash<QString, QElapsedTimer> pendingEchoTimers_;
+    void closeRoomEncryptionSession();
+    void cancelPendingEncryptedMessages();
+    QString roomEncryptionError(const QString &methodId) const;
+    void buildEncryptionMenu();
+    void invalidateRoomConfiguration();
+    void updateEncryptionAction();
+    void shareFiles(const QMimeData *data = nullptr);
+    void prepareEncryptedGroupchat(const Message &message, const QString &methodId, bool allowTrustPrompt);
+    void sendEncryptedGroupchat(const Message &message, const QString &methodId, const QList<Jid> &members,
+                                bool allowTrustPrompt);
 
     void doAlert();
-    void appendMessage(const Message &, bool);
+    void appendMessage(const Message &, bool, const MessageEvent::Ptr &delivery = {});
     void setLooks();
     void setToolbuttons();
+    void updateUserListButton();
 
     void mucKickMsgHelper(const QString &nick, const Status &s, const QString &nickJid, const QString &title,
                           const QString &youSimple, const QString &youBy, const QString &someoneSimple,
@@ -168,6 +248,9 @@ private:
     inline XMPP::Jid jidForNick(const QString &nick) const;
 
     void setMucSelfAvatar();
+    void updateIdentityVisibility();
+    void updateCounter();
+    void updateConfiguration();
 };
 
 #endif // GROUPCHATDLG_H

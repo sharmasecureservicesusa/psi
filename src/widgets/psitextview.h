@@ -21,28 +21,47 @@
 #define PSITEXTVIEW_H
 
 #include <QTextEdit>
+#include <functional>
 
 class QMimeData;
 class QTextCursor;
+class QTextBlock;
 class FileSharingDeviceOpener;
 
 class PsiTextView : public QTextEdit {
     Q_OBJECT
 public:
+    enum MediaProperty { GifPreviewPath = QTextFormat::UserProperty + 0x52, VideoLink, AudioLink, MediaSource };
+
     PsiTextView(QWidget *parent = nullptr);
     ~PsiTextView();
 
     // Reimplemented
     QMenu *createStandardContextMenu(const QPoint &position);
 
+    void setKeepAtBottom(bool v = true); // keep scrolls at bottom on resize
     bool atBottom();
 
+    void setRichText(const QString &text); // Full replacement through the same icon/media parsers.
+    // Shared XEP-0393 quotation treatment for native chat, legacy chat, and notifications.
+    void markQuotedLines();
+    void setQuoteColor(const QColor &color);
+    void setQuoteStylingEnabled(bool enabled) { quoteStylingEnabled_ = enabled; }
+    bool isQuotedBlock(const QTextBlock &block) const;
+    // Inside a preformatted XEP-0393 block, where a '>' is literal text.
+    bool isPreformattedAt(int position) const;
     virtual void appendText(const QString &text);
     virtual void insertText(const QString &text, QTextCursor &cursor);
+    QTextCursor  appendTextWithRange(const QString &text);
+    QTextCursor  insertTextWithRange(const QString &text, QTextCursor &cursor);
+    QTextCursor  insertTextFragmentWithRange(const QString &text, QTextCursor &cursor);
 
     QString getHtml() const;
     QString getPlainText() const;
     void    setMediaOpener(FileSharingDeviceOpener *opener);
+    void    setVideoOpenHandler(std::function<bool(const QUrl &, qint64, bool)>);
+    void    setVideoTransferHandler(
+        std::function<bool(const QUrl &, QWidget *, std::function<bool()>, bool)>);
 
 public slots:
     void scrollToBottom();
@@ -61,12 +80,15 @@ protected:
     void setPlainText(const QString &) { }
 
     // reimplemented
-    void       contextMenuEvent(QContextMenuEvent *e);
-    void       mouseMoveEvent(QMouseEvent *e);
-    void       mousePressEvent(QMouseEvent *e);
-    void       mouseReleaseEvent(QMouseEvent *e);
-    QMimeData *createMimeDataFromSelection() const;
-    void       resizeEvent(QResizeEvent *);
+    bool       viewportEvent(QEvent *event) override;
+    void       contextMenuEvent(QContextMenuEvent *e) override;
+    void       mouseMoveEvent(QMouseEvent *e) override;
+    void       mousePressEvent(QMouseEvent *e) override;
+    void       mouseReleaseEvent(QMouseEvent *e) override;
+    QMimeData *createMimeDataFromSelection() const override;
+    void       resizeEvent(QResizeEvent *) override;
+    void       paintEvent(QPaintEvent *event) override;
+    void       clearQuoteFormatting();
 
     QString getTextHelper(bool html) const;
 
@@ -74,6 +96,10 @@ protected:
 
 private:
     Private *d;
+    bool     hasQuotes_ = false;
+    bool     quoteStylingEnabled_ = true;
+    QColor   quoteColor_;
+    void applyQuoteColor();
     bool     isSelectedBlock();
 };
 

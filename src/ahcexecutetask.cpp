@@ -20,8 +20,8 @@
 #include "ahcexecutetask.h"
 
 #include "ahcformdlg.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "psiaccount.h"
-#include "xmpp_xmlcommon.h"
 
 using namespace XMPP;
 

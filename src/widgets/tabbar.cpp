@@ -24,7 +24,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
-//#include <QDebug>
+// #include <QDebug>
 #include <QDrag>
 #include <QLine>
 #include <QMimeData>
@@ -32,9 +32,31 @@
 #include <QPixmap>
 #include <QStyleOptionTab>
 #include <QStylePainter>
+#include <QTextBoundaryFinder>
 #include <memory>
 
-#define PINNED_CHARS 12
+// A doubled ampersand in a tab caption represents one visible character.
+static QString limitedTabLabel(QString text, int limit, bool pinned)
+{
+    if (text.size() <= limit)
+        return text;
+    text.replace(QStringLiteral("&&"), QStringLiteral("&"));
+    QTextBoundaryFinder boundaries(QTextBoundaryFinder::Grapheme, text);
+    qsizetype end = 0;
+    for (int i = 0; i < limit; ++i) {
+        const auto next = boundaries.toNextBoundary();
+        if (next < 0)
+            break;
+        end = next;
+    }
+    if (end < text.size()) {
+        if (!pinned && limit > 1)
+            text = text.left(boundaries.toPreviousBoundary()) + QChar(0x2026);
+        else
+            text.truncate(end);
+    }
+    return text.replace(QStringLiteral("&"), QStringLiteral("&&"));
+}
 
 class CloseButton : public QAbstractButton {
     Q_OBJECT
@@ -44,9 +66,13 @@ public:
 
     QSize        sizeHint() const;
     inline QSize minimumSizeHint() const { return sizeHint(); }
-    void         enterEvent(QEvent *event);
-    void         leaveEvent(QEvent *event);
-    void         paintEvent(QPaintEvent *event);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    void enterEvent(QEvent *e);
+#else
+    void enterEvent(QEnterEvent *e);
+#endif
+    void leaveEvent(QEvent *event);
+    void paintEvent(QPaintEvent *event);
 };
 
 struct RowSf {
@@ -68,7 +94,7 @@ public:
     void  balanseCloseButtons();
     bool  indexAtBottom(int index) const;
 
-    TabBar *                 q;
+    TabBar                  *q;
     QVector<QStyleOptionTab> hackedTabs;
     QVector<CloseButton *>   closeButtons;
     bool                     tabsClosable;
@@ -80,6 +106,8 @@ public:
     int                      dragHoverTab;
     QPoint                   mousePressPoint;
     int                      pinnedTabs;
+    int                      pinnedWidth = 16;
+    int                      normalLimit = 40;
     bool                     update;
     bool                     stopRecursive;
     bool                     indexAlwaysAtBottom;
@@ -138,7 +166,7 @@ LayoutSf possibleLayouts2(const QList<int> &tabs, int barWidth, int rows, double
         pLayout += rows;
     }
 
-    int *  pGoodLayout = nullptr;
+    int   *pGoodLayout = nullptr;
     double minDSf      = 10000.; // Just huge number
 
     for (pPrevLayout = &layouts[0]; pPrevLayout < pLayout; pPrevLayout += rows) {
@@ -276,12 +304,11 @@ void TabBar::Private::layoutTabs()
             }
         }
 
+        const bool pinned = i < pinnedTabs;
+        tab.text = limitedTabLabel(tab.text, pinned ? pinnedWidth : normalLimit, pinned);
         tab.rect.setSize(tabSizeHint(tab));
-        // Make pinned tab if need
-        if (i < pinnedTabs) {
-            tab.text = tab.text.left(tab.text.leftRef(PINNED_CHARS).contains("&") ? (PINNED_CHARS + 1) : PINNED_CHARS);
+        if (pinned)
             tab.rect.setWidth(pinnedTabWidth);
-        }
         hackedTabs << tab;
     }
 
@@ -291,10 +318,9 @@ void TabBar::Private::layoutTabs()
 
     int firstNormalTab = pinnedInRow * pinnedRows;
     // Not enough space for normal tab in row with pinned tabs
-    if (pinnedTabs == hackedTabs.size()
-        || (pinnedTabs
-            && (barWidth - pinnedTabWidth * (pinnedTabs - pinnedRows * pinnedInRow)
-                < hackedTabs.at(pinnedTabs).rect.width()))) {
+    if (firstNormalTab < pinnedTabs
+        && (pinnedTabs == hackedTabs.size()
+            || barWidth - pinnedTabWidth * (pinnedTabs - firstNormalTab) < hackedTabs.at(pinnedTabs).rect.width())) {
 
         pinnedRows++;
         firstNormalTab = pinnedTabs;
@@ -313,12 +339,12 @@ void TabBar::Private::layoutTabs()
         normalRows = rows - pinnedRows;
     }
 
-    double   sf = static_cast<double>(barWidth * normalRows) / tabsWidthHint;
+    double   sf = tabsWidthHint ? static_cast<double>(barWidth * normalRows) / tabsWidthHint : 1.0;
     LayoutSf layout;
     if (rows == 1 || hackedTabs.size() == 1) {
         // Only one row in bar
-        rows       = 1;
-        normalRows = 1;
+        rows = 1;
+        // normalRows = 1;
         layout << RowSf();
         layout[0].number = 0;
         layout[0].sf     = qMin(1.5, sf);
@@ -411,7 +437,7 @@ void TabBar::Private::layoutTabs()
         }
     }
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     if (rows == 1) {
         int offset = (barWidth - hackedTabs.last().rect.right()) / 2;
         for (int i = 0; i < hackedTabs.size(); ++i)
@@ -435,7 +461,7 @@ int TabBar::Private::pinnedTabWidthHint() const
     q->initStyleOption(&opt, 0);
     opt.leftButtonSize  = QSize();
     opt.rightButtonSize = QSize();
-    opt.text            = QString(PINNED_CHARS, 'X');
+    opt.text            = QString(pinnedWidth, QLatin1Char('X'));
     QSize iconSize      = opt.iconSize;
     int   hframe        = q->style()->pixelMetric(QStyle::PM_TabBarTabHSpace, &opt, q);
     int   vframe        = q->style()->pixelMetric(QStyle::PM_TabBarTabVSpace, &opt, q);
@@ -520,7 +546,14 @@ void TabBar::Private::balanseCloseButtons()
         }
 
         while (closeButtons.size() > q->count()) {
-            closeButtons.takeLast()->deleteLater();
+            // deleteLater() keeps the button alive until the event loop runs.
+            // An old mouse release may otherwise emit clicked() after the
+            // button has stopped representing a tab (indexOf returns -1).
+            auto *old = closeButtons.takeLast();
+            old->setEnabled(false);
+            old->hide();
+            QObject::disconnect(old, &CloseButton::clicked, q, &TabBar::closeTab);
+            old->deleteLater();
         }
 
         for (int i = 0; i < pinnedTabs && i < closeButtons.size(); ++i) {
@@ -573,6 +606,20 @@ void TabBar::layoutTabs()
         }
     }
     update();
+}
+
+void TabBar::setMultiRowWidths(int pinnedWidth, int normalLimit)
+{
+    pinnedWidth = qBound(1, pinnedWidth, 256);
+    normalLimit = qBound(1, normalLimit, 256);
+    if (d->pinnedWidth == pinnedWidth && d->normalLimit == normalLimit)
+        return;
+    d->pinnedWidth = pinnedWidth;
+    d->normalLimit = normalLimit;
+    if (d->multiRow) {
+        layoutTabs();
+        updateGeometry();
+    }
 }
 
 void TabBar::setMultiRow(bool b)
@@ -777,6 +824,15 @@ void TabBar::setCurrentIndexAlwaysAtBottom(bool b)
 
 bool TabBar::currentIndexAlwaysAtBottom() const { return d->indexAlwaysAtBottom; }
 
+void TabBar::changeEvent(QEvent *event)
+{
+    QTabBar::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange
+        || event->type() == QEvent::FontChange) {
+        layoutTabs();
+    }
+}
+
 QSize TabBar::minimumSizeHint() const { return { 0, sizeHint().height() }; }
 
 QSize TabBar::sizeHint() const
@@ -838,7 +894,7 @@ static void initStyleBaseOption(QStyleOptionTabBarBase *optTabBase, QTabBar *tab
     tabOverlap.shape   = tabbar->shape();
     int      overlap   = tabbar->style()->pixelMetric(QStyle::PM_TabBarBaseOverlap, &tabOverlap, tabbar);
     QWidget *theParent = tabbar->parentWidget();
-    optTabBase->init(tabbar);
+    optTabBase->initFrom(tabbar);
     optTabBase->shape        = tabbar->shape();
     optTabBase->documentMode = tabbar->documentMode();
     if (theParent && overlap > 0) {
@@ -903,16 +959,16 @@ void TabBar::paintEvent(QPaintEvent *event)
         rowHeight = tabs[0].rect.height();
     }
 
-    // There is some problems when tabs are painted not in first row.
-    // Draw on a pixmap like a painting in the first row. Then move image
-    // to real TabBar widget.
-    QPixmap pixmap(width(), rowHeight);
-    pixmap.fill(Qt::transparent);
-    QStylePainter pp(&pixmap, this);
-    bool          drawSelected = false;
-    QPixmap       pinPixmap    = IconsetFactory::iconPixmap("psi/pin", fontInfo().pixelSize() * EqTextIconK + .5);
+    bool    drawSelected = false;
+    QPixmap pinPixmap    = IconsetFactory::iconPixmap("psi/pin", fontInfo().pixelSize() * EqTextIconK + .5);
     for (int i = 0; i < tabs.size(); i++) {
         QStyleOptionTab tab = tabs[i];
+        if (tab.position == QStyleOptionTab::Beginning || tab.position == QStyleOptionTab::OnlyOneTab) {
+            // Keep first-row coordinates for styles such as Breeze, but paint at the widget's native resolution.
+            p.save();
+            p.translate(0, tab.rect.top());
+            p.setClipRect(0, 0, width(), rowHeight, Qt::IntersectClip);
+        }
         if (i != selected) {
             if (i == d->hoverTab)
                 tab.state |= QStyle::State_MouseOver;
@@ -922,10 +978,9 @@ void TabBar::paintEvent(QPaintEvent *event)
             else
                 tab.rect.moveTop(0);
 
-            // Just dd.drawControl works incorrect with KDE5 breeze style
-            pp.style()->drawControl(QStyle::CE_TabBarTab, &tab, &pp);
+            p.style()->drawControl(QStyle::CE_TabBarTab, &tab, &p);
             if (i < d->pinnedTabs) {
-                pp.drawPixmap(tab.rect.topRight() - QPoint(pinPixmap.width(), -3), pinPixmap);
+                p.drawPixmap(tab.rect.topRight() - QPoint(pinPixmap.width(), -3), pinPixmap);
             }
         } else {
             drawSelected = true;
@@ -943,30 +998,28 @@ void TabBar::paintEvent(QPaintEvent *event)
                 // Draw tab shape
                 // Use red color as tab frame
                 QPalette oldPalette = tab.palette;
-                tab.palette.setColor(QPalette::Foreground, Qt::red);
+                tab.palette.setColor(QPalette::WindowText, Qt::red);
                 tab.palette.setColor(QPalette::Light, Qt::red);
                 tab.palette.setColor(QPalette::Dark, Qt::red);
-                pp.drawControl(QStyle::CE_TabBarTabShape, tab);
+                p.drawControl(QStyle::CE_TabBarTabShape, tab);
                 tab.palette = oldPalette;
 
                 // Use bold font for current tab
-                QFont f = pp.font();
+                QFont f = p.font();
                 f.setBold(true);
-                pp.save();
-                pp.setFont(f);
-                pp.drawControl(QStyle::CE_TabBarTabLabel, tab);
-                pp.restore();
+                p.save();
+                p.setFont(f);
+                p.drawControl(QStyle::CE_TabBarTabLabel, tab);
+                p.restore();
 
                 if (selected < d->pinnedTabs) {
-                    pp.drawPixmap(tab.rect.topRight() - QPoint(pinPixmap.width(), -3), pinPixmap);
+                    p.drawPixmap(tab.rect.topRight() - QPoint(pinPixmap.width(), -3), pinPixmap);
                 }
 
                 drawSelected = false;
             }
 
-            QRect rect(0, tabs.at(i).rect.top(), width(), rowHeight);
-            p.drawItemPixmap(rect, Qt::AlignCenter, pixmap);
-            pixmap.fill(Qt::transparent);
+            p.restore();
         }
     }
 
@@ -1069,7 +1122,9 @@ void TabBar::mouseMoveEvent(QMouseEvent *event)
         }
         if (d->dragTab > -1) {
             QStyleOptionTab tab = d->hackedTabs[d->dragTab];
-            QPixmap         pixmap(tab.rect.size());
+            const qreal     dpr = devicePixelRatioF();
+            QPixmap         pixmap(tab.rect.size() * dpr);
+            pixmap.setDevicePixelRatio(dpr);
             tab.rect.moveTo(0, 0);
             tab.state = QStyle::State_Active | QStyle::State_Enabled | QStyle::State_Selected;
             pixmap.fill(Qt::transparent);
@@ -1078,6 +1133,7 @@ void TabBar::mouseMoveEvent(QMouseEvent *event)
             f.setBold(true);
             pp.setFont(f);
             pp.style()->drawControl(QStyle::CE_TabBarTab, &tab, &pp);
+            pp.end();
 
             QDrag *drag = new QDrag(this);
             drag->setMimeData(new QMimeData);
@@ -1103,20 +1159,25 @@ void TabBar::mouseMoveEvent(QMouseEvent *event)
 
 void TabBar::dragMoveEvent(QDragMoveEvent *event)
 {
-    int newDragHoverTab    = tabAt(event->pos());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    auto eventPos = event->pos();
+#else
+    auto eventPos = event->position().toPoint();
+#endif
+    int newDragHoverTab    = tabAt(eventPos);
     int newDragInsertIndex = newDragHoverTab;
 
     // Try to guess that need to insert in the end
     if (newDragHoverTab == -1) {
         QPoint p = d->hackedTabs.last().rect.topRight();
-        if (event->pos().x() > p.x() && event->pos().y() > p.y()) {
+        if (eventPos.x() > p.x() && eventPos.y() > p.y()) {
             newDragHoverTab    = d->hackedTabs.size() - 1;
             newDragInsertIndex = newDragHoverTab;
         }
     }
 
     if (newDragInsertIndex > -1) {
-        int x = event->pos().x() - d->hackedTabs[newDragInsertIndex].rect.left();
+        int x = eventPos.x() - d->hackedTabs[newDragInsertIndex].rect.left();
         if (x * 2 > d->hackedTabs[newDragInsertIndex].rect.width())
             newDragInsertIndex++;
     }
@@ -1201,9 +1262,13 @@ void TabBar::tabRemoved(int index)
 
 void TabBar::closeTab()
 {
-    CloseButton *cb    = qobject_cast<CloseButton *>(sender());
-    int          index = d->closeButtons.indexOf(cb);
-    emit         tabCloseRequested(index);
+    auto *cb = qobject_cast<CloseButton *>(sender());
+    const int index = d->closeButtons.indexOf(cb);
+    // A close button scheduled for deleteLater() may still receive a mouse
+    // release after a tab was removed during a busy UI event loop.
+    if (!cb || index < 0 || index >= count() || !d->tabsClosable || index < d->pinnedTabs)
+        return;
+    emit tabCloseRequested(index);
 }
 
 CloseButton::CloseButton(QWidget *parent) : QAbstractButton(parent)
@@ -1222,7 +1287,11 @@ QSize CloseButton::sizeHint() const
     return { width, height };
 }
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 void CloseButton::enterEvent(QEvent *event)
+#else
+void CloseButton::enterEvent(QEnterEvent *event)
+#endif
 {
     if (isEnabled())
         update();
@@ -1240,7 +1309,7 @@ void CloseButton::paintEvent(QPaintEvent *)
 {
     QPainter     p(this);
     QStyleOption opt;
-    opt.init(this);
+    opt.initFrom(this);
     opt.state |= QStyle::State_AutoRaise;
     if (isEnabled() && underMouse() && !isChecked() && !isDown())
         opt.state |= QStyle::State_Raised;

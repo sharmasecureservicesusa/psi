@@ -38,7 +38,8 @@ bool OptionsTreeWriter::write(QIODevice *device)
 
 void OptionsTreeWriter::writeTree(const VariantTree *tree)
 {
-    for (const QString &node : tree->trees_.keys()) {
+    const auto &nodes = tree->trees_.keys();
+    for (const QString &node : nodes) {
         Q_ASSERT(!node.isEmpty());
         writeStartElement(node);
         if (tree->comments_.contains(node))
@@ -48,7 +49,8 @@ void OptionsTreeWriter::writeTree(const VariantTree *tree)
         writeEndElement();
     }
 
-    for (const QString &child : tree->values_.keys()) {
+    const auto &children = tree->values_.keys();
+    for (const QString &child : children) {
         Q_ASSERT(!child.isEmpty());
         writeStartElement(child);
         if (tree->comments_.contains(child))
@@ -58,7 +60,8 @@ void OptionsTreeWriter::writeTree(const VariantTree *tree)
         writeEndElement();
     }
 
-    for (const QString &unknown : tree->unknowns2_.keys()) {
+    const auto &unknowns = tree->unknowns2_.keys();
+    for (const QString &unknown : unknowns) {
         writeUnknown(tree->unknowns2_[unknown]);
     }
 }
@@ -66,29 +69,55 @@ void OptionsTreeWriter::writeTree(const VariantTree *tree)
 void OptionsTreeWriter::writeVariant(const QVariant &variant)
 {
     writeAttribute("type", variant.typeName());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     if (variant.type() == QVariant::StringList) {
-        for (const QString &s : variant.toStringList()) {
+#else
+    if (variant.typeId() == QMetaType::QStringList) {
+#endif
+        const auto &sList = variant.toStringList();
+        for (const QString &s : sList) {
             writeStartElement("item");
             writeCharacters(s);
             writeEndElement();
         }
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     } else if (variant.type() == QVariant::List) {
-        for (QVariant v : variant.toList()) {
+#else
+    } else if (variant.typeId() == QMetaType::QVariantList) {
+#endif
+        const auto &variants = variant.toList();
+        for (const QVariant &v : variants) {
             writeStartElement("item");
             writeVariant(v);
             writeEndElement();
         }
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     } else if (variant.type() == QVariant::Size) {
+#else
+    } else if (variant.typeId() == QMetaType::QSize) {
+#endif
         writeTextElement("width", QString::number(variant.toSize().width()));
         writeTextElement("height", QString::number(variant.toSize().height()));
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     } else if (variant.type() == QVariant::Rect) {
+#else
+    } else if (variant.typeId() == QMetaType::QRect) {
+#endif
         writeTextElement("x", QString::number(variant.toRect().x()));
         writeTextElement("y", QString::number(variant.toRect().y()));
         writeTextElement("width", QString::number(variant.toRect().width()));
         writeTextElement("height", QString::number(variant.toRect().height()));
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     } else if (variant.type() == QVariant::ByteArray) {
+#else
+    } else if (variant.typeId() == QMetaType::QByteArray) {
+#endif
         writeCharacters(variant.toByteArray().toBase64());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     } else if (variant.type() == QVariant::KeySequence) {
+#else
+    } else if (variant.typeId() == QMetaType::QKeySequence) {
+#endif
         QKeySequence k = variant.value<QKeySequence>();
         writeCharacters(k.toString());
     } else {
@@ -117,7 +146,8 @@ void OptionsTreeWriter::readUnknownTree(QXmlStreamReader *reader)
 {
     Q_ASSERT(reader->isStartElement());
     writeStartElement(reader->name().toString());
-    for (QXmlStreamAttribute attr : reader->attributes()) {
+    const auto &attrs = reader->attributes();
+    for (const QXmlStreamAttribute &attr : attrs) {
         writeAttribute(attr.name().toString(), attr.value().toString());
     }
 

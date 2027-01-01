@@ -20,8 +20,8 @@
 #ifndef LASTACTIVITYTASK_H
 #define LASTACTIVITYTASK_H
 
-#include "xmpp_jid.h"
-#include "xmpp_task.h"
+#include "iris/xmpp_jid.h"
+#include "iris/xmpp_task.h"
 
 #include <QDateTime>
 #include <QDomElement>
@@ -35,7 +35,7 @@ public:
     bool             take(const QDomElement &);
     const XMPP::Jid &jid() const;
 
-    const QString &  status() const;
+    const QString   &status() const;
     const QDateTime &time() const;
 
 private:

@@ -36,7 +36,7 @@ QWidget *OptionsTabRosterMain::widget()
     d->ck_showMenubar->setToolTip(tr("Shows the menubar in the application window."));
 
     connect(d->ck_showClientIcons, SIGNAL(toggled(bool)), d->cb_showAllClientIcons, SLOT(setEnabled(bool)));
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     d->ck_alwaysOnTop->hide();
     d->ck_showMenubar->hide();
 #endif
@@ -54,9 +54,9 @@ void OptionsTabRosterMain::applyOptions()
     PsiOptions::instance()->setOption("options.ui.contactlist.always-on-top", d->ck_alwaysOnTop->isChecked());
     PsiOptions::instance()->setOption("options.ui.contactlist.automatically-resize-roster",
                                       d->ck_autoRosterSize->isChecked());
+    PsiOptions::instance()->setOption("options.ui.contactlist.pending-events-first", d->ck_pendingFirst->isChecked());
     PsiOptions::instance()->setOption("options.ui.contactlist.use-left-click", d->ck_useleft->isChecked());
     PsiOptions::instance()->setOption("options.ui.contactlist.show-menubar", d->ck_showMenubar->isChecked());
-    PsiOptions::instance()->setOption("options.ui.contactlist.disable-scrollbar", d->ck_disableScrollbar->isChecked());
     PsiOptions::instance()->setOption("options.ui.contactlist.show-avatar-frame", d->ck_roster_avatar->isChecked());
     PsiOptions::instance()->setOption("options.contactlist.autohide-interval", d->sb_hideInterval->value());
 
@@ -91,11 +91,10 @@ void OptionsTabRosterMain::restoreOptions()
     d->ck_alwaysOnTop->setChecked(PsiOptions::instance()->getOption("options.ui.contactlist.always-on-top").toBool());
     d->ck_autoRosterSize->setChecked(
         PsiOptions::instance()->getOption("options.ui.contactlist.automatically-resize-roster").toBool());
+    d->ck_pendingFirst->setChecked(PsiOptions::instance()->getOption("options.ui.contactlist.pending-events-first").toBool());
     d->ck_useleft->setChecked(PsiOptions::instance()->getOption("options.ui.contactlist.use-left-click").toBool());
     d->ck_useleft->setVisible(false);
     d->ck_showMenubar->setChecked(PsiOptions::instance()->getOption("options.ui.contactlist.show-menubar").toBool());
-    d->ck_disableScrollbar->setChecked(
-        PsiOptions::instance()->getOption("options.ui.contactlist.disable-scrollbar").toBool());
     d->ck_roster_avatar->setChecked(
         PsiOptions::instance()->getOption("options.ui.contactlist.show-avatar-frame").toBool());
     d->sb_hideInterval->setValue(PsiOptions::instance()->getOption("options.contactlist.autohide-interval").toInt());

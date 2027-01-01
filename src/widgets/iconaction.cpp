@@ -42,7 +42,7 @@ class IconAction::Private : public QObject {
     Q_OBJECT
 public:
     QList<IconToolButton *> buttons;
-    PsiIcon *               icon;
+    PsiIcon                *icon;
 #ifdef WIDGET_PLUGIN
     QString iconName;
 #endif
@@ -57,7 +57,7 @@ public:
         if (parent && parent->isWidgetType())
             static_cast<QWidget *>(parent)->addAction(action);
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
         action->setIconVisibleInMenu(false);
 #endif
     }
@@ -88,8 +88,7 @@ IconAction::IconAction(QObject *parent, const QString &name) : QAction(parent)
 }
 
 IconAction::IconAction(const QString &statusTip, const QString &icon, const QString &text, QKeySequence accel,
-                       QObject *parent, const QString &name, bool checkable) :
-    QAction(text, parent)
+                       QObject *parent, const QString &name, bool checkable) : QAction(text, parent)
 {
     d = new Private(this, parent);
     d->init(name, statusTip, accel, checkable);
@@ -98,8 +97,7 @@ IconAction::IconAction(const QString &statusTip, const QString &icon, const QStr
 }
 
 IconAction::IconAction(const QString &statusTip, const QString &icon, const QString &text, QList<QKeySequence> accel,
-                       QObject *parent, const QString &name, bool checkable) :
-    QAction(text, parent)
+                       QObject *parent, const QString &name, bool checkable) : QAction(text, parent)
 {
     d = new Private(this, parent);
     d->init(name, statusTip, QKeySequence(), checkable);
@@ -109,16 +107,14 @@ IconAction::IconAction(const QString &statusTip, const QString &icon, const QStr
 }
 
 IconAction::IconAction(const QString &statusTip, const QString &text, QKeySequence accel, QObject *parent,
-                       const QString &name, bool checkable) :
-    QAction(text, parent)
+                       const QString &name, bool checkable) : QAction(text, parent)
 {
     d = new Private(this, parent);
     d->init(name, statusTip, accel, checkable);
 }
 
 IconAction::IconAction(const QString &statusTip, const QString &text, QList<QKeySequence> accel, QObject *parent,
-                       const QString &name, bool checkable) :
-    QAction(text, parent)
+                       const QString &name, bool checkable) : QAction(text, parent)
 {
     d = new Private(this, parent);
     d->init(name, statusTip, QKeySequence(), checkable);
@@ -172,7 +168,7 @@ void IconAction::setPsiIcon(const PsiIcon *i)
 
     QAction::setIcon(is);
 
-    for (IconToolButton *btn : d->buttons)
+    for (IconToolButton *btn : std::as_const(d->buttons))
         btn->setPsiIcon(d->icon);
 #endif
 }
@@ -255,7 +251,7 @@ void IconAction::objectDestroyed()
 void IconAction::setChecked(bool b)
 {
     QAction::setChecked(b);
-    for (IconToolButton *btn : d->buttons)
+    for (IconToolButton *btn : std::as_const(d->buttons))
         btn->setChecked(b);
 }
 
@@ -264,14 +260,14 @@ void IconAction::toolButtonToggled(bool b) { setChecked(b); }
 void IconAction::setEnabled(bool e)
 {
     QAction::setEnabled(e);
-    for (IconToolButton *btn : d->buttons)
+    for (IconToolButton *btn : std::as_const(d->buttons))
         btn->setEnabled(e);
 }
 
 void IconAction::setText(const QString &t)
 {
     QAction::setText(t);
-    for (IconToolButton *btn : d->buttons)
+    for (IconToolButton *btn : std::as_const(d->buttons))
         btn->setText(t);
 }
 
@@ -295,7 +291,7 @@ void IconAction::doSetMenu(QMenu *p)
 {
     QAction::setMenu(p);
 
-    for (IconToolButton *btn : d->buttons) {
+    for (IconToolButton *btn : std::as_const(d->buttons)) {
         btn->setMenu(nullptr);
 
         if (menu())
@@ -307,7 +303,7 @@ void IconAction::setIcon(const QIcon &ic)
 {
     QAction::setIcon(ic);
 
-    for (IconToolButton *btn : d->buttons)
+    for (IconToolButton *btn : std::as_const(d->buttons))
         btn->setIcon(ic);
 }
 
@@ -315,7 +311,7 @@ void IconAction::setVisible(bool b)
 {
     QAction::setVisible(b);
 
-    for (IconToolButton *btn : d->buttons) {
+    for (IconToolButton *btn : std::as_const(d->buttons)) {
         if (b)
             btn->show();
         else
@@ -371,7 +367,7 @@ public:
     explicit Private(IconActionGroup *_group) { group = _group; }
 
     IconActionGroup *group = nullptr;
-    QMenu *          popup = nullptr;
+    QMenu           *popup = nullptr;
 
     bool exclusive    = false;
     bool usesDropDown = false;
@@ -393,7 +389,7 @@ void IconActionGroup::Private::updatePopup()
     popup->clear();
 
     QList<QAction *> list = group->findChildren<QAction *>();
-    for (QAction *action : list) {
+    for (QAction *action : std::as_const(list)) {
         if (!group->psiIcon() && action->inherits("IconAction"))
             group->setIcon(static_cast<IconAction *>(action)->icon());
 
@@ -450,7 +446,7 @@ bool IconActionGroup::addTo(QWidget *w)
         QMenu *popup = static_cast<QMenu *>(w);
 
         QList<QAction *> list = findChildren<QAction *>();
-        for (QAction *action : list)
+        for (QAction *action : std::as_const(list))
             popup->addAction(action);
 
         return true;

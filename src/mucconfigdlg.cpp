@@ -20,13 +20,13 @@
 #include "mucconfigdlg.h"
 
 #include "infodlg.h"
+#include "iris/xmpp_vcard4.h"
 #include "mucaffiliationsmodel.h"
 #include "mucaffiliationsproxymodel.h"
 #include "mucmanager.h"
 #include "psiaccount.h"
 #include "vcardfactory.h"
 #include "xdata_widget.h"
-#include "xmpp_vcard.h"
 
 #include <QInputDialog>
 #include <QMap>
@@ -36,14 +36,15 @@
 
 using namespace XMPP;
 
-MUCConfigDlg::MUCConfigDlg(MUCManager *manager, QWidget *parent) : QDialog(parent), manager_(manager)
+MUCConfigDlg::MUCConfigDlg(PsiAccount *account, MUCManager *manager, QWidget *parent) :
+    QDialog(parent), account_(account), manager_(manager)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     ui_.setupUi(this);
     setModal(false);
 
     QVBoxLayout *data_layout = new QVBoxLayout(ui_.pg_general_data);
-    data_layout->setMargin(0);
+    data_layout->setContentsMargins(0, 0, 0, 0);
 
     data_container_ = new QScrollArea(ui_.pg_general_data);
     data_layout->addWidget(data_container_);
@@ -158,8 +159,8 @@ void MUCConfigDlg::refreshVcard()
     if (!ui_.tab_vcard->layout()) {
         QVBoxLayout *layout = new QVBoxLayout;
 
-        const VCard vcard = VCardFactory::instance()->vcard(manager_->room());
-        vcard_            = new InfoWidget(InfoWidget::MucAdm, manager_->room(), vcard, manager_->account());
+        const auto vcard = VCardFactory::instance()->vcard(manager_->room());
+        vcard_           = new InfoWidget(InfoWidget::MucAdm, manager_->room(), vcard, account_);
         layout->addWidget(vcard_);
         ui_.tab_vcard->setLayout(layout);
         connect(vcard_, SIGNAL(busy()), ui_.busy, SLOT(start()));
@@ -223,11 +224,19 @@ void MUCConfigDlg::apply()
 
 void MUCConfigDlg::destroy()
 {
-    int i = QMessageBox::warning(this, tr("Destroy room"),
-                                 tr("Are you absolutely certain you want to destroy this room?"), tr("Yes"), tr("No"));
-    if (i == 0) {
+    auto *confirmation = new QMessageBox(QMessageBox::Warning, tr("Destroy room"),
+                                         tr("Are you absolutely certain you want to destroy this room?"),
+                                         QMessageBox::Yes | QMessageBox::No, this);
+    confirmation->setAttribute(Qt::WA_DeleteOnClose);
+    confirmation->setDefaultButton(QMessageBox::No);
+    connect(confirmation, &QMessageBox::buttonClicked, this, [this, confirmation](QAbstractButton *button) {
+        if (confirmation->standardButton(button) != QMessageBox::Yes || affiliation_ != MUCItem::Owner)
+            return;
+        ui_.pb_destroy->setEnabled(false);
+        ui_.busy->start();
         manager_->destroy();
-    }
+    });
+    confirmation->open();
 }
 
 void MUCConfigDlg::currentTabChanged(int)
@@ -249,7 +258,7 @@ void MUCConfigDlg::getConfiguration_success(const XData &d)
     if (affiliation_ == MUCItem::Owner) {
         ui_.busy->stop();
         delete data_;
-        data_ = new XDataWidget(manager_->account()->psi(), ui_.pg_general_data, manager_->client(), manager_->room());
+        data_ = new XDataWidget(account_->psi(), ui_.pg_general_data, manager_->client(), manager_->room());
         data_->setForm(d, false);
         data_container_->setWidget(data_);
         data_container_->updateGeometry();
@@ -343,6 +352,7 @@ void MUCConfigDlg::destroy_success()
 
 void MUCConfigDlg::destroy_error(int, const QString &)
 {
+    ui_.pb_destroy->setEnabled(true);
     if (ui_.tabs->currentWidget() == ui_.tab_general) {
         ui_.busy->stop();
         QMessageBox::critical(this, tr("Error"), tr("There was an error destroying the room."));

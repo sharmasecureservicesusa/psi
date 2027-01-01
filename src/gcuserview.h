@@ -21,7 +21,7 @@
 #ifndef GCUSERVIEW_H
 #define GCUSERVIEW_H
 
-#include "xmpp_status.h"
+#include "iris/xmpp_status.h"
 
 #include <QAbstractItemModel>
 #include <QTreeView>
@@ -52,7 +52,6 @@ public:
         typedef QSharedPointer<MUCContact> Ptr;
         QString                            name;
         Status                             status;
-        QPixmap                            avatar;
     };
 
     GCUserModel(PsiAccount *account, const Jid selfJid, QObject *parent);
@@ -71,7 +70,7 @@ public:
     // reimplemented
     QModelIndex     index(int row, int column, const QModelIndex &parent = QModelIndex()) const;
     QVariant        data(const QModelIndex &index, int role = Qt::DisplayRole) const;
-    QMimeData *     mimeData(const QModelIndexList &indexes) const;
+    QMimeData      *mimeData(const QModelIndexList &indexes) const;
     Qt::DropActions supportedDragActions() const;
     QModelIndex     parent(const QModelIndex &child) const;
     int             rowCount(const QModelIndex &parent) const;
@@ -88,7 +87,7 @@ private:
 private:
     QList<MUCContact::Ptr> contacts[LastGroupRole]; // splitted into groups
 
-    PsiAccount *    _account;
+    PsiAccount     *_account;
     Jid             _selfJid;
     QString         _selfNick;
     MUCContact::Ptr _selfContact;
@@ -101,12 +100,15 @@ public:
     ~GCUserView();
 
     void setLooks();
+    QStringList visibleNicks() const;
 
 protected:
+    void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event);
     void contextMenuEvent(QContextMenuEvent *cm);
 
 signals:
+    void visibleRowsPainted();
     void action(const QString &nick, const Status &, int actionType);
     void insertNick(const QString &nick);
     void contextMenuRequested(const QString &nick);

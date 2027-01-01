@@ -3,8 +3,11 @@
 #include "accountlabel.h"
 #include "accountscombobox.h"
 #include "busywidget.h"
-#include "filetransfer.h"
 #include "fileutil.h"
+#include "iris/filetransfer.h"
+#include "iris/s5b.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
 #include "jidutil.h"
 #include "psiaccount.h"
 #include "psicon.h"
@@ -13,10 +16,8 @@
 #include "psioptions.h"
 #include "psitextview.h"
 #include "psitooltip.h"
-#include "s5b.h"
 #include "textutil.h"
 #include "userlist.h"
-#include "xmpp_tasks.h"
 
 #include <QBuffer>
 #include <QDesktopServices>
@@ -94,7 +95,7 @@ static bool active_file_check(const QString &s)
 //----------------------------------------------------------------------------
 class FileTransferHandler::Private {
 public:
-    PsiAccount *  pa;
+    PsiAccount   *pa;
     FileTransfer *ft;
     BSConnection *c;
     Jid           peer;
@@ -236,25 +237,25 @@ void FileTransferHandler::accept(const QString &saveName, const QString &fileNam
     d->ft->accept(offset);
 }
 
-void FileTransferHandler::s5b_proxyQuery() { statusMessage(tr("Querying proxy...")); }
+void FileTransferHandler::s5b_proxyQuery() { emit statusMessage(tr("Querying proxy...")); }
 
 void FileTransferHandler::s5b_proxyResult(bool b)
 {
     if (b)
-        statusMessage(tr("Proxy query successful."));
+        emit statusMessage(tr("Proxy query successful."));
     else
-        statusMessage(tr("Proxy query failed!"));
+        emit statusMessage(tr("Proxy query failed!"));
 }
 
-void FileTransferHandler::s5b_requesting() { statusMessage(tr("Requesting data transfer channel...")); }
+void FileTransferHandler::s5b_requesting() { emit statusMessage(tr("Requesting data transfer channel...")); }
 
-void FileTransferHandler::s5b_accepted() { statusMessage(tr("Peer accepted request.")); }
+void FileTransferHandler::s5b_accepted() { emit statusMessage(tr("Peer accepted request.")); }
 
-void FileTransferHandler::s5b_tryingHosts(const StreamHostList &) { statusMessage(tr("Connecting to peer...")); }
+void FileTransferHandler::s5b_tryingHosts(const StreamHostList &) { emit statusMessage(tr("Connecting to peer...")); }
 
-void FileTransferHandler::s5b_proxyConnect() { statusMessage(tr("Connecting to proxy...")); }
+void FileTransferHandler::s5b_proxyConnect() { emit statusMessage(tr("Connecting to proxy...")); }
 
-void FileTransferHandler::s5b_waitingForActivation() { statusMessage(tr("Waiting for peer activation...")); }
+void FileTransferHandler::s5b_waitingForActivation() { emit statusMessage(tr("Waiting for peer activation...")); }
 
 void FileTransferHandler::ft_accepted()
 {
@@ -274,9 +275,9 @@ void FileTransferHandler::ft_accepted()
     }
 
     if (d->sending)
-        accepted();
+        emit accepted();
     else
-        statusMessage(QString());
+        emit statusMessage(QString());
 }
 
 void FileTransferHandler::ft_connected()
@@ -297,7 +298,7 @@ void FileTransferHandler::ft_connected()
         if (!ok) {
             delete d->ft;
             d->ft = nullptr;
-            error(ErrFile, 0, d->f.errorString());
+            emit error(ErrFile, 0, d->f.errorString());
             return;
         }
 
@@ -322,7 +323,7 @@ void FileTransferHandler::ft_connected()
         if (!ok) {
             delete d->ft;
             d->ft = nullptr;
-            error(ErrFile, 0, d->f.errorString());
+            emit error(ErrFile, 0, d->f.errorString());
             return;
         }
 
@@ -346,7 +347,7 @@ void FileTransferHandler::ft_readyRead(const QByteArray &a)
             d->f.close();
             delete d->ft;
             d->ft = nullptr;
-            error(ErrFile, 0, d->f.errorString());
+            emit error(ErrFile, 0, d->f.errorString());
             return;
         }
         d->sent += a.size();
@@ -365,7 +366,7 @@ void FileTransferHandler::ft_bytesWritten(qint64 x)
             d->ft = nullptr;
         } else
             QTimer::singleShot(0, this, SLOT(trySend()));
-        progress(calcProgressStep(d->sent, d->complement, d->shift), d->sent);
+        emit progress(calcProgressStep(d->sent, d->complement, d->shift), d->sent);
     }
 }
 
@@ -377,15 +378,15 @@ void FileTransferHandler::ft_error(int x)
     d->ft = nullptr;
 
     if (x == FileTransfer::ErrReject)
-        error(ErrReject, x, "");
+        emit error(ErrReject, x, "");
     else if (x == FileTransfer::ErrNeg)
-        error(ErrTransfer, x, tr("Unable to negotiate transfer."));
+        emit error(ErrTransfer, x, tr("Unable to negotiate transfer."));
     else if (x == FileTransfer::ErrConnect)
-        error(ErrTransfer, x, tr("Unable to connect to peer for data transfer."));
+        emit error(ErrTransfer, x, tr("Unable to connect to peer for data transfer."));
     else if (x == FileTransfer::ErrProxy)
-        error(ErrTransfer, x, tr("Unable to connect to proxy for data transfer."));
+        emit error(ErrTransfer, x, tr("Unable to connect to proxy for data transfer."));
     else if (x == FileTransfer::ErrStream)
-        error(ErrTransfer, x, tr("Lost connection / Cancelled."));
+        emit error(ErrTransfer, x, tr("Lost connection / Cancelled."));
 }
 
 void FileTransferHandler::trySend()
@@ -416,7 +417,7 @@ void FileTransferHandler::trySend()
         d->f.close();
         delete d->ft;
         d->ft = nullptr;
-        error(ErrFile, 0, d->f.errorString());
+        emit error(ErrFile, 0, d->f.errorString());
         return;
     }
     if (r < int(a.size()))
@@ -431,7 +432,7 @@ void FileTransferHandler::doFinish()
         delete d->ft;
         d->ft = nullptr;
     }
-    progress(calcProgressStep(d->sent, d->complement, d->shift), d->sent);
+    emit progress(calcProgressStep(d->sent, d->complement, d->shift), d->sent);
 }
 
 void FileTransferHandler::mapSignals()
@@ -449,13 +450,13 @@ void FileTransferHandler::mapSignals()
 
 class FileRequestDlg::Private {
 public:
-    PsiCon *             psi;
-    PsiAccount *         pa;
-    AccountsComboBox *   cb_ident;
-    QLabel *             lb_identity;
-    AccountLabel *       lb_ident;
-    QLabel *             lb_time;
-    PsiTextView *        te;
+    PsiCon              *psi;
+    PsiAccount          *pa;
+    AccountsComboBox    *cb_ident;
+    QLabel              *lb_identity;
+    AccountLabel        *lb_ident;
+    QLabel              *lb_time;
+    PsiTextView         *te;
     Jid                  jid;
     FileTransferHandler *ft;
     QString              fileName;
@@ -464,13 +465,9 @@ public:
     QTimer               t;
 };
 
-FileRequestDlg::FileRequestDlg(const Jid &j, PsiCon *psi, PsiAccount *pa) : QDialog(nullptr, psi_dialog_flags)
+FileRequestDlg::FileRequestDlg(const Jid &j, PsiCon *psi, PsiAccount *pa) :
+    FileRequestDlg(j, psi, pa, QStringList())
 {
-    setAttribute(Qt::WA_DeleteOnClose);
-    setModal(false);
-    setupUi(this);
-    QStringList l;
-    FileRequestDlg(j, psi, pa, l);
 }
 
 FileRequestDlg::FileRequestDlg(const Jid &jid, PsiCon *psi, PsiAccount *pa, const QStringList &files, bool direct) :
@@ -488,15 +485,20 @@ FileRequestDlg::FileRequestDlg(const Jid &jid, PsiCon *psi, PsiAccount *pa, cons
     d->lb_ident = nullptr;
     updateIdentity(pa);
 
-    QFrame *     hb       = new QFrame(this);
+    QFrame      *hb       = new QFrame(this);
     QHBoxLayout *hbLayout = new QHBoxLayout(hb);
-    hbLayout->setMargin(0);
+    hbLayout->setContentsMargins(0, 0, 0, 0);
     d->lb_identity = new QLabel(tr("Identity: "), hb);
     hbLayout->addWidget(d->lb_identity);
     d->cb_ident = d->psi->accountsComboBox(hb);
     hbLayout->addWidget(d->cb_ident);
     connect(d->cb_ident, SIGNAL(activated(PsiAccount *)), SLOT(updateIdentity(PsiAccount *)));
-    d->cb_ident->setAccount(pa);
+    connect(d->cb_ident, &AccountsComboBox::senderAvailable, this, [this](bool available) {
+        if (d->cb_ident->isEnabledTo(this))
+            pb_start->setEnabled(available);
+    });
+    connect(d->cb_ident, &AccountsComboBox::senderAvailable, this, &FileRequestDlg::updateIdentityVisibility);
+    d->cb_ident->setSendingAccount(pa);
     replaceWidget(lb_accountlabel, hb);
     setTabOrder(d->cb_ident, le_to);
     connect(d->psi, SIGNAL(accountCountChanged()), this, SLOT(updateIdentityVisibility()));
@@ -510,7 +512,7 @@ FileRequestDlg::FileRequestDlg(const Jid &jid, PsiCon *psi, PsiAccount *pa, cons
     setTabOrder(d->te, pb_stop);
 
     setWindowTitle(tr("Send File"));
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     setWindowIcon(IconsetFactory::icon("psi/upload").icon());
 #endif
 
@@ -575,9 +577,9 @@ FileRequestDlg::FileRequestDlg(const QDateTime &ts, FileTransfer *ft, PsiAccount
     d->fileSize = ft->fileSize();
 
     d->cb_ident           = nullptr;
-    QFrame *     hb       = new QFrame(this);
+    QFrame      *hb       = new QFrame(this);
     QHBoxLayout *hbLayout = new QHBoxLayout(hb);
-    hbLayout->setMargin(0);
+    hbLayout->setContentsMargins(0, 0, 0, 0);
     d->lb_identity = new QLabel(tr("Identity: "), hb);
     hbLayout->addWidget(d->lb_identity);
     d->lb_ident = new AccountLabel(hb);
@@ -586,7 +588,8 @@ FileRequestDlg::FileRequestDlg(const QDateTime &ts, FileTransfer *ft, PsiAccount
     hbLayout->addWidget(d->lb_ident);
     hbLayout->addWidget(new QLabel(tr("Time:")));
     d->lb_time = new QLabel(QLocale().toString(ts.time(), QLocale::ShortFormat), hb);
-    d->lb_time->setFrameStyle(QFrame::Panel | QFrame::Sunken);
+    d->lb_time->setFrameShadow(QFrame::Sunken);
+    d->lb_time->setFrameShape(QFrame::Panel);
     hbLayout->addWidget(d->lb_time);
     connect(d->pa->psi(), SIGNAL(accountCountChanged()), this, SLOT(updateIdentityVisibility()));
     updateIdentityVisibility();
@@ -601,7 +604,7 @@ FileRequestDlg::FileRequestDlg(const QDateTime &ts, FileTransfer *ft, PsiAccount
 
     lb_to->setText(tr("From:"));
     setWindowTitle(tr("Receive File"));
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     setWindowIcon(IconsetFactory::icon("psi/download").icon());
 #endif
 
@@ -649,7 +652,7 @@ void FileRequestDlg::done(int r)
 {
     if (busy->isActive()) {
         int n = QMessageBox::information(this, tr("Warning"), tr("Are you sure you want to cancel the transfer?"),
-                                         tr("&Yes"), tr("&No"));
+                                         QMessageBox::Yes | QMessageBox::No);
         if (n != 0)
             return;
 
@@ -688,7 +691,8 @@ void FileRequestDlg::updateIdentity(PsiAccount *pa)
 
 void FileRequestDlg::updateIdentityVisibility()
 {
-    bool visible = d->pa->psi()->contactList()->enabledAccounts().count() > 1;
+    const bool visible = (d->psi ? d->psi : d->pa->psi())->contactList()->enabledAccounts().count() > 1
+        || (d->cb_ident && d->cb_ident->currentIndex() < 0 && d->cb_ident->count() > 0);
     if (d->cb_ident)
         d->cb_ident->setVisible(visible);
     if (d->lb_ident)
@@ -723,7 +727,7 @@ void FileRequestDlg::unblockWidgets()
     le_fname->setEnabled(true);
     tb_browse->setEnabled(true);
     d->te->setEnabled(true);
-    pb_start->setEnabled(true);
+    pb_start->setEnabled(!d->cb_ident || d->cb_ident->currentIndex() >= 0);
 }
 
 void FileRequestDlg::chooseFile()
@@ -738,6 +742,8 @@ void FileRequestDlg::chooseFile()
 
 void FileRequestDlg::doStart()
 {
+    if (d->sending && d->cb_ident->currentIndex() < 0)
+        return;
     if (!d->pa->checkConnected(this))
         return;
 
@@ -833,7 +839,7 @@ void FileRequestDlg::ft_connected()
 {
     d->t.stop();
     busy->stop();
-    FileTransDlg *       w = d->pa->psi()->ftdlg();
+    FileTransDlg        *w = d->pa->psi()->ftdlg();
     FileTransferHandler *h = d->ft;
     d->ft                  = nullptr;
     closeDialogs(this);
@@ -1003,8 +1009,7 @@ public:
     ColumnWidthManager *cm;
 
     FileTransItem(QListWidget *parent, const QString &_name, const QString &_path, qlonglong _size,
-                  const QString &_peer, bool _sending) :
-        QListWidgetItem(parent)
+                  const QString &_peer, bool _sending) : QListWidgetItem(parent)
     {
         done          = false;
         sending       = _sending;
@@ -1081,7 +1086,7 @@ public:
                 s += QString(" ") + FileTransDlg::tr("[Stalled]");
             else {
                 unit = TextUtil::sizeUnit(bps, &div);
-                s += QString(" @ ") + FileTransDlg::tr("%1%2/s").arg(roundedNumber(bps, div)).arg(unit);
+                s += QString(" @ ") + FileTransDlg::tr("%1%2/s").arg(roundedNumber(bps, div), unit);
 
                 s += ", ";
                 QTime t = QTime().addSecs(timeRemaining);
@@ -1123,11 +1128,7 @@ public:
 
         QFontMetrics fm(p->font());
         int          ty = ((height - fm.height()) / 2) + fm.ascent() + y;
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         int textwidth = fm.horizontalAdvance(s);
-#else
-        int textwidth = fm.width(s);
-#endif
         int center = xoff + (xsize / 2);
 
         p->save();
@@ -1166,22 +1167,14 @@ public:
 
     QString chopString(const QString &s, const QFontMetrics &fm, int len) const
     {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         if (fm.horizontalAdvance(s) <= len)
-#else
-        if (fm.width(s) <= len)
-#endif
             return s;
 
         QString str;
         uint    n = uint(s.length());
         do {
             str = s.mid(0, int(--n)) + "...";
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         } while (n > 0 && fm.horizontalAdvance(str) > len);
-#else
-        } while (n > 0 && fm.width(str) > len);
-#endif
         return str;
     }
 
@@ -1245,11 +1238,7 @@ public:
         p->setFont(boldFont);
         p->drawText(tm, tt, flabel);
         p->drawText(tm, tb, plabel);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         _w = qMax(fmbold.horizontalAdvance(flabel), fmbold.horizontalAdvance(plabel));
-#else
-        _w = qMax(fmbold.width(flabel), fmbold.width(plabel));
-#endif
         int left = col1 - _w;
         p->setFont(font);
         p->drawText(tm + _w, tt, chopString(name, fm, left));
@@ -1257,11 +1246,7 @@ public:
 
         // rate
         QString slabel = FileTransDlg::tr("Status") + ": ";
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         _w = fmbold.horizontalAdvance(slabel);
-#else
-        _w = fmbold.width(slabel);
-#endif
         p->setFont(boldFont);
         p->drawText(px, tb, slabel);
         left = pw - _w;
@@ -1309,34 +1294,18 @@ public:
             QFontMetrics fm(fbold);
             QString      fl = FileTransDlg::tr("File") + ": ";
             QString      pl = (sending ? FileTransDlg::tr("To") : FileTransDlg::tr("From")) + ": ";
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
             int w = qMax(fm.horizontalAdvance(fl), fm.horizontalAdvance(pl));
-#else
-            int w = qMax(fm.width(fl), fm.width(pl));
-#endif
             fm = QFontMetrics(font());
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
             w += qMax(fm.horizontalAdvance(name), fm.horizontalAdvance(peer));
-#else
-            w += qMax(fm.width(name), fm.width(peer));
-#endif
             return w;
         }
         if (col == 2) {
             QFont fbold = font();
             fbold.setBold(true);
             QFontMetrics fm(fbold);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
             int w = fm.horizontalAdvance(FileTransDlg::tr("Status") + ": ");
-#else
-            int w = fm.width(FileTransDlg::tr("Status") + ": ");
-#endif
             fm = QFontMetrics(font());
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
             w += fm.horizontalAdvance(rate);
-#else
-            w += fm.width(rate);
-#endif
             return w;
         }
         return 0;
@@ -1498,9 +1467,9 @@ public:
 
 class FileTransDlg::Private {
 public:
-    FileTransDlg *           parent;
-    PsiCon *                 psi;
-    FileTransView *          lv;
+    FileTransDlg            *parent;
+    PsiCon                  *psi;
+    FileTransView           *lv;
     QList<TransferMapping *> transferList;
     QTimer                   t;
 
@@ -1515,7 +1484,7 @@ public:
             bool found = false;
             for (int i = 0; i < lv->count(); i++) {
                 QListWidgetItem *it = lv->item(i);
-                FileTransItem *  fi = static_cast<FileTransItem *>(it);
+                FileTransItem   *fi = static_cast<FileTransItem *>(it);
                 if (fi->id == n) {
                     found = true;
                     break;
@@ -1532,7 +1501,7 @@ public:
     {
         for (int i = 0; i < lv->count(); i++) {
             QListWidgetItem *it = lv->item(i);
-            FileTransItem *  fi = static_cast<FileTransItem *>(it);
+            FileTransItem   *fi = static_cast<FileTransItem *>(it);
             if (fi->id == id)
                 return fi;
         }
@@ -1544,7 +1513,7 @@ public:
         QList<FileTransItem *> list;
         for (int i = 0; i < lv->count(); i++) {
             QListWidgetItem *it = lv->item(i);
-            FileTransItem *  fi = static_cast<FileTransItem *>(it);
+            FileTransItem   *fi = static_cast<FileTransItem *>(it);
             if (fi->done)
                 list.append(fi);
         }
@@ -1630,9 +1599,7 @@ FileTransDlg::FileTransDlg(PsiCon *psi) : AdvancedWidget<QDialog>(nullptr, psi_d
     connect(&d->t, SIGNAL(timeout()), SLOT(updateItems()));
 
     setWindowTitle(tr("Transfer Manager"));
-#ifndef Q_OS_MAC
     setWindowIcon(IconsetFactory::icon("psi/filemanager").icon());
-#endif
 
     QVBoxLayout *vb = new QVBoxLayout(this);
     vb->setSpacing(6); // FIXME: Is forced spacing really necessary?
@@ -1738,9 +1705,8 @@ void FileTransDlg::setError(int id, const QString &reason)
         d->lv->viewport()->update();
         show();
         d->lv->scrollToItem(i);
-        QMessageBox::information(
-            this, tr("Transfer Error"),
-            tr("Transfer of %1 with %2 failed.\nReason: %3").arg(i->name).arg(i->peer).arg(reason));
+        QMessageBox::information(this, tr("Transfer Error"),
+                                 tr("Transfer of %1 with %2 failed.\nReason: %3").arg(i->name, i->peer, reason));
     }
 }
 
@@ -1756,7 +1722,7 @@ void FileTransDlg::takeTransfer(FileTransferHandler *h, int p, qlonglong sent)
     TransferMapping *i = new TransferMapping;
     i->h               = h;
     i->id              = addItem(h->fileName(), h->filePath(), h->fileIcon(), h->fileSize(), peer,
-                    (h->mode() == FileTransferHandler::Sending));
+                                 (h->mode() == FileTransferHandler::Sending));
     i->p               = p;
     i->sent            = sent;
     d->transferList.append(i);
@@ -1779,7 +1745,7 @@ void FileTransDlg::clearFinished()
         // remove related transfer mappings
         QList<FileTransItem *>::iterator it = list.begin();
         for (; it != list.end(); ++it) {
-            FileTransItem *  fi = *it;
+            FileTransItem   *fi = *it;
             TransferMapping *i  = d->findMapping(fi->id);
             d->transferList.removeAll(i);
             delete i;
@@ -1817,7 +1783,7 @@ void FileTransDlg::ft_error(int x, int, const QString &s)
 
 void FileTransDlg::updateItems()
 {
-    for (TransferMapping *i : d->transferList) {
+    for (TransferMapping *i : std::as_const(d->transferList)) {
         if (i->h) {
             i->logSent();
             d->updateProgress(i);
@@ -1827,7 +1793,7 @@ void FileTransDlg::updateItems()
 
 void FileTransDlg::itemCancel(int id)
 {
-    FileTransItem *  fi = d->findItem(id);
+    FileTransItem   *fi = d->findItem(id);
     TransferMapping *i  = d->findMapping(id);
     d->transferList.removeAll(i);
     delete i;
@@ -1842,7 +1808,7 @@ void FileTransDlg::itemOpenDest(int id)
 
 void FileTransDlg::itemClear(int id)
 {
-    FileTransItem *  fi = d->findItem(id);
+    FileTransItem   *fi = d->findItem(id);
     TransferMapping *i  = d->findMapping(id);
     d->transferList.removeAll(i);
     delete i;

@@ -20,9 +20,9 @@
 #ifndef XDATAWIDGET_H
 #define XDATAWIDGET_H
 
-#include "xmpp_jid.h"
-#include "xmpp_stanza.h"
-#include "xmpp_xdata.h"
+#include "iris/xmpp_jid.h"
+#include "iris/xmpp_stanza.h"
+#include "iris/xmpp_xdata.h"
 
 #include <QList>
 #include <QString>
@@ -43,8 +43,8 @@ public:
     XDataWidget(PsiCon *psi, QWidget *parent, XMPP::Client *client, XMPP::Jid owner);
     ~XDataWidget();
 
-    PsiCon *            psi() const;
-    XMPP::Client *      client() const;
+    PsiCon             *psi() const;
+    XMPP::Client       *client() const;
     QString             registrarType() const;
     XMPP::Jid           owner() const;
     XMPP::Stanza::Error consistencyError() const;
@@ -52,7 +52,9 @@ public:
     void setForm(const XMPP::XData &, bool withInstructions = true);
 
     XMPP::XData::FieldList fields() const;
-    XDataField *           fieldByVar(const QString &) const;
+    XDataField            *fieldByVar(const QString &) const;
+
+    inline QWidget *lastFocusabelWidget() const { return lastFocusableWidget_; }
 
 protected slots:
     void linkActivated(const QString &);
@@ -65,12 +67,13 @@ private:
     typedef QList<XDataField *> XDataFieldList;
     XDataFieldList              fields_;
     QString                     registrarType_;
-    QVBoxLayout *               layout_;
-    PsiCon *                    psi_;
-    XMPP::Client *              client_;
+    QVBoxLayout                *layout_;
+    PsiCon                     *psi_;
+    XMPP::Client               *client_;
     XMPP::Jid                   owner_;
     bool                        consistent_;
     XMPP::Stanza::Error         consistencyError_;
+    QWidget                    *lastFocusableWidget_ = nullptr;
 };
 
 #endif // XDATAWIDGET_H

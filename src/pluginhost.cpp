@@ -3,19 +3,26 @@
  * Copyright (C) 2008  Maciej Niedzielski
  */
 
+#include "contactsettings.h"
 #include "pluginhost.h"
+#include "nativechattheme.h"
+#include "../plugins/include/nativechatthemeprovider.h"
 
 #include "../avcall/mediadevicewatcher.h"
+#include "avcall/mediadevices.h"
 #include "accountinfoaccessor.h"
 #include "activetabaccessor.h"
 #include "applicationinfo.h"
 #include "applicationinfoaccessor.h"
 #include "chatdlg.h"
 #include "chattabaccessor.h"
-#include "chatview.h"
 #include "contactinfoaccessor.h"
 #include "contactstateaccessor.h"
+#include "encryptionmethodaccessor.h"
 #include "eventcreator.h"
+#include "eventdb.h"
+#include "chateditproxy.h"
+#include "msgmle.h"
 #include "eventfilter.h"
 #include "gctoolbariconaccessor.h"
 #include "globalshortcut/globalshortcutmanager.h"
@@ -29,6 +36,7 @@
 #include "pluginaccessor.h"
 #include "plugininfoprovider.h"
 #include "pluginmanager.h"
+#include "iris/xmpp_jid.h"
 #include "popupaccessor.h"
 #include "psiaccount.h"
 #include "psiaccountcontroller.h"
@@ -46,9 +54,8 @@
 #include "textutil.h"
 #include "toolbariconaccessor.h"
 #include "translationmanager.h"
-#include "webkitaccessor.h"
 #include "widgets/iconaction.h"
-//#include "xmpp_message.h"
+// #include "xmpp_message.h"
 
 #include <QAction>
 #include <QByteArray>
@@ -56,7 +63,7 @@
 #include <QKeySequence>
 #include <QObject>
 #include <QPluginLoader>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QSplitter>
 #include <QString>
 #include <QStringList>
@@ -77,7 +84,7 @@
  */
 PluginHost::PluginHost(PluginManager *manager, const QString &pluginFile) :
     manager_(manager), plugin_(nullptr), file_(pluginFile), priority_(PsiPlugin::PriorityNormal), loader_(nullptr),
-    iconset_(nullptr), valid_(false), connected_(false), enabled_(false), hasInfo_(false), infoString_(QString())
+    valid_(false), connected_(false), enabled_(false), hasInfo_(false), infoString_(QString())
 {
     updateMetadata();
 }
@@ -214,7 +221,7 @@ void PluginHost::updateMetadata()
 
     QString data = md.value(QLatin1String("icon")).toString();
     if (data.startsWith("base64:")) {
-        rawIcon_ = QByteArray::fromBase64(data.midRef(6).toLatin1());
+        rawIcon_ = QByteArray::fromBase64(QStringView { data }.mid(6).toLatin1());
         QPixmap pix;
         pix.loadFromData(rawIcon_);
         icon_ = QIcon(pix);
@@ -265,11 +272,20 @@ bool PluginHost::load()
 
         QObject *plugin = loader_->instance();
         if (!loader_->isLoaded()) {
+            enableError_ = loader_->errorString();
 #ifndef PLUGINS_NO_DEBUG
             qDebug() << "Error loading plugin:" << loader_->errorString();
 #endif
             delete loader_;
             loader_ = nullptr;
+        } else if (plugin && plugin->qt_metacast("org.psi-im.WebkitAccessor/0.1")) {
+            // The removed host interface cannot be supplied to older plugins.
+            // Reject incompatible interface versions before enabling the plugin.
+            qWarning() << "Plugin requires the obsolete WebkitAccessor/0.1 interface:" << file_;
+            loader_->unload();
+            delete loader_;
+            loader_ = nullptr;
+            valid_ = false;
         } else if (plugin) {
 #ifndef PLUGINS_NO_DEBUG
             qDebug("Trying to load plugin");
@@ -324,14 +340,29 @@ bool PluginHost::load()
  */
 bool PluginHost::unload()
 {
-    if (plugin_ && disable()) {
+    if (!disable())
+        return false;
+    // A disabled media plugin may still own a live RTP session.
+    if (enabled_)
+        return true;
+    return unloadLibrary();
+}
+
+bool PluginHost::unloadLibrary()
+{
+    if (plugin_) {
+        if (keepResident_) {
+            // Disabled, but its library stays loaded until Psi exits: chat
+            // rows built by its renderer may still be alive (see
+            // nativechatrenderer.h). Enabling it again needs no reload.
+            return true;
+        }
         if (!loader_) {
             qWarning("Plugin %s's loader wasn't found when trying to unload", qPrintable(name_));
             return false;
         } else if (loader_->unload()) {
             // delete plugin_; // loader will delete it automatically
-            delete iconset_;
-            iconset_   = nullptr;
+            iconset_.clear();
             connected_ = false;
             delete loader_;
             plugin_ = nullptr;
@@ -366,7 +397,41 @@ bool PluginHost::isLoaded() const { return plugin_ != nullptr; }
  */
 bool PluginHost::enable()
 {
-    if (!enabled_ && load()) {
+    if (shortName_ != QLatin1String("psimedia"))
+        return enableNow();
+    if (lazyMedia_)
+        return true;
+    lazyMedia_ = true;
+    enableError_.clear();
+    const QPointer<PluginHost> host(this);
+    MediaDeviceWatcher::instance()->registerBackend(
+        [host] {
+            if (!host)
+                return false;
+            if (host->enableNow())
+                return true;
+            // Discard a partially initialized plugin before a retry.
+            qWarning().noquote() << host->enableError();
+            host->unloadLibrary();
+            return false;
+        },
+        [host] {
+            if (host)
+                host->disableNow();
+        });
+    emit enabled();
+    return true;
+}
+
+bool PluginHost::enableNow()
+{
+    enableError_.clear();
+    if (!enabled_ && !load()) {
+        if (enableError_.isEmpty())
+            enableError_ = tr("Could not load the plugin. Check that it is compatible with this version of Psi.");
+        return false;
+    }
+    if (!enabled_) {
         if (!connected_) {
 #ifndef PLUGINS_NO_DEBUG
             qDebug() << "connecting plugin " << name_;
@@ -387,6 +452,12 @@ bool PluginHost::enable()
 #endif
                 f->setIqFilteringHost(this);
             }
+
+            if (auto *history = qobject_cast<HistoryAccessor *>(plugin_))
+                history->setHistoryAccessingHost(this);
+
+            if (auto *accessor = qobject_cast<ContactSettingsAccessor *>(plugin_))
+                accessor->setContactSettingsAccessingHost(this);
 
             OptionAccessor *o = qobject_cast<OptionAccessor *>(plugin_);
             if (o) {
@@ -471,7 +542,7 @@ bool PluginHost::enable()
             PsiAccountController *pac = qobject_cast<PsiAccountController *>(plugin_);
             if (pac) {
 #ifndef PLUGINS_NO_DEBUG
-                qDebug("connectint psiaccount controller");
+                qDebug("connecting psiaccount controller");
 #endif
                 pac->setPsiAccountControllingHost(this);
             }
@@ -489,6 +560,10 @@ bool PluginHost::enable()
 #endif
                 cia->setContactInfoAccessingHost(this);
             }
+            if (auto *cca = qobject_cast<ContactCapabilitiesAccessor *>(plugin_))
+                cca->setContactCapabilitiesAccessingHost(this);
+            if (auto *dma = qobject_cast<DirectMessageAccessor *>(plugin_))
+                dma->setDirectMessageAccessingHost(this);
             SoundAccessor *soa = qobject_cast<SoundAccessor *>(plugin_);
             if (soa) {
 #ifndef PLUGINS_NO_DEBUG
@@ -496,16 +571,19 @@ bool PluginHost::enable()
 #endif
                 soa->setSoundAccessingHost(this);
             }
+            EncryptionMethodAccessor *ema = qobject_cast<EncryptionMethodAccessor *>(plugin_);
+            if (ema) {
+#ifndef PLUGINS_NO_DEBUG
+                qDebug("connecting encryption method accessor");
+#endif
+                ema->setEncryptionMethodAccessingHost(this);
+            }
             PluginAccessor *pla = qobject_cast<PluginAccessor *>(plugin_);
             if (pla) {
 #ifndef PLUGINS_NO_DEBUG
                 qDebug("connecting plugin accessor");
 #endif
                 pla->setPluginAccessingHost(this);
-            }
-            auto wka = qobject_cast<WebkitAccessor *>(plugin_);
-            if (wka) {
-                wka->setWebkitAccessingHost(this);
             }
             auto pma = qobject_cast<PsiMediaAccessor *>(plugin_);
             if (pma) {
@@ -517,10 +595,23 @@ bool PluginHost::enable()
 
         enableHandler = new QObject(this);
         enabled_      = qobject_cast<PsiPlugin *>(plugin_)->enable();
-        if (enabled_)
-            emit enabled();
-        else
+        if (enabled_) {
+            if (auto *themes = qobject_cast<NativeChatThemeProvider *>(plugin_)) {
+                NativeChatThemes::instance()->add(this, themes->nativeChatThemes());
+                // Chat rows built by the plugin's renderers run its code and
+                // are destroyed later than the plugin is disabled.
+                if (NativeChatThemes::instance()->hasCustomRenderers(this))
+                    keepResident_ = true;
+            }
+            if (!lazyMedia_)
+                emit enabled();
+        } else {
+            enableError_ = shortName_ == QLatin1String("psimedia")
+                ? tr("PsiMedia initialization failed. Check the GStreamer installation and its plugins.")
+                : tr("Plugin initialization failed.");
+            manager_->unregisterEncryptionMethods(this);
             delete enableHandler;
+        }
     }
 
     return enabled_;
@@ -536,11 +627,26 @@ bool PluginHost::enable()
  */
 bool PluginHost::disable()
 {
+    if (shortName_ != QLatin1String("psimedia"))
+        return disableNow();
+    if (lazyMedia_) {
+        lazyMedia_ = false;
+        MediaDeviceWatcher::instance()->unregisterBackend();
+        emit disabled();
+    }
+    return true;
+}
+
+bool PluginHost::disableNow()
+{
     if (enabled_) {
         enabled_ = !qobject_cast<PsiPlugin *>(plugin_)->disable();
         if (!enabled_) {
+            NativeChatThemes::instance()->remove(this);
+            manager_->unregisterEncryptionMethods(this);
             delete enableHandler;
-            emit disabled();
+            if (shortName_ != QLatin1String("psimedia"))
+                emit disabled();
         }
     }
     return !enabled_;
@@ -549,7 +655,26 @@ bool PluginHost::disable()
 /**
  * \brief Returns true if plugin is currently enabled.
  */
-bool PluginHost::isEnabled() const { return enabled_; }
+bool PluginHost::isEnabled() const
+{
+    return shortName_ == QLatin1String("psimedia") ? lazyMedia_ : enabled_;
+}
+
+DirectMessageAccessor *PluginHost::directMessageAccessor() const
+{
+    return enabled_ ? qobject_cast<DirectMessageAccessor *>(plugin_) : nullptr;
+}
+
+QString PluginHost::normalizeDirectJid(const QString &jid) const
+{
+    const XMPP::Jid address(jid.trimmed());
+    return address.isValid() && !address.node().isEmpty() ? address.full() : QString();
+}
+
+QString PluginHost::sendDirectMessage(int account, const QString &jid, const QString &body, bool requireEncryption)
+{
+    return enabled_ ? manager_->sendDirectMessage(account, jid, body, requireEncryption) : QString();
+}
 
 //-- for StanzaFilter and IqNamespaceFilter -------------------------
 
@@ -601,7 +726,8 @@ bool PluginHost::incomingXml(int account, const QDomElement &e)
 
         if (handler) {
             // normal filters
-            for (IqNamespaceFilter *f : iqNsFilters_.values(ns)) {
+            const auto &items = iqNsFilters_.values(ns);
+            for (IqNamespaceFilter *f : items) {
                 if ((f->*handler)(account, e)) {
                     handled = true;
                     break;
@@ -609,9 +735,13 @@ bool PluginHost::incomingXml(int account, const QDomElement &e)
             }
 
             // regex filters
-            QMapIterator<QRegExp, IqNamespaceFilter *> i(iqNsxFilters_);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+            QMapIterator<QRegularExpression, IqNamespaceFilter *> i(iqNsxFilters_);
+#else
+            QMultiMapIterator<QRegularExpression, IqNamespaceFilter *> i(iqNsxFilters_);
+#endif
             while (!handled && i.hasNext()) {
-                if (i.key().indexIn(ns) >= 0 && (i.value()->*handler)(account, e)) {
+                if (i.key().match(ns).hasMatch() && (i.value()->*handler)(account, e)) {
                     handled = true;
                 }
             }
@@ -748,10 +878,7 @@ void PluginHost::sendMessage(int account, const QString &to, const QString &body
     // TODO(mck): yeah, that's sick..
     manager_->sendXml(account,
                       QString("<message to='%1' type='%4'><subject>%3</subject><body>%2</body></message>")
-                          .arg(escape(to))
-                          .arg(escape(body))
-                          .arg(escape(subject))
-                          .arg(escape(type)));
+                          .arg(escape(to), escape(body), escape(subject), escape(type)));
 }
 
 /**
@@ -811,7 +938,7 @@ void PluginHost::addIqNamespaceFilter(const QString &ns, IqNamespaceFilter *filt
  * \param ns Iq namespace defined by a regular expression
  * \param filter Filter to be registered
  */
-void PluginHost::addIqNamespaceFilter(const QRegExp &ns, IqNamespaceFilter *filter)
+void PluginHost::addIqNamespaceFilter(const QRegularExpression &ns, IqNamespaceFilter *filter)
 {
 #ifndef PLUGINS_NO_DEBUG
     qDebug("add nsx");
@@ -842,7 +969,7 @@ void PluginHost::removeIqNamespaceFilter(const QString &ns, IqNamespaceFilter *f
  * Breaks connection made by addIqNamespaceFilter().
  * Note that \a filter object is never deleted by this function.
  */
-void PluginHost::removeIqNamespaceFilter(const QRegExp &ns, IqNamespaceFilter *filter)
+void PluginHost::removeIqNamespaceFilter(const QRegularExpression &ns, IqNamespaceFilter *filter)
 {
     iqNsxFilters_.remove(ns, filter);
 }
@@ -867,7 +994,7 @@ void PluginHost::setPluginOption(const QString &option, const QVariant &value)
     //
     // if (!plugin)
     //    return;
-    QString optionKey = QString("%1.%2.%3").arg(PluginManager::pluginOptionPrefix).arg(shortName()).arg(option);
+    QString optionKey = QString("%1.%2.%3").arg(PluginManager::pluginOptionPrefix, shortName(), option);
     PsiOptions::instance()->setOption(optionKey, value);
 }
 
@@ -884,7 +1011,7 @@ void PluginHost::setPluginOption(const QString &option, const QVariant &value)
 QVariant PluginHost::getPluginOption(const QString &option, const QVariant &defValue)
 {
     QString pluginName = name();
-    QString optionKey  = QString("%1.%2.%3").arg(PluginManager::pluginOptionPrefix).arg(shortName()).arg(option);
+    QString optionKey  = QString("%1.%2.%3").arg(PluginManager::pluginOptionPrefix, shortName(), option);
     return PsiOptions::instance()->getOption(optionKey, defValue);
 }
 
@@ -901,9 +1028,17 @@ void PluginHost::setGlobalOption(const QString &option, const QVariant &value)
     PsiOptions::instance()->setOption(option, value);
 }
 
-void PluginHost::addSettingPage(OAH_PluginOptionsTab *tab) { manager_->addSettingPage(tab); }
+void PluginHost::addSettingPage(OAH_PluginOptionsTab *tab)
+{
+    if (shortName() != QLatin1String("psimedia") || tab->id() != "avcall")
+        manager_->addSettingPage(tab);
+}
 
-void PluginHost::removeSettingPage(OAH_PluginOptionsTab *tab) { manager_->removeSettingPage(tab); }
+void PluginHost::removeSettingPage(OAH_PluginOptionsTab *tab)
+{
+    if (shortName() != QLatin1String("psimedia") || tab->id() != "avcall")
+        manager_->removeSettingPage(tab);
+}
 
 /**
  * \brief Gets a global option (not local to the plugin)
@@ -914,6 +1049,43 @@ void PluginHost::removeSettingPage(OAH_PluginOptionsTab *tab) { manager_->remove
  * \param value Return value
  */
 QVariant PluginHost::getGlobalOption(const QString &option) { return PsiOptions::instance()->getOption(option); }
+
+bool PluginHost::appendTemporaryNote(int account, const QString &bare, const QString &text, int lifetimeSeconds)
+{
+    auto *pa = manager_->accountIds_.account(account);
+    const XMPP::Jid peer(bare);
+    if (!enabled_ || !pa || !pa->edb() || !peer.isValid() || peer.isEmpty() || !peer.isBare()
+        || !pa->directHistoryEnabled(peer) || text.isEmpty() || lifetimeSeconds <= 0 || lifetimeSeconds > 7 * 86400)
+        return false;
+    return pa->edb()->appendTemporaryNote(pa->id(), peer, QStringLiteral("[%1] %2").arg(name_, text.left(4096)),
+                                           lifetimeSeconds);
+}
+
+QVariant PluginHost::contactOption(int account, const QString &jid, const QString &key) const
+{
+    auto *pa = manager_->accountIds_.account(account);
+    const XMPP::Jid address(jid);
+    return pa && address.isBare() ? pa->contactSettings()->value(shortName(), key, address.bare()) : QVariant();
+}
+
+bool PluginHost::setContactOption(int account, const QString &jid, const QString &key, const QVariant &value,
+                                  ContactSettingsAccessingHost::Lifetime lifetime, qint64 expires)
+{
+    auto *pa = manager_->accountIds_.account(account);
+    const XMPP::Jid address(jid);
+    if (!pa || !address.isBare() || lifetime < Lifetime::Session || lifetime > Lifetime::Expiring)
+        return false;
+    return pa->contactSettings()->set(shortName(), key, address.bare(), value,
+                                      static_cast<ContactSettings::Lifetime>(lifetime), expires);
+}
+
+void PluginHost::contactOptionChanged(int account, const QString &jid, const QString &key)
+{
+    if (!enabled_)
+        return;
+    if (auto *accessor = qobject_cast<ContactSettingsAccessor *>(plugin_))
+        accessor->contactOptionChanged(account, jid, key);
+}
 
 void PluginHost::optionChanged(const QString &option)
 {
@@ -976,25 +1148,18 @@ void PluginHost::addIcon(const QString &name, const QByteArray &ba)
     PsiIcon icon;
     icon.setImpix(pm);
     icon.setName(name);
-    if (!iconset_) {
-        iconset_ = new Iconset();
-    }
-    iconset_->setIcon(name, icon);
-    iconset_->addToFactory();
+    iconset_.setIcon(name, icon);
+    iconset_.addToFactory();
 }
 
 QTextEdit *PluginHost::getEditBox()
 {
-    QTextEdit *     ed = nullptr;
-    TabbableWidget *tw = findActiveTab();
-    if (tw) {
-        QWidget *chatEditProxy = tw->findChild<QWidget *>("mle");
-        if (chatEditProxy) {
-            ed = static_cast<QTextEdit *>(chatEditProxy->children().at(1));
-        }
+    if (auto *tw = findActiveTab()) {
+        if (auto *proxy = tw->findChild<ChatEditProxy *>(QStringLiteral("mle")))
+            return proxy->chatEdit();
     }
 
-    return ed;
+    return nullptr;
 }
 
 QString PluginHost::getJid()
@@ -1143,7 +1308,7 @@ void PluginHost::addToolBarButton(QObject *parent, QWidget *toolbar, int account
             for (int i = 0; i < buttons_.size(); ++i) {
                 QVariantHash param  = buttons_.at(i);
                 QString      th     = param.value("tooltip").value<QString>();
-                IconAction * button = new IconAction(th, param.value("icon").value<QString>(), th, 0, parent);
+                IconAction  *button = new IconAction(th, param.value("icon").value<QString>(), th, 0, parent);
                 connect(button, SIGNAL(triggered()), param.value("reciver").value<QObject *>(),
                         param.value("slot").value<QString>().toLatin1());
                 connect(enableHandler, &QObject::destroyed, button, &QObject::deleteLater);
@@ -1169,7 +1334,7 @@ void PluginHost::addGCToolBarButton(QObject *parent, QWidget *toolbar, int accou
             for (int i = 0; i < gcbuttons_.size(); ++i) {
                 QVariantHash param  = gcbuttons_.at(i);
                 QString      th     = param.value("tooltip").value<QString>();
-                IconAction * button = new IconAction(th, param.value("icon").value<QString>(), th, 0, parent);
+                IconAction  *button = new IconAction(th, param.value("icon").value<QString>(), th, 0, parent);
                 connect(button, SIGNAL(triggered()), param.value("reciver").value<QObject *>(),
                         param.value("slot").value<QString>().toLatin1());
                 connect(enableHandler, &QObject::destroyed, button, &QObject::deleteLater);
@@ -1216,7 +1381,7 @@ void PluginHost::addAccountMenu(QMenu *menu, int account)
         if (!accMenu_.isEmpty()) {
             for (int i = 0; i < accMenu_.size(); ++i) {
                 QVariantHash param = accMenu_.at(i);
-                IconAction * act
+                IconAction  *act
                     = new IconAction(param.value("name").value<QString>(), menu, param.value("icon").value<QString>());
                 act->setProperty("account", QVariant(account));
                 connect(act, SIGNAL(triggered()), param.value("reciver").value<QObject *>(),
@@ -1237,7 +1402,7 @@ void PluginHost::addContactMenu(QMenu *menu, int account, const QString &jid)
         if (!contactMenu_.isEmpty()) {
             for (int i = 0; i < contactMenu_.size(); ++i) {
                 QVariantHash param = contactMenu_.at(i);
-                IconAction * act
+                IconAction  *act
                     = new IconAction(param.value("name").value<QString>(), menu, param.value("icon").value<QString>());
                 act->setProperty("account", QVariant(account));
                 act->setProperty("jid", QVariant(jid));
@@ -1249,6 +1414,16 @@ void PluginHost::addContactMenu(QMenu *menu, int account, const QString &jid)
         QAction *act = ma->getContactAction(menu, account, jid);
         if (act)
             menu->addAction(act);
+    }
+}
+
+void PluginHost::addMucOccupantMenu(QMenu *menu, int account, const QString &jid)
+{
+    if (!enabled_)
+        return;
+    if (auto *accessor = qobject_cast<MucOccupantMenuAccessor *>(plugin_)) {
+        if (auto *action = accessor->getMucOccupantAction(menu, account, jid))
+            menu->addAction(action);
     }
 }
 
@@ -1297,11 +1472,24 @@ QStringList PluginHost::resources(int account, const QString &jid) { return mana
 
 QString PluginHost::realJid(int account, const QString &jid) { return manager_->realJid(account, jid); }
 
+QString PluginHost::mucNick(int account, const QString &mucJid) { return manager_->mucNick(account, mucJid); }
+
 QStringList PluginHost::mucNicks(int account, const QString &mucJid) { return manager_->mucNicks(account, mucJid); }
 
 bool PluginHost::hasCaps(int account, const QString &jid, const QStringList &caps)
 {
     return manager_->hasCaps(account, jid, caps);
+}
+
+bool PluginHost::contactCapabilities(int account, const QString &jid, QStringList &features) const
+{
+    return manager_->contactCapabilities(account, jid, features);
+}
+
+QMetaObject::Connection PluginHost::requestContactCapabilities(int account, const QString &jid, QObject *context,
+                                                                Completion completion)
+{
+    return manager_->requestContactCapabilities(account, jid, context, std::move(completion));
 }
 
 bool PluginHost::hasInfoProvider() { return hasInfo_; }
@@ -1336,20 +1524,19 @@ void PluginHost::createNewMessageEvent(int account, QDomElement const &element)
 
 void PluginHost::playSound(const QString &fileName) { soundPlay(fileName); }
 
-/**
- * EncryptionSupport
- */
-
-bool PluginHost::decryptMessageElement(int account, QDomElement &message)
+bool PluginHost::registerEncryptionMethod(EncryptionMethodProvider *method)
 {
-    EncryptionSupport *es = qobject_cast<EncryptionSupport *>(plugin_);
-    return es && es->decryptMessageElement(account, message);
+    return manager_->registerEncryptionMethod(this, method, enableHandler);
 }
 
-bool PluginHost::encryptMessageElement(int account, QDomElement &message)
+void PluginHost::unregisterEncryptionMethod(EncryptionMethodProvider *method)
 {
-    EncryptionSupport *es = qobject_cast<EncryptionSupport *>(plugin_);
-    return es && es->encryptMessageElement(account, message);
+    manager_->unregisterEncryptionMethod(this, method);
+}
+
+void PluginHost::encryptionMethodStateChanged(EncryptionMethodProvider *method)
+{
+    manager_->encryptionMethodStateChanged(this, method);
 }
 
 /**
@@ -1358,7 +1545,7 @@ bool PluginHost::encryptMessageElement(int account, QDomElement &message)
 
 QObject *PluginHost::getPlugin(const QString &shortName)
 {
-    for (PluginHost *plugin : manager_->pluginsByPriority_) {
+    for (PluginHost *plugin : std::as_const(manager_->pluginsByPriority_)) {
         if (plugin->shortName() == shortName || plugin->name() == shortName) {
             return plugin->plugin_;
         }
@@ -1379,42 +1566,6 @@ QVariantMap PluginHost::selfMetadata() const
     return md;
 }
 
-WebkitAccessingHost::RenderType PluginHost::chatLogRenderType() const
-{
-#ifdef WEBKIT
-#ifdef WEBENGINE
-    return WebkitAccessingHost::RT_WebEngine;
-#else
-    return WebkitAccessingHost::RT_WebKit;
-#endif
-#else
-    return WebkitAccessingHost::RT_TextEdit;
-#endif
-}
-
-QString PluginHost::installChatLogJSDataFilter(const QString &js, PsiPlugin::Priority priority)
-{
-    return manager_->installChatLogJSDataFilter(js, priority);
-}
-
-void PluginHost::uninstallChatLogJSDataFilter(const QString &id) { manager_->uninstallChatLogJSDataFilter(id); }
-
-void PluginHost::executeChatLogJavaScript(QWidget *log, const QString &js)
-{
-#ifdef WEBKIT
-    auto cv = qobject_cast<ChatView *>(log);
-    if (!cv) {
-        cv = log->findChild<ChatView *>("log");
-    }
-    if (cv) {
-        cv->sendJsCode(js);
-    }
-#else
-    Q_UNUSED(log);
-    Q_UNUSED(js)
-#endif
-}
-
 void PluginHost::selectMediaDevices(const QString &audioInput, const QString &audioOutput, const QString &videoInput)
 {
     MediaDeviceWatcher::instance()->selectDevices(audioInput, audioOutput, videoInput);
@@ -1423,9 +1574,25 @@ void PluginHost::selectMediaDevices(const QString &audioInput, const QString &au
 void PluginHost::setMediaProvider(PsiMedia::Provider *provider)
 {
     PsiMedia::setProvider(provider);
-    MediaDeviceWatcher::instance()->setup();
+    auto *watcher = MediaDeviceWatcher::instance();
+    QObject::disconnect(mediaInputPreferencesConnection_);
+    // Keep one set of preferences: write through the host that owns the
+    // selected provider, using the same keys as its device settings page.
+    const QPointer<PluginHost> host(this);
+    mediaInputPreferencesConnection_
+        = connect(watcher, &MediaDeviceWatcher::inputDevicePreferencesChanged, provider->qobject(),
+                  [host](const QString &audio, const QString &video) {
+                      if (host && host->shortName() == QLatin1String("psimedia")) {
+                          MediaDevices::inputChanged(MediaDevices::Microphone, audio);
+                          MediaDevices::inputChanged(MediaDevices::Camera, video);
+                      } else if (host) {
+                          host->setPluginOption(QStringLiteral("devices.audio-input"), audio);
+                          host->setPluginOption(QStringLiteral("devices.video-input"), video);
+                      }
+                  });
+    watcher->setup();
 }
 
 //-- helpers --------------------------------------------------------
 
-static bool operator<(const QRegExp &a, const QRegExp &b) { return a.pattern() < b.pattern(); }
+static bool operator<(const QRegularExpression &a, const QRegularExpression &b) { return a.pattern() < b.pattern(); }

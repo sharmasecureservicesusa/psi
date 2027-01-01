@@ -1,6 +1,7 @@
 #include "opt_statuspep.h"
 
 #include "psioptions.h"
+#include "tunecontrollermanager.h"
 #include "ui_opt_statuspep.h"
 
 #include <QCheckBox>
@@ -45,11 +46,11 @@ void OptionsTabStatusPep::applyOptions()
     }
 
     OptStatusPepUI *d           = static_cast<OptStatusPepUI *>(w_);
-    PsiOptions *    o           = PsiOptions::instance();
+    PsiOptions     *o           = PsiOptions::instance();
     bool            publishTune = d->groupBox->isChecked();
     o->setOption(tunePublishOptionPath, publishTune);
     if (publishTune) {
-        QStringList newTuneFilters = d->tuneExtensions->text().split(QRegExp("\\W+"));
+        QStringList newTuneFilters = d->tuneExtensions->text().split(QRegularExpression("\\W+"));
         QString     tuneExstensionsFilter;
         if (!newTuneFilters.isEmpty()) {
             newTuneFilters.removeDuplicates();
@@ -74,17 +75,13 @@ void OptionsTabStatusPep::restoreOptions()
     }
 
     OptStatusPepUI *d = static_cast<OptStatusPepUI *>(w_);
-    PsiOptions *    o = PsiOptions::instance();
+    PsiOptions     *o = PsiOptions::instance();
     tuneFilters_      = o->getOption(tuneUrlFilterOptionPath).toString();
     d->tuneExtensions->setText(tuneFilters_);
     QStringList controllers = psi_->tuneManager()->controllerNames();
     QString     tmpBL       = o->getOption(tuneControllerFilterOptionPath).toString();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-    blackList_ = tmpBL.split(QRegExp("[,]\\s*"), Qt::SkipEmptyParts);
-#else
-    blackList_ = tmpBL.split(QRegExp("[,]\\s*"), QString::SkipEmptyParts);
-#endif
-    for (const QString &name : controllers) {
+    blackList_ = tmpBL.split(QRegularExpression("[,]\\s*"), Qt::SkipEmptyParts);
+    for (const QString &name : std::as_const(controllers)) {
         QCheckBox *cb      = new QCheckBox(name);
         QString    caption = name + " controller";
         cb->setText(caption);

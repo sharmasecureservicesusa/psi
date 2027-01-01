@@ -17,6 +17,7 @@
  *
  */
 
+#include "RosterAccountLayout.h"
 #include "activity.h"
 #include "avatars.h"
 #include "coloropt.h"
@@ -27,11 +28,11 @@
 #include "contactlistviewdelegate_p.h"
 #include "debug.h"
 #include "mood.h"
+#include "psiapplication.h"
 #include "psiiconset.h"
 #include "psioptions.h"
 
 #include <QApplication>
-#include <QDesktopWidget>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMutableSetIterator>
@@ -43,13 +44,12 @@
 #define ANIM_INTERVAL 300  /* msecs */
 
 #define PSI_HIDPI computeScaleFactor(contactList)
-//#define PSI_HIDPI (2) // for testing purposes
+// #define PSI_HIDPI (2) // for testing purposes
 
 static const QString contactListFontOptionPath(QStringLiteral("options.ui.look.font.contactlist"));
 static const QString slimGroupsOptionPath(QStringLiteral("options.ui.look.contactlist.use-slim-group-headings"));
 static const QString
     outlinedGroupsOptionPath(QStringLiteral("options.ui.look.contactlist.use-outlined-group-headings"));
-static const QString contactListBackgroundOptionPath(QStringLiteral("options.ui.look.colors.contactlist.background"));
 static const QString showStatusMessagesOptionPath(QStringLiteral("options.ui.contactlist.status-messages.show"));
 static const QString statusSingleOptionPath(QStringLiteral("options.ui.contactlist.status-messages.single-line"));
 static const QString showClientIconsPath(QStringLiteral("options.ui.contactlist.show-client-icons"));
@@ -76,9 +76,13 @@ static const QString animation1ColorPath(QStringLiteral("options.ui.look.colors.
 static const QString animation2ColorPath(QStringLiteral("options.ui.look.colors.contactlist.status-change-animation2"));
 static const QString statusMessageColorPath(QStringLiteral("options.ui.look.colors.contactlist.status-messages"));
 static const QString
-    headerBackgroungColorPath(QStringLiteral("options.ui.look.colors.contactlist.grouping.header-background"));
+    accountHeaderBackgroundColorPath(QStringLiteral("options.ui.look.colors.contactlist.profile.header-background"));
 static const QString
-    headerForegroungColorPath(QStringLiteral("options.ui.look.colors.contactlist.grouping.header-foreground"));
+    accountHeaderForegroundColorPath(QStringLiteral("options.ui.look.colors.contactlist.profile.header-foreground"));
+static const QString
+    groupHeaderBackgroundColorPath(QStringLiteral("options.ui.look.colors.contactlist.grouping.header-background"));
+static const QString
+    groupHeaderForegroundColorPath(QStringLiteral("options.ui.look.colors.contactlist.grouping.header-foreground"));
 
 static QRect relativeRect(const QStyleOption &option, const QSize &size, const QRect &prevRect, int padding = 0)
 {
@@ -114,13 +118,7 @@ static QRect relativeRect(const QStyleOption &option, const QSize &size, const Q
 ContactListViewDelegate::Private::Private(ContactListViewDelegate *parent, ContactListView *contactList) :
     QObject(), q(parent), contactList(contactList), horizontalMargin_(5), verticalMargin_(3), statusIconSize_(0),
     avatarRadius_(0), alertTimer_(new QTimer(this)), animTimer(new QTimer(this)), fontMetrics_(QFont()),
-    statusFontMetrics_(QFont()), statusSingle_(false), showStatusMessages_(false), slimGroup_(false),
-    outlinedGroup_(false), showClientIcons_(false), showMoodIcons_(false), showActivityIcons_(false),
-    showGeolocIcons_(false), showTuneIcons_(false), showAvatars_(false), useDefaultAvatar_(false), avatarAtLeft_(false),
-    showStatusIcons_(false), statusIconsOverAvatars_(false), enableGroups_(false), allClients_(false), animPhase(false),
-    _awayColor(QColor()), _dndColor(QColor()), _offlineColor(QColor()), _onlineColor(QColor()),
-    _animation1Color(QColor()), _animation2Color(QColor()), _statusMessageColor(QColor()),
-    _headerBackgroundColor(QColor()), _headerForegroundColor(QColor())
+    statusFontMetrics_(QFont())
 {
     alertTimer_->setInterval(ALERT_INTERVAL);
     alertTimer_->setSingleShot(false);
@@ -133,10 +131,15 @@ ContactListViewDelegate::Private::Private(ContactListViewDelegate *parent, Conta
     connect(PsiOptions::instance(), SIGNAL(optionChanged(const QString &)), SLOT(optionChanged(const QString &)));
     connect(ColorOpt::instance(), SIGNAL(changed(const QString &)), SLOT(colorOptionChanged(const QString &)));
     connect(PsiIconset::instance(), SIGNAL(rosterIconsSizeChanged(int)), SLOT(rosterIconsSizeChanged(int)));
+    if (auto *app = qobject_cast<PsiApplication *>(qApp)) {
+        connect(
+            app, &PsiApplication::applicationPaletteChanged, this,
+            [this]() { colorOptionChanged(groupHeaderBackgroundColorPath); }, Qt::QueuedConnection);
+    }
 
     statusIconSize_ = PsiIconset::instance()
                           ->roster.value(PsiOptions::instance()->getOption(statusIconsetOptionPath).toString())
-                          ->iconSize();
+                          .iconSize();
 
     optionChanged("*");
     colorOptionChanged("*");
@@ -161,13 +164,6 @@ void ContactListViewDelegate::Private::optionChanged(const QString &option)
         statusFontMetrics_ = QFontMetrics(statusFont_);
         updated            = true;
         updateGeometry     = true;
-    }
-    if (bulkUpdate || (!updated && option == contactListBackgroundOptionPath)) {
-        QPalette p = contactList->palette();
-        p.setColor(QPalette::Base, ColorOpt::instance()->color(contactListBackgroundOptionPath));
-        contactList->setPalette(p);
-        updated        = true;
-        updateViewport = true;
     }
     if (bulkUpdate || (!updated && option == showStatusMessagesOptionPath)) {
         showStatusMessages_ = PsiOptions::instance()->getOption(showStatusMessagesOptionPath).toBool();
@@ -312,14 +308,24 @@ void ContactListViewDelegate::Private::colorOptionChanged(const QString &option)
         if (showStatusMessages_ && statusSingle_)
             updateViewPort = true;
     }
-    if (bulkUpdate || (!updated && option == headerBackgroungColorPath)) {
-        _headerBackgroundColor = ColorOpt::instance()->color(headerBackgroungColorPath);
-        updated                = true;
-        updateViewPort         = true;
+    if (bulkUpdate || (!updated && option == accountHeaderBackgroundColorPath)) {
+        _accountHeaderBackgroundColor = ColorOpt::instance()->color(accountHeaderBackgroundColorPath);
+        updated                       = true;
+        updateViewPort                = true;
     }
-    if (bulkUpdate || (!updated && option == headerForegroungColorPath)) {
-        _headerForegroundColor = ColorOpt::instance()->color(headerForegroungColorPath);
-        // updated = true;
+    if (bulkUpdate || (!updated && option == accountHeaderForegroundColorPath)) {
+        _accountHeaderForegroundColor = ColorOpt::instance()->color(accountHeaderForegroundColorPath);
+        updated                       = true;
+        updateViewPort                = true;
+    }
+    if (bulkUpdate
+        || (!updated && (option == groupHeaderBackgroundColorPath || option == groupHeaderForegroundColorPath))) {
+        _groupHeaderBackgroundColor = ColorOpt::adaptBackground(
+            ColorOpt::instance()->color(groupHeaderBackgroundColorPath), contactList->palette());
+        _groupHeaderForegroundColor
+            = ColorOpt::ensureContrast(ColorOpt::instance()->color(groupHeaderForegroundColorPath),
+                                       _groupHeaderBackgroundColor, contactList->palette().color(QPalette::Text));
+        updated        = true;
         updateViewPort = true;
     }
     if (!bulkUpdate && updateViewPort)
@@ -429,7 +435,7 @@ void ContactListViewDelegate::Private::rosterIconsSizeChanged(int size)
 
 QPixmap ContactListViewDelegate::Private::statusPixmap(const QModelIndex &index, const QSize &desiredSize)
 {
-    ContactListItem *     item = qvariant_cast<ContactListItem *>(index.data(ContactListModel::ContactListItemRole));
+    ContactListItem      *item = qvariant_cast<ContactListItem *>(index.data(ContactListModel::ContactListItemRole));
     ContactListItem::Type type = item->type();
 
     if (type == ContactListItem::Type::ContactType || type == ContactListItem::Type::AccountType) {
@@ -439,7 +445,11 @@ QPixmap ContactListViewDelegate::Private::statusPixmap(const QModelIndex &index,
             QVariant alertData = index.data(ContactListModel::AlertPictureRole);
             QIcon    alert;
             if (alertData.isValid()) {
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
                 if (alertData.type() == QVariant::Icon) {
+#else
+                if (alertData.typeId() == QMetaType::QIcon) {
+#endif
                     alert = qvariant_cast<QIcon>(alertData);
                 }
             }
@@ -478,7 +488,7 @@ QList<QPixmap> ContactListViewDelegate::Private::clientPixmap(const QModelIndex 
     if (vList.isEmpty())
         return pixList;
 
-    for (const QString &client : vList) {
+    for (const QString &client : std::as_const(vList)) {
         auto pix = rosterIndicator("clients/" + client);
         if (!pix.isNull())
             pixList.push_back(pix);
@@ -649,7 +659,7 @@ void ContactListViewDelegate::Private::drawContact(QPainter *painter, const QMod
     QString text       = index.data(Qt::DisplayRole).toString();
     QString statusText = index.data(ContactListModel::StatusTextRole).toString();
     if (showStatusMessages_ && !statusText.isEmpty() && !statusSingle_) {
-        text = QString("%1 (%2)").arg(text).arg(statusText);
+        text = QString("%1 (%2)").arg(text, statusText);
     }
     drawText(painter, opt, nickRect, text);
 
@@ -728,11 +738,7 @@ void ContactListViewDelegate::Private::drawContact(QPainter *painter, const QMod
 
     int sumWidth = 0;
     if (isMuc)
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         sumWidth = fontMetrics_.horizontalAdvance(mucMessages);
-#else
-        sumWidth = fontMetrics_.width(mucMessages);
-#endif
     else {
         for (int w : rightWidths) {
             sumWidth += w;
@@ -940,27 +946,27 @@ void ContactListViewDelegate::Private::drawGroup(QPainter *painter, const QModel
     o.fontMetrics          = fontMetrics_;
     QPalette palette       = o.palette;
     if (!slimGroup_)
-        palette.setColor(QPalette::Base, _headerBackgroundColor);
-    palette.setColor(QPalette::Text, _headerForegroundColor);
+        palette.setColor(QPalette::Base, _groupHeaderBackgroundColor);
+    palette.setColor(QPalette::Text, _groupHeaderForegroundColor);
     o.palette = palette;
 
     drawBackground(painter, o, index);
 
     QRect r = opt.rect;
     if (!slimGroup_ && outlinedGroup_) {
-        painter->setPen(QPen(_headerForegroundColor));
+        painter->setPen(QPen(_groupHeaderForegroundColor));
         QRect gr(r);
         int   s = painter->pen().width();
         gr.adjust(0, 0, -s, -s);
         painter->drawRect(gr);
     }
 
-    auto           iconHeight = int(opt.rect.height() * EqTextIconK + .5);
+    const int      iconHeight = qMin(statusIconSize_ * PSI_HIDPI, nickRect_.height());
     const QPixmap &pixmap     = index.data(ContactListModel::ExpandedRole).toBool()
             ? IconsetFactory::iconPtr("psi/groupOpen")->pixmap(QSize(iconHeight, iconHeight))
             : IconsetFactory::iconPtr("psi/groupClosed")->pixmap(QSize(iconHeight, iconHeight));
 
-    QSize pixmapSize = pixmap.size() * PSI_HIDPI;
+    QSize pixmapSize = pixmap.size().scaled(iconHeight, iconHeight, Qt::KeepAspectRatio);
     QRect pixmapRect = relativeRect(opt, pixmapSize, QRect());
     r                = relativeRect(opt, QSize(), pixmapRect, 3);
     pixmapRect.moveTop(opt.rect.top() + (opt.rect.height() - pixmapRect.height()) / 2);
@@ -971,12 +977,8 @@ void ContactListViewDelegate::Private::drawGroup(QPainter *painter, const QModel
 
     if (slimGroup_ && !(opt.state & QStyle::State_Selected)) {
         int h = r.y() + (r.height() / 2);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
         int x = r.left() + fontMetrics_.horizontalAdvance(text) + 8;
-#else
-        int x = r.left() + fontMetrics_.width(text) + 8;
-#endif
-        painter->setPen(QPen(_headerBackgroundColor, 2));
+        painter->setPen(QPen(_groupHeaderBackgroundColor, 2));
         painter->drawLine(x, h, r.right(), h);
     }
 }
@@ -985,59 +987,53 @@ void ContactListViewDelegate::Private::drawAccount(QPainter *painter, const QMod
 {
     QStyleOptionViewItem o = opt;
     o.font                 = font_;
-    o.fontMetrics          = fontMetrics_;
+    o.fontMetrics          = QFontMetrics(o.font, painter->device());
     QPalette palette       = o.palette;
-    palette.setColor(QPalette::Base, _headerBackgroundColor);
-    palette.setColor(QPalette::Text, _headerForegroundColor);
+    palette.setColor(QPalette::Base, _accountHeaderBackgroundColor);
+    palette.setColor(QPalette::Text, _accountHeaderForegroundColor);
     o.palette = palette;
 
     drawBackground(painter, o, index);
 
     if (outlinedGroup_) {
-        painter->setPen(QPen(_headerForegroundColor));
+        painter->setPen(QPen(_accountHeaderForegroundColor));
         QRect r(opt.rect);
         int   s = painter->pen().width();
         r.adjust(0, 0, -s, -s);
         painter->drawRect(r);
     }
 
-    QSize   iconSize     = QSize(nickRect_.height(), nickRect_.height());
-    QPixmap statusPixmap = this->statusPixmap(index, iconSize);
-    QSize   pixmapSize   = statusPixmap.size() * PSI_HIDPI;
-    if (pixmapSize.height() > opt.rect.height()) {
-        pixmapSize   = pixmapSize.scaled(opt.rect.size() * 0.7, Qt::KeepAspectRatio);
-        statusPixmap = statusPixmap.scaled(pixmapSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
-    QRect statusIconRect = relativeRect(o, pixmapSize, QRect());
+    const int   side = qMin(statusIconSize_ * PSI_HIDPI, opt.rect.height());
+    const QSize iconSize(side, side);
+    const auto  fittedSize = [iconSize](const QPixmap &pixmap) {
+        return pixmap.isNull() ? QSize(0, 0) : pixmap.size().scaled(iconSize, Qt::KeepAspectRatio);
+    };
+    const QPixmap statusPixmap   = this->statusPixmap(index, iconSize);
+    QRect         statusIconRect = relativeRect(o, fittedSize(statusPixmap), QRect());
     statusIconRect.moveTop(opt.rect.top() + (opt.rect.height() - statusIconRect.height()) / 2);
-    QString text = index.data(Qt::DisplayRole).toString();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
-    QRect r = relativeRect(o, QSize(o.fontMetrics.horizontalAdvance(text), o.rect.height()), statusIconRect, 3);
-#else
-    QRect r = relativeRect(o, QSize(o.fontMetrics.width(text), o.rect.height()), statusIconRect, 3);
-#endif
     painter->drawPixmap(statusIconRect, statusPixmap);
-
-    drawText(painter, o, r, text);
 
     QPixmap sslPixmap = IconsetFactory::iconPtr(index.data(ContactListModel::UsingSSLRole).toBool() ? "psi/cryptoYes"
                                                                                                     : "psi/cryptoNo")
                             ->pixmap(iconSize);
 
-    QSize sslPixmapSize = sslPixmap.size() * PSI_HIDPI;
-    if (sslPixmapSize.height() > opt.rect.height()) {
-        sslPixmapSize = sslPixmapSize.scaled(opt.rect.size() * 0.7, Qt::KeepAspectRatio);
-        sslPixmap     = sslPixmap.scaled(sslPixmapSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QSize sslPixmapSize = fittedSize(sslPixmap);
+    const auto count = QString("(%1/%2)")
+                           .arg(index.data(ContactListModel::OnlineContactsRole).toInt())
+                           .arg(index.data(ContactListModel::TotalContactsRole).toInt());
+    const auto area = relativeRect(o, QSize(), statusIconRect, 4);
+    const auto layout = RosterAccountLayout::calculate(area, o.direction, o.fontMetrics,
+                                                       index.data(Qt::DisplayRole).toString(), sslPixmapSize, count);
+    if (layout.name.isValid()) {
+        painter->save();
+        painter->setClipRect(layout.name, Qt::IntersectClip);
+        drawText(painter, o, layout.name, layout.label);
+        painter->restore();
     }
-    QRect sslRect = relativeRect(o, sslPixmapSize, r, 3);
-    sslRect.moveTop(opt.rect.top() + (opt.rect.height() - sslRect.height()) / 2);
-    painter->drawPixmap(sslRect, sslPixmap);
-    r = relativeRect(opt, QSize(), sslRect, 3);
-
-    text = QString("(%1/%2)")
-               .arg(index.data(ContactListModel::OnlineContactsRole).toInt())
-               .arg(index.data(ContactListModel::TotalContactsRole).toInt());
-    drawText(painter, o, r, text);
+    if (layout.lock.isValid())
+        painter->drawPixmap(layout.lock, sslPixmap);
+    if (layout.count.isValid())
+        drawText(painter, o, layout.count, count);
 }
 
 void ContactListViewDelegate::Private::drawText(QPainter *painter, const QStyleOptionViewItem &opt, const QRect &rect,
@@ -1159,7 +1155,7 @@ QRect ContactListViewDelegate::Private::getEditorGeometry(const QStyleOptionView
 {
     QRect rect;
 
-    ContactListItem *     item = qvariant_cast<ContactListItem *>(index.data(ContactListModel::ContactListItemRole));
+    ContactListItem      *item = qvariant_cast<ContactListItem *>(index.data(ContactListModel::ContactListItemRole));
     ContactListItem::Type type = item->type();
 
     switch (type) {
@@ -1234,7 +1230,7 @@ void ContactListViewDelegate::paint(QPainter *painter, const QStyleOptionViewIte
 
     d->iconState = d->opt.state & QStyle::State_Open ? QIcon::On : QIcon::Off;
 
-    ContactListItem *     item = qvariant_cast<ContactListItem *>(index.data(ContactListModel::ContactListItemRole));
+    ContactListItem      *item = qvariant_cast<ContactListItem *>(index.data(ContactListModel::ContactListItemRole));
     ContactListItem::Type type = item->type();
 
     switch (type) {
@@ -1345,7 +1341,7 @@ void ContactListViewDelegate::setModelData(QWidget *editor, QAbstractItemModel *
 bool ContactListViewDelegate::eventFilter(QObject *object, QEvent *event)
 {
     if (event->type() == QEvent::KeyPress) {
-        QWidget *  editor   = qobject_cast<QWidget *>(object);
+        QWidget   *editor   = qobject_cast<QWidget *>(object);
         QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
         if (keyEvent->key() == Qt::Key_Up) {
             d->setEditorCursorPosition(editor, 0);

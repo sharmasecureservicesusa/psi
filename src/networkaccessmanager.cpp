@@ -30,7 +30,7 @@ NetworkAccessManager::NetworkAccessManager(QObject *parent) : QNetworkAccessMana
 QNetworkReply *NetworkAccessManager::createRequest(Operation op, const QNetworkRequest &req,
                                                    QIODevice *outgoingData = nullptr)
 {
-    if (req.url().host() != QLatin1String("psi")) {
+    if (req.url().host() != QLatin1String("psi") || op != QNetworkAccessManager::GetOperation) {
         return QNetworkAccessManager::createRequest(op, req, outgoingData);
     }
 
@@ -108,11 +108,7 @@ NAMNotFoundReply::NAMNotFoundReply(QObject *parent) : QNetworkReply(parent)
 {
     setError(QNetworkReply::ContentNotFoundError, "Not found");
     QTimer::singleShot(0, this, [this]() {
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
         emit errorOccurred(QNetworkReply::ContentNotFoundError);
-#else
-        emit error(QNetworkReply::ContentNotFoundError);
-#endif
     });
     QTimer::singleShot(0, this, &NAMNotFoundReply::finished);
 }

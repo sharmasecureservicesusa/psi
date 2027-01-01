@@ -35,10 +35,18 @@
 #include "minicmd.h"
 #include "typeaheadfind.h"
 #include "ui_chatdlg.h"
+#include "widgets/MamHistorySource.h"
 #include "widgets/actionlineedit.h"
+
+#include <QPointer>
+#include <QSet>
 
 class IconAction;
 class PsiContact;
+class MamChatWidget;
+class HistorySync;
+class QMimeData;
+namespace XMPP { class MAMTask; }
 
 class PsiChatDlg : public ChatDlg {
     Q_OBJECT
@@ -46,16 +54,30 @@ public:
     PsiChatDlg(const Jid &jid, PsiAccount *account, TabManager *tabManager);
     ~PsiChatDlg();
 
-    virtual void setVSplitterPosition(int log, int chat);
+    void setVSplitterPosition(int log, int chat) override;
+    void         setJid(const Jid &jid) override;
+
+    XMPP::EncryptedSession *encryptionSession() const override;
+    QString                 encryptionMethodId() const override;
+    // One entry point for menu, paste and drop sharing with optional AES-GCM.
+    void shareFiles(const QMimeData *data = nullptr);
 
 protected:
     // reimplemented
-    void contextMenuEvent(QContextMenuEvent *);
-    void doSend();
-    bool eventFilter(QObject *obj, QEvent *event);
+    void contextMenuEvent(QContextMenuEvent *) override;
+    void doSend() override;
+    bool eventFilter(QObject *obj, QEvent *event) override;
 
 private:
     void setContactToolTip(QString text);
+    void setEncryptionMethod(const QString &methodId, bool persist);
+    void loadOlderMamMessages();
+    void loadMamRange(const MamHistorySource::Request &);
+    void updateDisplayedState();
+    bool displayNativeMessage(const MessageView &mv, const MessageEvent::Ptr &delivery = {}) override;
+    bool scrollNativeHistory(bool down) override;
+    void clearNativeHistory() override;
+    void rebuildEncryptionSession();
     void showOwnFingerprint();
     void sendOwnPublicKey();
     void sendPublicKey();
@@ -80,7 +102,7 @@ private slots:
     void    doSwitchJidMode();
     void    copyUserJid();
     void    actActiveContacts();
-    void    actPgpToggled(bool);
+    void    buildEncryptionMenu();
     void    sendButtonMenu();
     void    editTemplates();
     void    doPasteAndSend();
@@ -88,46 +110,69 @@ private slots:
     void    psButtonEnabled();
 
     // reimplemented
-    void chatEditCreated();
+    void chatEditCreated() override;
 
 private:
-    void initToolBar();
+    void initToolBar() override;
     void initToolButtons();
 
     // reimplemented
-    void      initUi();
-    void      capsChanged();
-    bool      isPgpEncryptionEnabled() const;
-    void      updateJidWidget(const QList<UserListItem *> &ul, int status, bool fromPresence);
-    void      contactUpdated(UserListItem *u, int status, const QString &statusString);
-    void      updateAvatar();
-    void      optionsUpdate();
-    void      updatePgp();
-    void      checkPgpAutostart();
-    void      setPgpEnabled(bool enabled);
-    void      activated();
-    void      setLooks();
-    void      setShortcuts();
-    void      appendSysMsg(const QString &);
-    ChatView *chatView() const;
-    ChatEdit *chatEdit() const;
+    void      initUi() override;
+    void      capsChanged() override;
+    // The compact layout shares a single button between calls and whiteboards.
+    void      updateCallAction();
+    bool      isPgpEncryptionEnabled() const override;
+    void      updateJidWidget(const QList<UserListItem *> &ul, int status, bool fromPresence) override;
+    void      contactUpdated(UserListItem *u, int status, const QString &statusString) override;
+    void      updateAvatar() override;
+    void      updateAvatar(const XMPP::Jid &jid) override;
+    void      optionsUpdate() override;
+    void      updateEncryption() override;
+    void      activated() override;
+    void      setLooks() override;
+    void      setShortcuts() override;
+    void      appendSysMsg(const QString &) override;
+    MamChatWidget *chatTimeline() const override;
+    ChatEdit *chatEdit() const override;
     void      updateAutojidIcon();
     void      setJidComboItem(int pos, const QString &text, const Jid &jid, const QString &icon_str);
 
 private:
     Ui::ChatDlg ui_;
+    MamChatWidget *nativeTimeline_ = nullptr;
+    bool              roomOccupantChat_ = false;
+    bool              updatingJidWidget_ = false;
+    bool              isRoomOccupantChat() const;
+    QPointer<HistorySync> mamTask_;
+    QString mamBeforeId_;
+    QSet<QString>         mamSeenBeforeIds_;
+    bool mamRefreshTail_ = false;
+    qint64 localBeforeId_ = 0;
+    bool localExhausted_ = false;
+    bool localHistoryLoading_ = false;
+    quint64 localHistoryGeneration_ = 0;
+    bool mamExhausted_ = false;
+    bool mamResumeAfterConnect_ = false;
+    bool                  displayedCursorRestored_ = false;
+    bool                  displayedCursorPending_ = false;
 
     QMenu *pm_settings_;
+    QMenu *encryptionMenu_ = nullptr;
+    QMenu *callMenu_       = nullptr;
 
-    ActionList *      actions_;
-    QAction *         act_mini_cmd_;
-    QAction *         act_minimize_;
+    QString                          selectedEncryptionMethod_;
+    QPointer<XMPP::EncryptedSession> encryptionSession_;
+    QPointer<XMPP::EncryptedSession> chatOwnedEncryptionSession_;
+
+    ActionList       *actions_;
+    QAction          *act_mini_cmd_;
+    QAction          *act_minimize_;
     TypeAheadFindBar *typeahead_;
 
     ActionLineEdit *le_autojid;
-    IconAction *    act_autojid;
-    IconAction *    act_active_contacts;
-    IconAction *    act_pastesend_;
+    IconAction     *act_autojid;
+    IconAction     *act_active_contacts;
+    IconAction     *act_pastesend_;
 
     MCmdManager    mCmdManager_;
     MCmdSimpleSite mCmdSite_;

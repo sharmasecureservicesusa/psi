@@ -28,19 +28,21 @@
 #include "activity.h"
 #include "filesharingdownloader.h"
 #include "geolocation.h"
+#include "iris/xmpp_reference.h"
+#include "iris/xmpp_rosterx.h"
+#include "iris/xmpp_status.h"
 #include "mood.h"
 #include "psiactions.h"
 #include "psievent.h"
-#include "xmpp_encryptionhandler.h"
-#include "xmpp_reference.h"
-#include "xmpp_rosterx.h"
-#include "xmpp_status.h"
+#include <iris/xmpp_rtt.h>
 
 #include <QList>
 #include <QUrl>
 #include <functional>
 
 class AvatarFactory;
+struct AccountIncomingMessage;
+enum class RttDelivery;
 class AvCallManager;
 class BookmarkManager;
 class ChatDlg;
@@ -49,18 +51,21 @@ class ContactProfile;
 class EDB;
 class EventDlg;
 class EventQueue;
+class GpgTransaction;
 class FileSharingDeviceOpener;
 class FileSharingItem;
 #ifdef GOOGLE_FT
 class GoogleFileTransfer;
 #endif
-class PEPManager;
 class PrivacyManager;
 class PsiAccount;
 class PsiCon;
 class PsiContact;
 class PsiContactList;
 class PsiHttpAuthRequest;
+class PsiDisplayedSync;
+class ContactSettings;
+class PsiEncryptionController;
 class PsiIcon;
 class QHostAddress;
 class QIcon;
@@ -84,10 +89,12 @@ class WbManager;
 namespace XMPP {
 class AdvancedConnector;
 class Client;
+class EncryptedSession;
+class EncryptionContext;
 class Jid;
 class Message;
 class PubSubItem;
-class PubSubRetraction;
+class Task;
 class QCATLSHandler;
 class Resource;
 class RosterItem;
@@ -101,7 +108,7 @@ using namespace XMPP;
 // sick sick remove this someday please!
 struct GCContact;
 
-class PsiAccount : public QObject, EncryptionHandler {
+class PsiAccount : public QObject {
     Q_OBJECT
 protected:
     PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManager *tabManager);
@@ -117,6 +124,7 @@ public:
     bool           isAvailable() const;
     bool           isActive() const;
     bool           isConnected() const;
+    bool           isServerless() const;
     const QString &name() const;
     const QString &id() const;
 
@@ -126,20 +134,36 @@ public:
     const UserAccount &userAccount() const;
     UserAccount        accountOptions() const;
     virtual void       setUserAccount(const UserAccount &);
-    const Jid &        jid() const;
+    const Jid         &jid() const;
     QString            nameWithJid() const;
 
-    void                    updateFeatures();
-    XMPP::Client *          client() const;
-    virtual ContactProfile *contactProfile() const;
-    EventQueue *            eventQueue() const;
-    EDB *                   edb() const;
-    PsiCon *                psi() const;
-    AvatarFactory *         avatarFactory() const;
-    PrivacyManager *        privacyManager() const;
-    VoiceCaller *           voiceCaller() const;
+    void                     updateFeatures();
+    XMPP::Client            *client() const;
+    ContactSettings *contactSettings() const;
+    PsiEncryptionController *encryptionController() const;
+    // Lookup and retain a session through Psi's own contact/MUC/chat owners.
+    XMPP::EncryptedSession  *encryptionSession(const QString &methodId, const Jid &peer, bool groupchat = false);
+    virtual ContactProfile  *contactProfile() const;
+    EventQueue              *eventQueue() const;
+    void                     clearEventQueue();
+    void                     clearContactEvents(const XMPP::Jid &jid);
+    PsiDisplayedSync         *displayedSync() const;
+    void                     forgetLocallyDeletedEvents(const QString &peer, const QStringList &incomingIds,
+                                                        const QStringList &outgoingIds);
+    EDB                     *edb() const;
+    PsiCon                  *psi() const;
+    AvatarFactory           *avatarFactory() const;
+    PrivacyManager          *privacyManager() const;
+    VoiceCaller             *voiceCaller() const;
 #ifdef WHITEBOARDING
     WbManager *wbManager() const;
+    // Whether \a jid, or one of its resources for a bare JID, advertises calls or whiteboards.
+    bool canCall(const Jid &jid) const;
+    bool canWhiteboard(const Jid &jid) const;
+    // Whether the call action starts a call (true) or a whiteboard-only session (false).
+    bool callUsesMedia(const Jid &jid) const;
+    // The JID a call or whiteboard action addresses: the bare JID of a contact, the full JID of a group chat occupant.
+    Jid sessionTarget(const Jid &jid) const;
 #endif
     Status        status() const;
     static Status loggedOutStatus();
@@ -155,17 +179,17 @@ public:
     bool               loggedIn() const;
     void               setNick(const QString &);
     QString            nick() const;
-    const Mood &       mood() const;
-    const Activity &   activity() const;
+    const Mood        &mood() const;
+    const Activity    &activity() const;
     const GeoLocation &geolocation() const;
     bool               hasPgp() const;
     QString            pgpKeyId() const;
-    QHostAddress *     localAddress() const;
+    QHostAddress      *localAddress() const;
     void               setKnownPgpKeys(const VarList &list);
     void               removeKnownPgpKey(const QString &jid);
 
-    ChatDlg *        findChatDialog(const Jid &jid, bool compareResource = true) const;
-    ChatDlg *        findChatDialogEx(const Jid &jid, bool ignoreResource = false) const;
+    ChatDlg         *findChatDialog(const Jid &jid, bool compareResource = true) const;
+    ChatDlg         *findChatDialogEx(const Jid &jid) const;
     QList<ChatDlg *> findChatDialogs(const Jid &jid, bool compareResource = true) const;
 
     QList<PsiContact *> activeContacts() const;
@@ -193,8 +217,6 @@ public:
 
     bool notifyOnline() const;
 
-    void updateAlwaysVisibleContact(PsiContact *pc);
-
     void modify();
     void reconfigureFTManager();
     void changeVCard();
@@ -203,31 +225,31 @@ public:
     void doDisco();
     void doWakeup();
 
-    void        showXmlConsole();
+    void        showXmlConsole(const QString &filterJid = {});
     void        openAddUserDlg();
     void        openAddUserDlg(const XMPP::Jid &jid, const QString &nick, const QString &group);
     bool        groupChatJoin(const QString &host, const QString &room, const QString &nick, const QString &pass,
-                              bool nohistory = false);
+                              bool nohistory = false, const QDateTime &localHistoryTime = {});
     void        groupChatSetStatus(const QString &host, const QString &room, const Status &);
     void        groupChatChangeNick(const QString &host, const QString &room, const QString &nick, const Status &);
     void        groupChatLeave(const QString &host, const QString &room);
-    void        setLocalMucBookmarks(const QStringList &sl);
-    void        setIgnoreMucBookmarks(const QStringList &sl);
-    QStringList localMucBookmarks() const;
-    QStringList ignoreMucBookmarks() const;
+    bool        directHistoryEnabled(const Jid &peer) const;
+    bool        mucHistoryEnabled(const Jid &room) const;
+    bool        mucHistoryLoggingEnabled(const Jid &room) const;
 
     void shareImage(const Jid &target, const QImage &image, const QString &description,
                     std::function<void(const QString &getUrl)> callback = std::function<void(const QString &getUrl)>());
 
+    Jid                        occupantIdentity(const Jid &address) const;
     Jid                        realJid(const Jid &j) const;
-    PsiContact *               selfContact() const;
+    PsiContact                *selfContact() const;
     const QList<PsiContact *> &contactList() const;
     int                        onlineContactsCount() const;
-    PsiContact *               findContact(const Jid &jid) const;
-    UserListItem *             find(const Jid &) const;
+    PsiContact                *findContact(const Jid &jid) const;
+    UserListItem              *find(const Jid &) const;
     QList<UserListItem *>      findRelevant(const Jid &) const;
-    UserListItem *             findFirstRelevant(const Jid &) const;
-    UserList *                 userList() const;
+    UserListItem              *findFirstRelevant(const Jid &) const;
+    UserList                  *userList() const;
     bool                       usingSSL() const;
 
     bool checkConnected(QWidget *parent = nullptr);
@@ -246,6 +268,8 @@ public:
         eSend,
         eIncomingFT,
         eFTComplete,
+        eIncomingCall, // repeated while a call or whiteboard invitation rings
+        eOutgoingCall, // repeated while the contact's devices ring
         eSoundLast
     };
     void playSound(SoundType onevent);
@@ -258,12 +282,11 @@ public:
 
     QStringList hiddenChats(const Jid &) const;
 
-    bool isPgpEnabled(const Jid &jid) const;
-    void setPgpEnabled(const Jid &jid, const bool value);
-    int  sendPgpEncryptedMessage(const Message &);
+    int  sendPgpEncryptedMessage(const Message &, const MessageEvent::Ptr &delivery = {});
 
     // sucks sucks sucks sucks sucks sucks sucks
-    GCContact *        findGCContact(const Jid &j) const;
+    bool               isRoomPrivatePeer(const Jid &) const;
+    GCContact         *findGCContact(const Jid &j) const;
     XMPP::Status       gcContactStatus(const Jid &j);
     const QStringList &groupchats() const;
 
@@ -277,10 +300,10 @@ public:
 
     void deleteQueueFile();
 
-    PEPManager *       pepManager();
+    XMPP::Task        *publishPep(const QDomElement &payload, const QString &node = {});
     ServerInfoManager *serverInfoManager();
-    BookmarkManager *  bookmarkManager();
-    AvCallManager *    avCallManager();
+    BookmarkManager   *bookmarkManager();
+    AvCallManager     *avCallManager();
 
     void    clearCurrentConnectionError();
     QString currentConnectionError() const;
@@ -311,6 +334,9 @@ public:
 
 signals:
     void accountDestroyed();
+#ifdef GROUPCHAT
+    void mucUnreadChanged();
+#endif
     void connectionError(const QString &errorInfo);
     void disconnected();
     void reconnecting();
@@ -356,9 +382,13 @@ public slots:
 
     // dj_ originally referred to 'direct jabber', if you care
     void dj_sendMessage(Message &, bool log = true);
+    void sendRttMessage(const Jid &peer, const XMPP::Rtt::Packet &packet, const QString &methodId,
+                        std::function<bool()> allowed, std::function<void(bool)> completed);
+    void dj_sendMessage(Message &, bool log, XMPP::EncryptedSession *session, const QString &methodId,
+                        const MessageEvent::Ptr &delivery = {});
     void dj_newMessage(const Jid &jid, const QString &body, const QString &subject, const QString &thread);
     void dj_replyMessage(const Jid &jid, const QString &body);
-    void dj_replyMessage(const Jid &jid, const QString &body, const QString &subject, const QString &thread);
+    void dj_replyMessage(const XMPP::Jid &jid, const QString &body, const QString &subject, const QString &thread);
     void dj_addAuth(const Jid &);
     void dj_addAuth(const Jid &, const QString &);
     void dj_add(const XMPP::Jid &, const QString &, const QStringList &, bool authReq);
@@ -385,7 +415,7 @@ public slots:
     void     actionHistory(const Jid &);
     ChatDlg *actionOpenChat(const Jid &);
     void     actionOpenSavedChat(const Jid &);
-    void     actionOpenChat2(const Jid &);
+    ChatDlg *actionOpenChat2(const Jid &);
     void     actionOpenChatSpecific(const Jid &);
     void     actionOpenPassiveChatSpecific(const Jid &);
 #ifdef WHITEBOARDING
@@ -410,7 +440,10 @@ public slots:
     void actionJoin(const ConferenceBookmark &bookmark, bool connectImmediately, bool custom = true);
     void actionDisco(const Jid &, const QString &);
     void actionInvite(const Jid &, const QString &);
+    // To the contact (all its devices) or a group chat occupant.
     void actionVoice(const Jid &);
+    // To exactly this JID.
+    void actionVoiceSpecific(const Jid &);
     void actionExecuteCommand(const Jid &j, const QString & = QString());
     void actionExecuteCommandSpecific(const Jid &, const QString & = QString());
     void actionSetBlock(bool);
@@ -427,7 +460,7 @@ public slots:
     void actionUnassignPgpKey(const Jid &);
 
     void invokeGCMessage(const Jid &);
-    void invokeGCChat(const Jid &);
+    ChatDlg *invokeGCChat(const Jid &);
     void invokeGCInfo(const Jid &);
 
 private slots:
@@ -441,7 +474,6 @@ private slots:
     void cs_warning(int);
     void cs_error(int);
     void client_rosterRequestFinished(bool, int, const QString &);
-    void jt_resolveContactName();
     void client_rosterItemAdded(const RosterItem &);
     void client_rosterItemUpdated(const RosterItem &);
     void client_rosterItemRemoved(const RosterItem &);
@@ -477,16 +509,14 @@ private slots:
 #endif
 
     void itemPublished(const Jid &, const QString &, const PubSubItem &);
-    void itemRetracted(const Jid &, const QString &, const PubSubRetraction &);
+    void itemRetracted(const Jid &, const QString &);
 
     void chatMessagesRead(const Jid &);
 #ifdef GROUPCHAT
     void groupChatMessagesRead(const Jid &);
 #endif
-    void edb_finished();
 
     void pgp_verifyFinished();
-    void pgp_encryptFinished();
     void pgp_decryptFinished();
 
     void ed_addAuth(const Jid &);
@@ -518,51 +548,64 @@ private slots:
     void simulateContactOffline(const XMPP::Jid &contact);
 
 private:
+#ifdef GROUPCHAT
+    void autoJoinBookmark(const ConferenceBookmark &bookmark);
+#endif
     class Private;
     friend class Private;
     Private *d;
 
-    void handleEvent(const PsiEvent::Ptr &e, ActivationType activationType);
+    void handleEvent(const PsiEvent::Ptr &e, ActivationType activationType,
+                     const AccountIncomingMessage *incoming = nullptr, bool transient = false);
 
     void login();
+    void loginServerless();
     void logout(bool fast, const Status &s);
 
     void          deleteAllDialogs();
     void          simulateContactOffline(UserListItem *);
     void          simulateRosterOffline();
     void          cpUpdate(const UserListItem &, const QString &rname = "", bool fromPresence = false);
-    UserListItem *addUserListItem(const Jid &jid, const QString &nick = "");
-    void          logEvent(const Jid &, const PsiEvent::Ptr &, int);
-    void          queueEvent(const PsiEvent::Ptr &e, ActivationType activationType);
+    UserListItem *addUserListItem(const Jid &jid, const QString &nick = "", bool roomPrivate = false);
+    void          logEvent(const Jid &, const PsiEvent::Ptr &, int, const MessageEvent::Ptr &delivery = {});
+    void          queueEvent(const PsiEvent::Ptr &e, ActivationType activationType, bool roomPrivate);
     void          openNextEvent(const UserListItem &, ActivationType activationType);
     void          updateReadNext(const Jid &);
-    ChatDlg *     ensureChatDlg(const Jid &);
+    ChatDlg      *ensureChatDlg(const Jid &);
     void          lastStepLogin();
-    void          processIncomingMessage(const Message &);
+    void          processIncomingMessage(const AccountIncomingMessage &, bool suppressionChecked = false);
+    void          checkLocalMessage(const AccountIncomingMessage &, std::function<void(bool)>);
     void          processMessageQueue();
     void          processPgpEncryptedMessage(const Message &);
     void          processPgpEncryptedMessageNext();
     void          processPgpEncryptedMessageDone();
-    void          verifyStatus(const Jid &j, const Status &s);
-    bool          passwordPrompt();
-    void          sentInitialPresence();
-    void          requestAvatarsForAllContacts();
+    void sendMessageInternal(Message &message, bool log, XMPP::EncryptedSession *session, const QString &methodId,
+                             bool allowTransientSession, const MessageEvent::Ptr &delivery = {});
+    void finishSentMessage(const Message &message, bool log, const QString &ciphertextIdentity = {},
+                           const MessageEvent::Ptr &delivery = {});
+    void pgp_encryptFinished(GpgTransaction *, const MessageEvent::Ptr &delivery);
+    XMPP::EncryptedSession *outgoingEncryptionSession(const QString &methodId, const Jid &peer, bool &transient);
+    void sendEncryptedMessage(const Message &message, bool log, const QString &methodId,
+                              XMPP::EncryptedSession *session, bool allowTransientSession,
+                              const MessageEvent::Ptr &delivery = {});
+    void verifyStatus(const Jid &j, const Status &s);
+    bool passwordPrompt();
+    void sentInitialPresence();
+    void requestAvatarsForAllContacts();
 
     void      processChatsHelper(const Jid &jid, bool removeEvents);
     void      processChats(const Jid &);
-    ChatDlg * openChat(const Jid &, ActivationType activationType);
+    ChatDlg  *openChat(const Jid &, ActivationType activationType);
     EventDlg *createEventDlg(const Jid &);
     friend class PsiCon;
 
     bool isDisconnecting, notifyOnlineOk, doReconnect, rosterDone, presenceSent, v_isActive;
-    void cleanupStream();
+    void cleanupStream(bool warnIfUnconfirmed = true);
 
     QWidget *findDialog(const QMetaObject &mo, const Jid &jid, bool compareResource) const;
     void     findDialogs(const QMetaObject &mo, const Jid &jid, bool compareResource, QList<void *> *list) const;
     void     findDialogs(const QMetaObject &mo, QList<void *> *list) const;
 
-    bool decryptMessageElement(QDomElement &element) override;
-    bool encryptMessageElement(QDomElement &element) override;
     void userListItemUnavailable(UserListItem *u, const Jid &j, const Resource &r, bool *doSound = nullptr,
                                  bool *doPopup = nullptr);
     void updateClientVersionInfo();

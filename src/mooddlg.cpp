@@ -19,13 +19,10 @@
 
 #include "mooddlg.h"
 
+#include "iris/xmpp_client.h"
 #include "moodcatalog.h"
-#include "pepmanager.h"
 #include "psiaccount.h"
 #include "psiiconset.h"
-#include "xmpp_client.h"
-#include "xmpp_pubsubitem.h"
-#include "xmpp_task.h"
 
 MoodDlg::MoodDlg(QList<PsiAccount *> list) : QDialog(nullptr), pa_(list)
 {
@@ -43,7 +40,7 @@ MoodDlg::MoodDlg(QList<PsiAccount *> list) : QDialog(nullptr), pa_(list)
     PsiAccount *pa = pa_.first();
     Mood::Type  mt = pa->mood().type();
     int         i  = 1;
-    for (MoodCatalog::Entry e : MoodCatalog::instance()->entries()) {
+    for (const MoodCatalog::Entry &e : MoodCatalog::instance()->entries()) {
         ui_.cb_type->addItem(IconsetFactory::icon("mood/" + e.value()).icon(), e.text());
         if (e.type() == mt) {
             ui_.cb_type->setCurrentIndex(i);
@@ -55,16 +52,11 @@ MoodDlg::MoodDlg(QList<PsiAccount *> list) : QDialog(nullptr), pa_(list)
 
 void MoodDlg::setMood()
 {
-    QString moodstr = ui_.cb_type->currentText();
-    for (PsiAccount *pa : pa_) {
-        if (moodstr == tr("<unset>")) {
-            pa->pepManager()->disable("mood", PEP_MOOD_NS, "current");
-        } else {
-            Mood::Type type = MoodCatalog::instance()->findEntryByText(moodstr).type();
-            pa->pepManager()->publish(
-                PEP_MOOD_NS,
-                PubSubItem("current", Mood(type, ui_.le_text->text()).toXml(*pa->client()->rootTask()->doc())));
-        }
-    }
+    const auto moodstr = ui_.cb_type->currentText();
+    Mood mood;
+    if (moodstr != tr("<unset>"))
+        mood = Mood(MoodCatalog::instance()->findEntryByText(moodstr).type(), ui_.le_text->text());
+    for (PsiAccount *pa : std::as_const(pa_))
+        pa->publishPep(mood.toXml(*pa->client()->doc()));
     close();
 }

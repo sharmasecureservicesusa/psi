@@ -22,6 +22,14 @@
 #include <QDir>
 #include <QDirIterator>
 
+#ifndef NO_Theme_ZIP
+#define Theme_ZIP
+#endif
+
+#ifdef Theme_ZIP
+#include "zip/zip.h"
+#endif
+
 ThemePrivate::ThemePrivate(PsiThemeProvider *provider) :
     provider(provider), name(QObject::tr("Unnamed")), caseInsensitiveFS(false)
 {
@@ -29,13 +37,9 @@ ThemePrivate::ThemePrivate(PsiThemeProvider *provider) :
 
 ThemePrivate::~ThemePrivate() { }
 
-bool ThemePrivate::load() { return false; }
+bool ThemePrivate::load(const QString &) { return false; }
 
-bool ThemePrivate::load(std::function<void(bool)> loadCallback)
-{
-    Q_UNUSED(loadCallback);
-    return false;
-}
+bool ThemePrivate::load(const QString &, std::function<void(bool)>) { return false; }
 
 bool ThemePrivate::hasPreview() const { return false; }
 
@@ -94,7 +98,7 @@ public:
     bool fileExists(const QString &fileName)
     {
         QString base = baseDir.path() + QLatin1Char('/');
-        if (QFileInfo(base + fileName).exists()) {
+        if (QFileInfo::exists(base + fileName)) {
             return true;
         }
         if (caseInsensetive) {
@@ -102,11 +106,21 @@ public:
                 updateCiFsCache();
             }
             QString realFN = ciFSCache.value(fileName.toLower());
-            if (!realFN.isEmpty() && QFileInfo(base + realFN).exists()) {
+            if (!realFN.isEmpty() && QFileInfo::exists(base + realFN)) {
                 return true;
             }
         }
         return false;
+    }
+
+    QStringList listAll()
+    {
+        QString      base = baseDir.path() + QLatin1Char('/');
+        QDirIterator it(baseDir.path(), QDir::Files, QDirIterator::Subdirectories);
+        QStringList  ret;
+        while (it.hasNext())
+            ret << it.next();
+        return ret;
     }
 };
 
@@ -124,7 +138,7 @@ public:
         QByteArray ba;
 
         if (!z.readFile(n, &ba)) {
-            z.readFile(n.mid(baseName.count()), &ba);
+            z.readFile(n.mid(baseName.size()), &ba);
         }
 
         return ba;
@@ -137,8 +151,10 @@ public:
         if (z.fileExists(n)) {
             return true;
         }
-        return z.fileExists(n.mid(baseName.count()));
+        return z.fileExists(n.mid(baseName.size()));
     }
+
+    QStringList listAll() { return z.list(); }
 };
 #endif
 
@@ -152,7 +168,7 @@ Theme::ResourceLoader *ThemePrivate::resourceLoader() const
     }
 #ifdef Theme_ZIP
     else if (Theme::isCompressed(fi)) {
-        UnZip z;
+        UnZip z(fi.filePath());
         if (z.open()) {
             if (caseInsensitiveFS) {
                 z.setCaseSensitivity(UnZip::CS_Insensitive);

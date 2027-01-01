@@ -21,11 +21,12 @@
 #define PROXYDLG_H
 
 #include "ui_proxy.h"
-//#include "ui_proxyedit.h"
+// #include "ui_proxyedit.h"
 
 #include <QGroupBox>
 #include <QList>
 #include <QPointer>
+#include <QUrl>
 
 class OptionsTree;
 class ProxyItem;
@@ -43,11 +44,18 @@ public:
     int     port;
     bool    useAuth;
     QString url;
+    QString dnsMode; // off, doh or tcp: a DNS server reached through the proxy, for remote SRV lookups
+    QString dohUrl;
+    QString dnsHost;
+    int     dnsPort;
 
     void        toOptions(OptionsTree *o, QString base) const;
     void        fromOptions(OptionsTree *o, QString base);
     QDomElement toXml(QDomDocument *) const;
     bool        fromXml(const QDomElement &);
+
+    // The DNS server for XMPP::AdvancedConnector::setRemoteDns(), empty when the proxy resolves the domain
+    QUrl dnsServer() const;
 };
 
 class ProxyDlg : public QDialog {
@@ -64,7 +72,7 @@ public:
     friend class Private;
 
 private:
-    Private * d;
+    Private  *d;
     Ui::Proxy ui_;
 };
 
@@ -120,8 +128,8 @@ private slots:
 private:
     void loadItem(const QString &obj);
 
-    OptionsTree *          ot_;
-    ProxyChooser *         pc_;
+    OptionsTree           *ot_;
+    ProxyChooser          *pc_;
     QPointer<QComboBox>    cb_;
     QMap<QString, QString> items_;
     QMap<QString, QString> tmp_;

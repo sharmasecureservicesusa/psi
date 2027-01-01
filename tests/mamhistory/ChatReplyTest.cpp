@@ -1,0 +1,269 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "chatreply.h"
+#include "historymessageextras.h"
+#include <QtTest>
+#include <iris/xmpp.h>
+#include <iris/xmpp_clientstream.h>
+#include <iris/xmpp_message.h>
+using namespace XMPP;
+
+class ReplyConnector : public Connector {
+public:
+    void        setOptHostPort(const QString &, quint16) override { }
+    void        connectToServer(const QString &) override { }
+    ByteStream *stream() const override { return nullptr; }
+    void        done() override { }
+};
+
+class ChatReplyTest : public QObject {
+    Q_OBJECT
+private slots:
+    void explicitReplyUsesTargetThread()
+    {
+        ReplyConnector connector;
+        ClientStream stream(&connector);
+        Message message(Jid("peer@example.org"));
+        message.setType(Message::Type::Chat);
+        message.setBody(QStringLiteral("answer"));
+        message.setThread(QStringLiteral("newer"), true);
+        ChatReply reply { "target", "peer@example.org", "Peer", "question" };
+        reply.thread = QStringLiteral("original");
+        applyMessageReply(message, reply);
+        Message received;
+        QVERIFY(received.fromStanza(message.toStanza(&stream)));
+        QCOMPARE(received.thread(), reply.thread);
+        Message restored;
+        restored.setBody(received.body());
+        HistoryMessageExtras::restore(HistoryMessageExtras::encode(received), restored);
+        QCOMPARE(restored.thread(), reply.thread);
+
+        reply.thread.clear();
+        applyMessageReply(message, reply);
+        QVERIFY(message.thread().isEmpty());
+    }
+
+    void wireAndLocalHistoryRetainReplyAndUnicodeFallback()
+    {
+        ReplyConnector connector;
+        ClientStream   stream(&connector);
+        Message        outgoing(Jid("room@example.org"));
+        outgoing.setType(Message::Type::Groupchat);
+        outgoing.setId("new-message");
+        outgoing.setBody(QString::fromUtf8("Ответ 🦊"));
+        ChatReply reply { "room-stanza-id", "room@example.org/Алиса", "Алиса", QString::fromUtf8("Цитата 🦊\nстрока") };
+        applyMessageReply(outgoing, reply);
+        const auto stanza = outgoing.toStanza(&stream);
+        Message    received;
+        QVERIFY(received.fromStanza(stanza));
+        QCOMPARE(received.reply().id, reply.id);
+        QCOMPARE(received.reply().to.full(), reply.to);
+        QCOMPARE(messageReplyBody(received), QString::fromUtf8("Ответ 🦊"));
+        QVERIFY(messageReply(received).text.contains(reply.text));
+        QVERIFY(received.body().startsWith(QLatin1Char('>')));
+        const auto range = received.bodyFallbacks("urn:xmpp:reply:0").first();
+        int        from, to;
+        QVERIFY(range.toUtf16(received.body(), from, to));
+        QCOMPARE(received.body().mid(to), QString::fromUtf8("Ответ 🦊"));
+        QVERIFY(to > range.end); // Non-BMP characters occupy two UTF-16 units.
+
+        Message restored;
+        restored.setBody(received.body());
+        HistoryMessageExtras::restore(HistoryMessageExtras::encode(received), restored);
+        QCOMPARE(restored.reply().id, reply.id);
+        QCOMPARE(restored.reply().to.full(), reply.to);
+        QCOMPARE(messageReplyBody(restored), QString::fromUtf8("Ответ 🦊"));
+        Message oldHistory;
+        oldHistory.setBody("Old history");
+        HistoryMessageExtras::restore("{\"jabber:x:oob\":[[\"https://example.org/file\"]]}", oldHistory);
+        QVERIFY(!oldHistory.reply().isValid());
+        QCOMPARE(oldHistory.body(), QString("Old history"));
+        QCOMPARE(oldHistory.urlList().size(), 1);
+    }
+
+    void imageOnlyReplyKeepsSafeFallbackAndHistory()
+    {
+        ReplyConnector connector;
+        ClientStream   stream(&connector);
+
+        const auto attachment = Reference(Reference::Data, QStringLiteral("https://example.org/photo.png"));
+        const ChatReply quote { QStringLiteral("quoted-stanza"), QStringLiteral("peer@example.org"),
+                                QStringLiteral("Peer"), QStringLiteral("Quoted text") };
+
+        Message outgoing(Jid(QStringLiteral("peer@example.org")));
+        outgoing.setType(Message::Type::Chat);
+        outgoing.setId(QStringLiteral("photo-reply"));
+        outgoing.setBody(QStringLiteral("")); // A single image, no caption.
+        outgoing.setReferences({ attachment });
+        applyMessageReply(outgoing, quote);
+
+        QCOMPARE(outgoing.reply().id, quote.id);
+        QVERIFY(outgoing.body().startsWith(QStringLiteral("> Peer:\n> Quoted text\n")));
+        QCOMPARE(messageReplyBody(outgoing), QStringLiteral(""));
+        QCOMPARE(outgoing.references().size(), 1);
+        QCOMPARE(outgoing.references().first().begin(), -1); // Still unpositioned.
+        QCOMPARE(outgoing.bodyFallbacks(QStringLiteral("urn:xmpp:reply:0")).size(), 1);
+
+        Message wire;
+        QVERIFY(wire.fromStanza(outgoing.toStanza(&stream)));
+        QCOMPARE(wire.reply().id, quote.id);
+        QCOMPARE(wire.references().size(), 1);
+        QCOMPARE(messageReplyBody(wire), QStringLiteral(""));
+        QCOMPARE(messageReply(wire).id, quote.id);
+
+        Message archived;
+        archived.setBody(wire.body());
+        HistoryMessageExtras::restore(HistoryMessageExtras::encode(wire), archived);
+        QCOMPARE(archived.reply().id, quote.id);
+        QCOMPARE(archived.references().size(), 1);
+        QCOMPARE(messageReplyBody(archived), QStringLiteral(""));
+        QCOMPARE(messageReply(archived).id, quote.id);
+
+        // A room without stanza IDs cannot use <reply/>. Its media-only
+        // message still needs a plain-text quote; the attachment supplies
+        // the answer that follows it, even when the body has no caption.
+        Message legacy(Jid(QStringLiteral("room@example.org")));
+        legacy.setType(Message::Type::Groupchat);
+        legacy.setReferences({ attachment });
+        applyMessageReply(legacy, { {}, {}, QStringLiteral("Peer"), QStringLiteral("Quoted text") });
+        QVERIFY(!legacy.reply().isValid());
+        QCOMPARE(legacy.references().size(), 1);
+        QVERIFY(legacy.body().startsWith(QStringLiteral("> Peer:\n> Quoted text\n")));
+        ChatReply parsed;
+        QVERIFY(plainQuotePrefix(legacy.body(), &parsed, true) > 0);
+        QCOMPARE(parsed.author, QStringLiteral("Peer"));
+        QCOMPARE(parsed.text, QStringLiteral("Quoted text"));
+        QCOMPARE(plainQuotePrefix(legacy.body(), &parsed), 0);
+
+        Message legacyWire;
+        QVERIFY(legacyWire.fromStanza(legacy.toStanza(&stream)));
+        QVERIFY(!legacyWire.reply().isValid());
+        QVERIFY(plainQuotePrefix(legacyWire.body(), &parsed, !legacyWire.references().isEmpty()) > 0);
+        QCOMPARE(legacyWire.references().size(), 1);
+
+        Message legacyHistory;
+        legacyHistory.setBody(legacyWire.body());
+        HistoryMessageExtras::restore(HistoryMessageExtras::encode(legacyWire), legacyHistory);
+        QCOMPARE(legacyHistory.references().size(), 1);
+        QVERIFY(plainQuotePrefix(legacyHistory.body(), &parsed, true) > 0);
+        QCOMPARE(parsed.text, QStringLiteral("Quoted text"));
+
+        // A media reference actually anchored to body characters cannot be
+        // moved just to prepend a quote. Preserve its original offsets.
+        Message positioned;
+        positioned.setBody(QStringLiteral("photo"));
+        Reference anchored(Reference::Data, QStringLiteral("https://example.org/photo.png"));
+        anchored.setRange(0, 4);
+        positioned.setReferences({ anchored });
+        applyMessageReply(positioned, quote);
+        QCOMPARE(positioned.body(), QStringLiteral("photo"));
+        QCOMPARE(positioned.references().first().begin(), 0);
+        QCOMPARE(positioned.references().first().end(), 4);
+        QVERIFY(positioned.bodyFallbacks(QStringLiteral("urn:xmpp:reply:0")).isEmpty());
+        QCOMPARE(positioned.reply().id, quote.id);
+    }
+
+    void quoteWithoutRoomStanzaIdIsPlainBodyText()
+    {
+        // Rooms without XEP-0359 stanza-ids give nothing to reference: send the
+        // name and quote in the body only, with neither <reply/> nor <fallback/>.
+        ReplyConnector connector;
+        ClientStream   stream(&connector);
+        Message        outgoing(Jid("room@example.org"));
+        outgoing.setType(Message::Type::Groupchat);
+        outgoing.setId("new-message");
+        outgoing.setBody("Answer");
+        const ChatReply quote { {}, "room@example.org/Peer", "Peer", "first\nsecond" };
+        QVERIFY(quote.isValid());
+        QVERIFY(!quote.hasReference());
+        applyMessageReply(outgoing, quote);
+        QCOMPARE(outgoing.body(), QString("> Peer:\n> first\n> second\nAnswer"));
+
+        Message received;
+        QVERIFY(received.fromStanza(outgoing.toStanza(&stream)));
+        QVERIFY(!received.reply().isValid());
+        QVERIFY(received.fallbacks().isEmpty());
+        QCOMPARE(received.body(), outgoing.body());
+        QVERIFY(!messageReply(received).isValid());
+        QCOMPARE(messageReplyBody(received), outgoing.body());
+
+        // Existing ranges of another feature must not be shifted.
+        Message media;
+        media.setBody("media description");
+        media.setFallbacks({ { "urn:example:media", { { 0, 5 } }, {} } });
+        applyMessageReply(media, quote);
+        QCOMPARE(media.body(), QString("media description"));
+        QVERIFY(!media.reply().isValid());
+
+        QVERIFY(!ChatReply {}.isValid());
+    }
+
+    void leadingPlainTextQuoteIsRecognized()
+    {
+        // Exactly what applyMessageReply() sends without a reference id.
+        const QString sent = QString::fromUtf8("> Vitozz:\n> У меня сейчас света нет\nа ещё вернул реакции");
+        ChatReply     quote;
+        const int     end = plainQuotePrefix(sent, &quote);
+        QCOMPARE(sent.mid(end), QString::fromUtf8("а ещё вернул реакции"));
+        QVERIFY(quote.isValid());
+        QVERIFY(!quote.hasReference());
+        QCOMPARE(quote.author, QString("Vitozz"));
+        QCOMPARE(quote.text, QString::fromUtf8("У меня сейчас света нет"));
+
+        // Several lines, no author line, CRLF and missing space after '>'.
+        const QString multi = QStringLiteral(">first\r\n> second\nanswer");
+        QCOMPARE(multi.mid(plainQuotePrefix(multi, &quote)), QString("answer"));
+        QVERIFY(quote.author.isEmpty());
+        QCOMPARE(quote.text, QString("first\nsecond"));
+
+        // A lone "> Nick:" line is the quoted text itself, not an author.
+        const QString single = QStringLiteral("> Note:\nanswer");
+        QVERIFY(plainQuotePrefix(single, &quote) > 0);
+        QVERIFY(quote.author.isEmpty());
+        QCOMPARE(quote.text, QString("Note:"));
+
+        // Not a reply: no answer after the quote, a quote not at the start,
+        // or ordinary text.
+        QCOMPARE(plainQuotePrefix(QStringLiteral("> only a quote")), 0);
+        QCOMPARE(plainQuotePrefix(QStringLiteral("> Nick:\n> quote\n  \n")), 0);
+        QCOMPARE(plainQuotePrefix(QStringLiteral("> Nick:\n> quote\n"), nullptr, true),
+                 QStringLiteral("> Nick:\n> quote\n").size());
+        QCOMPARE(plainQuotePrefix(QStringLiteral("text\n> later quote\nmore")), 0);
+        QCOMPARE(plainQuotePrefix(QStringLiteral("a > b\nc")), 0);
+
+        // Round trip through applyMessageReply().
+        Message outgoing;
+        outgoing.setBody("Answer");
+        applyMessageReply(outgoing, { {}, {}, "Peer", "first\nsecond" });
+        const int prefix = plainQuotePrefix(outgoing.body(), &quote);
+        QCOMPARE(outgoing.body().mid(prefix), QString("Answer"));
+        QCOMPARE(quote.author, QString("Peer"));
+        QCOMPARE(quote.text, QString("first\nsecond"));
+    }
+
+    void invalidFallbackDoesNotEraseMessageAndOverlapsAreMerged()
+    {
+        Message message;
+        message.setBody("quote\nanswer");
+        message.setReply({ {}, "target" });
+        message.setFallbacks({ { "urn:xmpp:reply:0", { { 0, 200 } }, {} } });
+        QCOMPARE(messageReplyBody(message), message.body());
+        message.setFallbacks({ { "urn:xmpp:reply:0", { { 0, 3 }, { 1, 6 } }, {} } });
+        QCOMPARE(messageReplyBody(message), QString("answer"));
+        message.setReply({});
+        QCOMPARE(messageReplyBody(message), message.body());
+    }
+
+    void anotherFeaturesFallbackRangesAreNotShiftedByReply()
+    {
+        Message message;
+        message.setBody("media description");
+        message.setFallbacks({ { "urn:example:media", { { 0, 5 } }, {} } });
+        applyMessageReply(message, { "target", "peer@example.org", "Peer", "quoted text" });
+        QCOMPARE(message.body(), QString("media description"));
+        QCOMPARE(message.reply().id, QString("target"));
+        QCOMPARE(message.bodyFallbacks("urn:example:media").first().end, 5);
+        QVERIFY(message.bodyFallbacks("urn:xmpp:reply:0").isEmpty());
+    }
+};
+QTEST_GUILESS_MAIN(ChatReplyTest)
+#include "ChatReplyTest.moc"

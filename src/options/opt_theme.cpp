@@ -26,6 +26,7 @@
 #include "ui_opt_theme.h"
 
 #include <QDialog>
+#include <QMap>
 #include <QSortFilterProxyModel>
 #include <QTimer>
 #include <QToolButton>
@@ -35,6 +36,11 @@
 class OptAppearanceThemeUI : public QWidget, public Ui::OptAppearanceTheme {
 public:
     OptAppearanceThemeUI() : QWidget() { setupUi(this); }
+    struct Form {
+        OptionsTab *options;
+        QWidget    *panel;
+    };
+    QMap<QString, Form> forms;
 };
 
 OptionsTabAppearanceThemes::OptionsTabAppearanceThemes(QObject *parent) :
@@ -44,7 +50,8 @@ OptionsTabAppearanceThemes::OptionsTabAppearanceThemes(QObject *parent) :
 
 void OptionsTabAppearanceThemes::setData(PsiCon *psi, QWidget *w)
 {
-    for (PsiThemeProvider *provider : psi->themeManager()->registeredProviders()) {
+    const auto &providers = psi->themeManager()->registeredProviders();
+    for (PsiThemeProvider *provider : providers) {
         addTab(new OptionsTabAppearanceTheme(this, provider));
     }
     MetaOptionsTab::setData(psi, w);
@@ -70,6 +77,20 @@ QWidget *OptionsTabAppearanceTheme::widget()
     w                       = new OptAppearanceThemeUI();
     OptAppearanceThemeUI *d = static_cast<OptAppearanceThemeUI *>(w);
 
+    d->lbl_style->hide();
+    d->cmb_style->hide();
+    // Keep pending edits when the selection changes before Apply.
+    const auto ids = provider->themeIds();
+    for (const auto &id : ids) {
+        if (auto *options = provider->themeOptions(id, this)) {
+            auto *panel = options->widget();
+            d->verticalLayout->insertWidget(1, panel);
+            panel->hide();
+            d->forms.insert(id, { options, panel });
+            connect(options, &OptionsTab::dataChanged, this, &OptionsTab::dataChanged);
+        }
+    }
+
     unsortedModel = new PsiThemeModel(provider, this);
 
     themesModel = new QSortFilterProxyModel(this);
@@ -83,6 +104,7 @@ QWidget *OptionsTabAppearanceTheme::widget()
             SLOT(themeSelected(QModelIndex, QModelIndex)));
 
     connect(themesModel, SIGNAL(rowsInserted(QModelIndex, int, int)), SLOT(modelRowsInserted(QModelIndex, int, int)));
+    connect(d->cmb_style, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { emit dataChanged(); });
 
     QTimer::singleShot(0, unsortedModel, &PsiThemeModel::load);
 
@@ -91,7 +113,7 @@ QWidget *OptionsTabAppearanceTheme::widget()
 
 void OptionsTabAppearanceTheme::themeSelected(const QModelIndex &current, const QModelIndex &previous)
 {
-    Q_UNUSED(current);
+    updateStyles(current);
     if (!previous.isValid()) {
         return; // Psi won't start if it's impossible to load any theme. So we always have previous.
     }
@@ -105,11 +127,12 @@ void OptionsTabAppearanceTheme::modelRowsInserted(const QModelIndex &parent, int
         // const QSize buttonSize = QSize(21,21);
         for (int i = first; i <= last; i++) {
             const QModelIndex index = themesModel->index(i, 0);
-            const QString     id    = themesModel->data(index, PsiThemeModel::IdRole).toString();
             if (themesModel->data(index, PsiThemeModel::IsCurrent).toBool()) {
                 d->themeView->setCurrentIndex(index);
+                updateStyles(index);
             }
 #if 0
+            const QString id    = themesModel->data(index, PsiThemeModel::IdRole).toString();
             const QString themeName = themesModel->data(index, PsiThemeModel::TitleRole).toString();
             bool isPsi = id.startsWith("psi");
             const QPixmap client = isPsi ? IconsetFactory::iconPtr("clients/psi")->icon()
@@ -149,7 +172,7 @@ void OptionsTabAppearanceTheme::showThemeScreenshot()
     if (!w || !sender()->inherits("QToolButton"))
         return;
     OptAppearanceThemeUI *d   = static_cast<OptAppearanceThemeUI *>(w);
-    QToolButton *         btn = static_cast<QToolButton *>(sender());
+    QToolButton          *btn = static_cast<QToolButton *>(sender());
     if (btn) {
         if (screenshotDialog)
             delete (screenshotDialog);
@@ -164,10 +187,10 @@ void OptionsTabAppearanceTheme::showThemeScreenshot()
         const QPixmap     scr   = unsortedModel->data(index, PsiThemeModel::HasPreviewRole).value<QPixmap>();
 
         screenshotDialog->setWindowTitle(tr("%1 Screenshot").arg(name_));
-        screenshotDialog->setWindowIcon(QIcon(IconsetFactory::iconPtr("psi/logo_128")->icon()));
+        screenshotDialog->setWindowIcon(QIcon(IconsetFactory::iconPtr("psi/main")->icon()));
 
         QBoxLayout *box   = new QBoxLayout(QBoxLayout::LeftToRight, screenshotDialog);
-        QLabel *    image = new QLabel(screenshotDialog);
+        QLabel     *image = new QLabel(screenshotDialog);
         if (!scr.isNull()) {
             image->setPixmap(scr);
         } else {
@@ -186,21 +209,40 @@ QString OptionsTabAppearanceTheme::getThemeId(const QString &objName) const
     return (index > 0 ? objName.right(objName.length() - index - 1) : QString());
 }
 
+void OptionsTabAppearanceTheme::updateStyles(const QModelIndex &index)
+{
+    auto                  styles = themesModel->data(index, PsiThemeModel::StylesListRole).toStringList();
+    OptAppearanceThemeUI *d      = static_cast<OptAppearanceThemeUI *>(w);
+    const QString id = index.data(PsiThemeModel::IdRole).toString();
+    for (auto it = d->forms.cbegin(); it != d->forms.cend(); ++it)
+        it.value().panel->setVisible(it.key() == id);
+    d->lbl_style->setVisible(!styles.isEmpty());
+    d->cmb_style->setVisible(!styles.isEmpty());
+    d->cmb_style->blockSignals(true);
+    d->cmb_style->clear();
+    for (auto const &s : std::as_const(styles)) {
+        d->cmb_style->addItem(s);
+    }
+    d->cmb_style->setCurrentText(themesModel->data(index, PsiThemeModel::CurrentStyleRole).toString());
+    d->cmb_style->blockSignals(false);
+}
+
 void OptionsTabAppearanceTheme::applyOptions()
 {
     if (!w)
         return;
 
     OptAppearanceThemeUI *d = static_cast<OptAppearanceThemeUI *>(w);
-    themesModel->setData(d->themeView->currentIndex(), true, PsiThemeModel::IsCurrent);
+    for (const auto &form : std::as_const(d->forms))
+        form.options->applyOptions();
+    themesModel->setData(d->themeView->currentIndex(), d->cmb_style->currentText(), PsiThemeModel::IsCurrent);
 }
 
 void OptionsTabAppearanceTheme::restoreOptions()
 {
-#if 0
-    if ( !w )
+    if (!w)
         return;
-
-    OptAppearanceThemeUI *d = static_cast<OptAppearanceThemeUI *>(w);
-#endif
+    auto *d = static_cast<OptAppearanceThemeUI *>(w);
+    for (const auto &form : std::as_const(d->forms))
+        form.options->restoreOptions();
 }

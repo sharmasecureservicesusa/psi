@@ -20,7 +20,7 @@
 #include "translationmanager.h"
 
 #include "applicationinfo.h"
-#include "config.h"
+#include "psi_config.h"
 #include "varlist.h"
 
 #include <QCoreApplication>
@@ -32,8 +32,8 @@
 TranslationManager::TranslationManager()
 {
     // Initialize
-    currentLanguage_            = "en";
-    QString currentLanguageName = QT_TR_NOOP("language_name");
+    currentLanguage_                             = "en";
+    [[maybe_unused]] QString currentLanguageName = QT_TR_NOOP("language_name");
 
     // The application translator
     translator_ = new QTranslator(nullptr);
@@ -83,15 +83,19 @@ bool loadQtTranslationHelper(const QString &language, const QString &dir, QTrans
 
 bool TranslationManager::loadQtTranslation(const QString &language)
 {
-    for (const QString &dir : translationDirs()) {
+    const auto &dirs = translationDirs();
+    for (const QString &dir : dirs) {
         if (!QFile::exists(dir))
             continue;
         if (loadQtTranslationHelper(language, dir, qt_translator_)) {
             return true;
         }
     }
-
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     return loadQtTranslationHelper(language, QLibraryInfo::location(QLibraryInfo::TranslationsPath), qt_translator_);
+#else
+    return loadQtTranslationHelper(language, QLibraryInfo::path(QLibraryInfo::TranslationsPath), qt_translator_);
+#endif
 }
 
 void TranslationManager::loadTranslation(const QString &language)
@@ -106,7 +110,8 @@ void TranslationManager::loadTranslation(const QString &language)
     }
 
     // Try loading the translation file
-    for (const QString &dir : translationDirs()) {
+    const auto &dirs = translationDirs();
+    for (const QString &dir : dirs) {
         if (!QFile::exists(dir))
             continue;
         if (translator_->load("psi_" + language, dir)) {
@@ -130,12 +135,14 @@ VarList TranslationManager::availableTranslations()
     langs.set("en", "English");
 
     // Search the paths
-    for (const QString &dirName : translationDirs()) {
+    const auto &dirs = translationDirs();
+    for (const QString &dirName : dirs) {
         if (!QFile::exists(dirName))
             continue;
 
-        QDir d(dirName);
-        for (const QString &str : d.entryList()) {
+        QDir        d(dirName);
+        const auto &files = d.entryList();
+        for (const QString &str : files) {
             // verify that it is a language file
             if (str.left(4) != "psi_")
                 continue;

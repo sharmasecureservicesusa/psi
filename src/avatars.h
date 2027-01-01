@@ -21,6 +21,7 @@
 #define AVATARS_H
 
 #include <QByteArray>
+#include <functional>
 #include <QMap>
 #include <QPixmap>
 #include <QQueue>
@@ -41,10 +42,12 @@ class VCardMucAvatar;
 class VCardStaticAvatar;
 
 namespace XMPP {
+
+class DiscoItem;
 class Jid;
 class Resource;
-class PubSubItem;
 class Status;
+class Task;
 }
 using namespace XMPP;
 
@@ -52,8 +55,6 @@ using namespace XMPP;
 
 class AvatarFactory : public QObject {
     Q_OBJECT
-
-    static const int VcardReqInterval = 500; // query vcard avatars once per half second
 
 public:
     struct UserHashes {
@@ -66,6 +67,9 @@ public:
         QString    metaType;
     };
 
+    enum Flag { MucRoom = 0x1, MucUser = 0x2, Cache = 0x4 };
+    Q_DECLARE_FLAGS(Flags, Flag);
+
     AvatarFactory(PsiAccount *pa);
     ~AvatarFactory();
 
@@ -73,35 +77,38 @@ public:
     // QPixmap getAvatarByHash(const QString& hash);
     static AvatarData avatarDataByHash(const QByteArray &hash);
     UserHashes        userHashes(const Jid &jid) const;
-    PsiAccount *      account() const;
+    PsiAccount       *account() const;
+    QByteArray        selfAvatarData() const;
     void              setSelfAvatar(const QString &fileName);
+    // The profile editor already writes the full legacy card.
+    XMPP::Task       *publishProfileAvatar(const QImage &image);
 
     void importManualAvatar(const Jid &j, const QString &fileName);
     void removeManualAvatar(const Jid &j);
     bool hasManualAvatar(const Jid &j);
 
-    void    newMucItem(const Jid &fullJid, const Status &s);
     QPixmap getMucAvatar(const Jid &jid);
+    bool requestMucAvatar(const Jid &jid, const QByteArray &hash, std::function<bool()> stillNeeded);
+    void forgetMucOccupant(const Jid &jid);
 
     static QString getCacheDir();
     static int     maxAvatarSize();
     static QPixmap roundedAvatar(const QPixmap &pix, int rad, int avatarSize);
 
-    void statusUpdate(const Jid &jid, const XMPP::Status &status);
+    void statusUpdate(const Jid &jid, const XMPP::Status &status, Flags flags = {});
+    void ensureVCardUpdated(const Jid &jid, const QByteArray &hash, Flags flags = {});
 signals:
     void avatarChanged(const XMPP::Jid &);
-
-protected slots:
-    void itemPublished(const XMPP::Jid &, const QString &, const PubSubItem &);
-    void publish_success(const QString &, const XMPP::PubSubItem &);
-    void resourceAvailable(const XMPP::Jid &, const XMPP::Resource &);
-
-private slots:
-    void vcardUpdated(const XMPP::Jid &, bool isMuc);
+    void avatarPublishFailed(const QString &reason);
 
 private:
+    enum class EditSource { Menu, Profile };
+    XMPP::Task *publishAvatar(const QImage &image, EditSource source);
+
     class Private;
     Private *d;
 };
+
+Q_DECLARE_OPERATORS_FOR_FLAGS(AvatarFactory::Flags)
 
 #endif // AVATARS_H

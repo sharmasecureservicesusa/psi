@@ -20,7 +20,7 @@
 #ifndef MINICLIENT_H
 #define MINICLIENT_H
 
-#include "xmpp_jid.h"
+#include "iris/xmpp_jid.h"
 
 #include <QObject>
 #include <QString>
@@ -47,8 +47,8 @@ public:
     ~MiniClient();
 
     void          reset();
-    void          connectToServer(const XMPP::Jid &j, bool legacy_ssl_probe, bool legacy_ssl, bool force_ssl,
-                                  const QString &host, int port, QString proxy, QString *pass = nullptr);
+    void          connectToServer(const XMPP::Jid &j, bool direct_tls, bool force_ssl, const QString &host, int port,
+                                  QString proxy, QString *pass = nullptr, bool remoteSrvLookup = true);
     void          close();
     XMPP::Client *client();
     void          setErrorOnDisconnect(bool);
@@ -74,10 +74,10 @@ private slots:
 
 private:
     XMPP::AdvancedConnector *conn;
-    XMPP::ClientStream *     stream;
-    QCA::TLS *               tls;
-    XMPP::QCATLSHandler *    tlsHandler;
-    XMPP::Client *           _client;
+    XMPP::ClientStream      *stream;
+    QCA::TLS                *tls;
+    XMPP::QCATLSHandler     *tlsHandler;
+    XMPP::Client            *_client;
     XMPP::Jid                j;
     QString                  pass;
     bool                     auth, force_ssl, error_disconnect;

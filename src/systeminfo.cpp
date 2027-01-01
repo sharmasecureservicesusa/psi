@@ -33,26 +33,21 @@
 #include <sys/utsname.h>
 #endif
 
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC) // QSysInfo for Mac and Windows systems is obsolete for Qt>=5.9
-#if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 #include <QOperatingSystemVersion>
 #if defined(Q_OS_WIN)
 #include <versionhelpers.h>
 #endif
 #endif
-#endif
 
-#if QT_VERSION < QT_VERSION_CHECK(5, 5, 0)
-#error "Minimal supported version of Qt in this file is 5.5.0"
-#endif
 
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
 static QString lsbRelease(const QStringList &args)
 {
     QStringList path = QString(qgetenv("PATH")).split(':');
     QString     found;
 
-    for (const QString &dirname : qAsConst(path)) {
+    for (const QString &dirname : std::as_const(path)) {
         QDir      dir(dirname);
         QFileInfo cand(dir.filePath("lsb_release"));
         if (cand.isExecutable()) {
@@ -147,28 +142,30 @@ static QString unixHeuristicDetect()
     for (int i = 0; osInfo[i].id != LinuxNone; i++) {
         QFileInfo fi(osInfo[i].file);
         if (fi.exists()) {
-            char buffer[128];
-
             QFile f(osInfo[i].file);
-            f.open(QIODevice::ReadOnly);
-            f.readLine(buffer, 128);
-            QString desc = QString::fromUtf8(buffer);
+            if (!f.open(QIODevice::ReadOnly)) {
+                qWarning("failed to open %s", qPrintable(f.errorString()));
+            } else {
+                char buffer[128];
+                f.readLine(buffer, 128);
+                QString desc = QString::fromUtf8(buffer);
 
-            desc = desc.trimmed();
+                desc = desc.trimmed();
 
-            switch (osInfo[i].flags) {
-            case OsUseFile:
-                ret = desc;
-                break;
-            case OsUseName:
-                ret = osInfo[i].name;
-                break;
-            case OsAppendFile:
-                ret = osInfo[i].name + " (" + desc + ")";
+                switch (osInfo[i].flags) {
+                case OsUseFile:
+                    ret = desc;
+                    break;
+                case OsUseName:
+                    ret = osInfo[i].name;
+                    break;
+                case OsAppendFile:
+                    ret = osInfo[i].name + " (" + desc + ")";
+                    break;
+                }
+
                 break;
             }
-
-            break;
         }
     }
     return ret;
@@ -182,18 +179,16 @@ SystemInfo::SystemInfo() : QObject(QCoreApplication::instance())
     os_name_str_ = os_str_;
 
     // Detect
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC) && !defined(Q_OS_HAIKU)
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS) && !defined(Q_OS_HAIKU)
     // attempt to get LSB version before trying the distro-specific approach
-    os_str_ = lsbRelease(QStringList() << "--description"
-                                       << "--short");
+    os_str_ = lsbRelease(QStringList() << "--description" << "--short");
 
     if (os_str_.isEmpty()) {
         os_str_ = unixHeuristicDetect();
     }
     os_name_str_ = os_str_;
 
-    os_version_str_ = lsbRelease(QStringList() << "--release"
-                                               << "--short");
+    os_version_str_ = lsbRelease(QStringList() << "--release" << "--short");
 
     if (os_version_str_.isEmpty()) {
         os_version_str_ = QSysInfo::productVersion();
@@ -212,68 +207,29 @@ SystemInfo::SystemInfo() : QObject(QCoreApplication::instance())
         os_str_ = os_name_str_ + " " + os_version_str_;
     }
 
-#elif defined(Q_OS_MAC)
+#elif defined(Q_OS_MACOS)
     os_str_.clear();
-#if QT_VERSION >= QT_VERSION_CHECK(5, 12, 5)
-    auto current = QOperatingSystemVersion::current();
-    if (current.type() == QOperatingSystemVersion::MacOS && current.minorVersion() > 12) {
-        os_name_str_ = "macOS";
-    } else {
-        os_name_str_ = "Mac OS X";
-    }
+    const auto current = QOperatingSystemVersion::current();
+    os_name_str_       = current.name();
+    os_version_str_    = QString::number(current.majorVersion());
+    if (current.minorVersion() >= 0)
+        os_version_str_ += "." + QString::number(current.minorVersion());
+    if (current.microVersion() > 0)
+        os_version_str_ += "." + QString::number(current.microVersion());
+
     if (current > QOperatingSystemVersion::MacOSCatalina) {
-        os_version_str_ = "> 10.15 (unknown)";
+        // Unknown name
     } else if (current >= QOperatingSystemVersion::MacOSCatalina) {
-        os_version_str_ = "10.15 (Catalina)";
+        os_version_str_ += " (Catalina)";
     } else if (current >= QOperatingSystemVersion::MacOSMojave) {
-        os_version_str_ = "10.14 (Mojave)";
+        os_version_str_ += " (Mojave)";
     } else if (current >= QOperatingSystemVersion::MacOSHighSierra) {
-        os_version_str_ = "10.13 (High Sierra)";
+        os_version_str_ += " (High Sierra)";
     } else if (current >= QOperatingSystemVersion::MacOSSierra) {
-        os_version_str_ = "10.12 (Sierra)";
+        os_version_str_ += " (Sierra)";
     } else if (current >= QOperatingSystemVersion::OSXElCapitan) {
-        os_version_str_ = "10.11 (El Capitan)";
-    } else {
-        os_version_str_ = QString("%1.%2").arg(current.majorVersion()).arg(current.minorVersion());
-        os_name_str_    = current.name();
+        os_version_str_ += " (El Capitan)";
     }
-#else
-    QSysInfo::MacVersion v = QSysInfo::MacintoshVersion;
-    switch (v) {
-    case 0x0011: // QSysInfo::MV_10_15 should not be used for compatibility reasons
-        os_name_str_    = "macOS";
-        os_version_str_ = "10.15 (Catalina)";
-        break;
-    case 0x0010: // QSysInfo::MV_10_14 should not be used for compatibility reasons
-        os_name_str_    = "macOS";
-        os_version_str_ = "10.14 (Mojave)";
-        break;
-    case 0x000F: // QSysInfo::MV_10_13 should not be used for compatibility reasons
-        os_name_str_    = "macOS";
-        os_version_str_ = "10.13 (High Sierra)";
-        break;
-    case 0x000E: // QSysInfo::MV_10_12 should not be used for compatibility reasons
-        os_name_str_    = "macOS";
-        os_version_str_ = "10.12 (Sierra)";
-        break;
-    case 0x000D: // QSysInfo::MV_10_11 should not be used for compatibility reasons
-        os_name_str_    = "Mac OS X";
-        os_version_str_ = "10.11 (El Capitan)";
-        break;
-    case 0x000C: // QSysInfo::MV_10_10 should not be used for compatibility reasons
-        os_name_str_    = "Mac OS X";
-        os_version_str_ = "10.10 (Yosemite)";
-        break;
-    case 0x000B: // QSysInfo::MV_10_9 should not be used for compatibility reasons
-        os_name_str_    = "Mac OS X";
-        os_version_str_ = "10.9 (Mavericks)";
-        break;
-    default:
-        os_version_str_ = QSysInfo::productVersion();
-        os_name_str_    = QSysInfo::productType();
-        os_str_         = QSysInfo::prettyProductName();
-    }
-#endif
     if (os_str_.isEmpty()) {
         os_str_ = os_name_str_ + " " + os_version_str_;
     }
@@ -282,48 +238,11 @@ SystemInfo::SystemInfo() : QObject(QCoreApplication::instance())
 #if defined(Q_OS_WIN)
     os_name_str_ = "Windows";
     os_str_      = os_name_str_;
-#if QT_VERSION < QT_VERSION_CHECK(5, 9, 0)
-    QSysInfo::WinVersion v = QSysInfo::WindowsVersion;
-    switch (v) {
-    case QSysInfo::WV_2000:
-        os_version_str_ = "2000";
-        break;
-    case QSysInfo::WV_XP:
-        os_version_str_ = "XP";
-        break;
-    case QSysInfo::WV_2003:
-        os_version_str_ = "Server 2003";
-        break;
-    case QSysInfo::WV_VISTA:
-        os_version_str_ = "Vista";
-        break;
-    case QSysInfo::WV_WINDOWS7:
-        os_version_str_ = "7";
-        break;
-    case 0x00a0: // QSysInfo::WV_WINDOWS8 should not be used for compatibility reasons
-        os_version_str_ = "8";
-        break;
-    case 0x00b0: // QSysInfo::WV_WINDOWS8_1 should not be used for compatibility reasons
-        os_version_str_ = "8.1";
-        break;
-    case 0x00c0: // QSysInfo::WV_WINDOWS10 should not be used for compatibility reasons
-        os_version_str_ = "10";
-        break;
-    case QSysInfo::WV_NT_based:
-        os_version_str_ = "NT";
-        break;
-    default: // make compiler happy with unsupported Windows versions
-        break;
-    }
-#else
     auto current = QOperatingSystemVersion::current();
     if (IsWindowsServer()) {
         os_name_str_ = "Windows Server";
         os_str_      = os_name_str_;
         switch (current.majorVersion()) {
-        case 5:
-            os_version_str_ = "2003";
-            break;
         case 6:
             switch (current.minorVersion()) {
             case 0:
@@ -341,41 +260,33 @@ SystemInfo::SystemInfo() : QObject(QCoreApplication::instance())
             }
             break;
         case 10:
-            os_version_str_ = "2016";
+            if (current.microVersion() >= 20348)
+                os_version_str_ = "2022";
+            else if (current.microVersion() >= 17763)
+                os_version_str_ = "2019";
+            else
+                os_version_str_ = "2016";
             break;
         }
     } else {
-        if (current >= QOperatingSystemVersion::Windows10) {
-            os_version_str_ = "10";
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        if (current >= QOperatingSystemVersion::Windows11) {
+            os_version_str_ = "11";
+        } else
+#endif
+            if (current >= QOperatingSystemVersion::Windows10) {
+            if (current.microVersion() >= 22000) // Hack to detect Win11
+                os_version_str_ = "11";
+            else
+                os_version_str_ = "10";
         } else if (current >= QOperatingSystemVersion::Windows8_1) {
             os_version_str_ = "8.1";
         } else if (current >= QOperatingSystemVersion::Windows8) {
             os_version_str_ = "8";
         } else if (current >= QOperatingSystemVersion::Windows7) {
             os_version_str_ = "7";
-        } else { // Outdated systems
-            switch (current.majorVersion()) {
-            case 6:
-                os_version_str_ = "Vista";
-                break;
-            case 5:
-                switch (current.minorVersion()) {
-                case 0:
-                    os_version_str_ = "2000";
-                    break;
-                case 1:
-                    os_version_str_ = "XP";
-                    break;
-                case 2:
-                    os_version_str_ = "XP 64-Bit Edition";
-                    break;
-                }
-                break;
-            }
         }
     }
-#endif
-
     if (!os_version_str_.isEmpty()) {
         os_str_ += (" " + os_version_str_);
     }

@@ -21,14 +21,14 @@
 
 #include "busywidget.h"
 #include "common.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_xdata.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "jidutil.h"
 #include "psiaccount.h"
 #include "textutil.h"
 #include "xdata_widget.h"
-#include "xmpp_client.h"
-#include "xmpp_tasks.h"
-#include "xmpp_xdata.h"
-#include "xmpp_xmlcommon.h"
 
 #include <QApplication>
 #include <QDomElement>
@@ -120,18 +120,18 @@ public:
     Jid         jid;
     PsiAccount *pa = nullptr;
 
-    QPushButton *          pb_close = nullptr, *pb_reg = nullptr;
+    QPushButton           *pb_close = nullptr, *pb_reg = nullptr;
     QPointer<JT_XRegister> jt;
     int                    type           = 0;
-    BusyWidget *           busy           = nullptr;
-    QLabel *               lb_top         = nullptr;
-    QWidget *              gr_form        = nullptr;
-    QGridLayout *          gr_form_layout = nullptr;
+    BusyWidget            *busy           = nullptr;
+    QLabel                *lb_top         = nullptr;
+    QWidget               *gr_form        = nullptr;
+    QGridLayout           *gr_form_layout = nullptr;
     Form                   form;
 
     QList<QLabel *>    lb_field;
     QList<QLineEdit *> le_field;
-    XDataWidget *      xdata = nullptr;
+    XDataWidget       *xdata = nullptr;
 };
 
 RegistrationDlg::RegistrationDlg(const Jid &jid, PsiAccount *pa) : QDialog(nullptr)
@@ -147,10 +147,11 @@ RegistrationDlg::RegistrationDlg(const Jid &jid, PsiAccount *pa) : QDialog(nullp
     setWindowTitle(tr("Registration: %1").arg(d->jid.full()));
 
     QVBoxLayout *vb1 = new QVBoxLayout(this);
-    vb1->setMargin(4);
+    vb1->setContentsMargins(4, 4, 4, 4);
     d->lb_top = new QLabel(this);
     d->lb_top->setWordWrap(true);
-    d->lb_top->setFrameStyle(QFrame::Panel | QFrame::Sunken);
+    d->lb_top->setFrameShadow(QFrame::Sunken);
+    d->lb_top->setFrameShape(QFrame::Panel);
     d->lb_top->hide();
     vb1->addWidget(d->lb_top);
 
@@ -162,7 +163,8 @@ RegistrationDlg::RegistrationDlg(const Jid &jid, PsiAccount *pa) : QDialog(nullp
 
     QFrame *line = new QFrame(this);
     line->setFixedHeight(2);
-    line->setFrameStyle(QFrame::HLine | QFrame::Sunken);
+    line->setFrameShadow(QFrame::Sunken);
+    line->setFrameShape(QFrame::HLine);
     vb1->addWidget(line);
 
     QHBoxLayout *hb1 = new QHBoxLayout;
@@ -203,7 +205,7 @@ void RegistrationDlg::done(int r)
             this, tr("Busy"),
             tr("<qt>Registration has already been submitted, so closing this window will not prevent the registration "
                "from happening.  Do you still wish to close?</qt>"),
-            tr("&Yes"), tr("&No"));
+            QMessageBox::Yes | QMessageBox::No);
         if (n != 0)
             return;
     }
@@ -291,10 +293,8 @@ void RegistrationDlg::processLegacyForm(const XMPP::Form &form)
 {
     setInstructions(d->jid.full(), form.instructions());
 
-    for (Form::ConstIterator it = d->form.begin(); it != d->form.end(); ++it) {
-        const FormField &f = *it;
-
-        QLabel *   lb = new QLabel(f.fieldName(), d->gr_form);
+    for (const auto &f : std::as_const(d->form)) {
+        QLabel    *lb = new QLabel(f.fieldName(), d->gr_form);
         QLineEdit *le = new QLineEdit(d->gr_form);
         d->gr_form_layout->addWidget(lb); // FIXME
         d->gr_form_layout->addWidget(le); // FIXME

@@ -65,6 +65,35 @@
     </widget>
    </item>
    <item>
+    <layout class="QHBoxLayout" name="chatIconLayout">
+     <item>
+      <widget class="QLabel" name="lb_chatIconSize">
+       <property name="text"><string>Toolbar icon size in chats and group chats</string></property>
+       <property name="buddy"><cstring>cb_chatIconSize</cstring></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="cb_chatIconSize"/>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QCheckBox" name="ck_openLinksOnClick">
+     <property name="text"><string>Open links in messages with a single click</string></property>
+     <property name="toolTip"><string>Turn this off to prevent accidental clicks in chats, group chats and history. You can still open or copy links from the context menu. Link previews are controlled separately.</string></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QCheckBox" name="ck_smoothScrolling">
+     <property name="text"><string>Smooth scrolling in chats and history</string></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QCheckBox" name="ck_showReactions">
+     <property name="text"><string>Show reactions and allow reacting to messages</string></property>
+    </widget>
+   </item>
+   <item>
     <widget class="QCheckBox" name="ck_showStatusChanges">
      <property name="text">
       <string>Show status changes</string>
@@ -147,6 +176,20 @@
         <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;The number of messages that will be displayed in the chat log from the chat history with a contact&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
        </property>
       </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="timestampModeLayout">
+     <item>
+      <widget class="QLabel" name="lb_timestampMode">
+       <property name="text">
+        <string>Message time format (all themes)</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="cb_timestampMode"/>
      </item>
     </layout>
    </item>

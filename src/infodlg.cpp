@@ -19,29 +19,41 @@
 
 #include "infodlg.h"
 
+#include "avatars.h"
 #include "busywidget.h"
 #include "common.h"
 #include "desktoputil.h"
 #include "discodlg.h"
 #include "fileutil.h"
 #include "iconset.h"
-#include "iconwidget.h"
+#include "iris/xmpp-im/xmpp_caps.h"
+#include "iris/xmpp-im/xmpp_vcard4.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_serverinfomanager.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_vcard.h"
 #include "lastactivitytask.h"
 #include "msgmle.h"
 #include "psiaccount.h"
+#include "psiencryptioncontroller.h"
 #include "psioptions.h"
 #include "psirichtext.h"
 #include "textutil.h"
 #include "userlist.h"
 #include "vcardfactory.h"
+#include "vcardpublication.h"
 #include "vcardphotodlg.h"
-#include "xmpp_client.h"
-#include "xmpp_serverinfomanager.h"
-#include "xmpp_tasks.h"
-#include "xmpp_vcard.h"
+#include "widgets/KeyTreeWidget.h"
 
 #include <QAction>
+#ifdef IRIS_ENABLE_OMEMO
+#include <QApplication>
+#include <QClipboard>
+#include <QHeaderView>
+#include <QTreeWidget>
+#endif
 #include <QCalendarWidget>
+#include <QCompleter>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFlags>
@@ -49,10 +61,13 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPointer>
 #include <QRadioButton>
+#include <QStandardItemModel>
+#include <QStringList>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
@@ -121,15 +136,17 @@ AddressTypeDlg::AddressTypeDlg(AddrTypes allowedTypes, QWidget *parent) : QFrame
 void AddressTypeDlg::setTypes(AddrTypes types)
 {
 
-    for (auto w : findChildren<QCheckBox *>()) {
+    const auto &widgets = findChildren<QCheckBox *>();
+    for (auto w : widgets) {
         w->setChecked(bool(types & w->property("addrtype").toInt()));
     }
 }
 
 AddressTypeDlg::AddrTypes AddressTypeDlg::types() const
 {
-    AddrTypes t;
-    for (auto w : findChildren<QCheckBox *>()) {
+    AddrTypes   t;
+    const auto &widgets = findChildren<QCheckBox *>();
+    for (auto w : widgets) {
         t |= (w->isChecked() ? AddrType(w->property("addrtype").toInt()) : None);
     }
     return t;
@@ -140,15 +157,17 @@ public:
     Private() = default;
 
     int                       type       = 0;
-    int                       actionType = 0;
     Jid                       jid;
-    VCard                     vcard;
-    PsiAccount *              pa         = nullptr;
-    bool                      busy       = false;
-    bool                      te_edited  = false;
-    bool                      cacheVCard = false;
-    JT_VCard *                jt         = nullptr;
+    VCard4::VCard             vcard;
+    bool                      profileLoaded = false;
+    PsiAccount               *pa        = nullptr;
+    QPointer<VCardRequest>    reading;
+    bool                      busy      = false;
+    bool                      te_edited = false;
+    bool                      genderEdited = false;
+    bool                      photoEdited = false;
     QByteArray                photo;
+    QString                   photoMime;
     QDate                     bday;
     QString                   dateTextFormat;
     QList<QString>            infoRequested;
@@ -158,10 +177,10 @@ public:
     QPointer<QPushButton>     noBdayButton;
     QPointer<QFrame>          bdayPopup;
     QPointer<QCalendarWidget> calendar;
-    QLineEdit *               le_givenname   = nullptr;
-    QLineEdit *               le_middlename  = nullptr;
-    QLineEdit *               le_familyname  = nullptr;
-    QAction *                 homepageAction = nullptr;
+    QLineEdit                *le_givenname   = nullptr;
+    QLineEdit                *le_middlename  = nullptr;
+    QLineEdit                *le_familyname  = nullptr;
+    QAction                  *homepageAction = nullptr;
 
     // Fake UserListItem for groupchat contacts.
     // One day this dialog should be rewritten not to talk directly to psiaccount,
@@ -198,24 +217,38 @@ public:
     }
 };
 
-InfoWidget::InfoWidget(int type, const Jid &j, const VCard &vcard, PsiAccount *pa, QWidget *parent, bool cacheVCard) :
+InfoWidget::InfoWidget(int type, const Jid &j, const VCard4::VCard &vcard, PsiAccount *pa, QWidget *parent) :
     QWidget(parent)
 {
     m_ui.setupUi(this);
     d            = new Private;
     d->type      = type;
     d->jid       = j;
-    d->vcard     = vcard ? vcard : VCard::makeEmpty();
+    d->vcard     = vcard;
     d->pa        = pa;
     d->busy      = false;
     d->te_edited = false;
-    d->jt        = nullptr;
-    d->pa->dialogRegister(this, j);
-    d->cacheVCard     = cacheVCard;
+    d->pa->dialogRegister(window(), j);
+    connect(pa, &PsiAccount::disconnected, this, [this] {
+        if (d->reading) {
+            d->reading.clear();
+            release();
+        }
+    });
     d->dateTextFormat = "d MMM yyyy";
+    connect(m_ui.rb_gender_male, &QRadioButton::toggled, this, [this](bool checked) {
+        d->genderEdited = true;
+        if (checked)
+            m_ui.rb_gender_female->setChecked(false);
+    });
+    connect(m_ui.rb_gender_female, &QRadioButton::toggled, this, [this](bool checked) {
+        d->genderEdited = true;
+        if (checked)
+            m_ui.rb_gender_male->setChecked(false);
+    });
 
     setWindowTitle(d->jid.full());
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     setWindowIcon(IconsetFactory::icon("psi/vCard").icon());
 #endif
     // names editing dialog
@@ -302,6 +335,23 @@ InfoWidget::InfoWidget(int type, const Jid &j, const VCard &vcard, PsiAccount *p
         ur.setStatus(pa->gcContactStatus(j));
         d->userListItem->userResourceList().append(ur);
         d->userListItem->setAvatarFactory(pa->avatarFactory());
+        connect(d->pa->client(), &XMPP::Client::groupChatPresence, this, [this](const Jid &j, const Status &s) {
+            if (d->jid.compare(j, true)) {
+                UserResource ur;
+                ur.setName(j.resource());
+                ur.setStatus(s);
+                UserResourceList url;
+                url.append(ur);
+                d->userListItem->userResourceList() = url;
+                updateStatus();
+                requestResourceInfo(j);
+                if (s.photoHash()) {
+                    // for vcard we need rather immediate update, regardless if pubsub avatar is set.
+                    // so don't use AvatarFactory and use VCardFactory directly. who knows what's else changed
+                    VCardFactory::instance()->ensureVCardPhotoUpdated(d->pa, j, VCardFactory::MucUser, *s.photoHash());
+                }
+            }
+        });
     } else {
         d->userListItem = nullptr;
     }
@@ -312,12 +362,36 @@ InfoWidget::InfoWidget(int type, const Jid &j, const VCard &vcard, PsiAccount *p
     connect(d->pa->client(), SIGNAL(resourceUnavailable(const Jid &, const Resource &)),
             SLOT(contactUnavailable(const Jid &, const Resource &)));
     connect(d->pa, SIGNAL(updateContact(const Jid &)), SLOT(contactUpdated(const Jid &)));
+    if (d->type == Self) {
+        connect(pa->avatarFactory(), &AvatarFactory::avatarChanged, this, [this](const Jid &jid) {
+            if (!d->jid.compare(jid, false))
+                return;
+            updateStatus();
+            if (!d->busy && !d->photoEdited)
+                setSelfPhoto();
+        });
+    }
+    connect(VCardFactory::instance(), &VCardFactory::vcardChanged, this,
+            [this](const Jid &j, VCardFactory::Flags flags) {
+                if (!d->busy && !(d->type == Self && (edited() || d->photoEdited))
+                    && d->jid.compare(j, flags & VCardFactory::MucUser)) {
+                    auto vcard = VCardFactory::instance()->vcard(j, flags);
+                    if (vcard) {
+                        d->vcard = vcard;
+                        setData(d->vcard);
+                    }
+                    updateNick();
+                }
+            });
     m_ui.te_status->setReadOnly(true);
     m_ui.te_status->setAcceptRichText(true);
+    m_ui.te_status->setKeepAtBottom(false);
     PsiRichText::install(m_ui.te_status->document());
     updateStatus();
-    for (UserListItem *u : d->findRelevant(j)) {
-        for (UserResource r : u->userResourceList()) {
+    const auto &items = d->findRelevant(j);
+    for (UserListItem *u : items) {
+        const auto &rList = u->userResourceList();
+        for (const UserResource &r : rList) {
             requestResourceInfo(d->jid.withResource(r.name()));
         }
         if (u->userResourceList().isEmpty() && u->lastAvailable().isNull()) {
@@ -326,11 +400,141 @@ InfoWidget::InfoWidget(int type, const Jid &j, const VCard &vcard, PsiAccount *p
     }
 
     setData(d->vcard);
+    if (type == Self)
+        fieldsEnable(false);
+#ifdef IRIS_ENABLE_OMEMO
+    // A room/occupant JID is not an OMEMO account identity.
+    if ((type == Contact || type == Self) && !gcc && !j.node().isEmpty()) {
+        auto *controller = pa->encryptionController();
+        auto *omemo = controller ? controller->omemoEncryption() : nullptr;
+        if (omemo) {
+            const Jid owner(j.bare());
+            auto *page = new QWidget(m_ui.tabwidget);
+            auto *layout = new QVBoxLayout(page);
+            auto *keys = new KeyTreeWidget(page);
+            keys->setRootIsDecorated(false);
+            keys->setHeaderLabels({ tr("Device"), tr("ID"), tr("Profile"), tr("Trust"), tr("Fingerprint") });
+            layout->addWidget(keys);
+            auto *trust = new QPushButton(tr("Trust"), page);
+            auto *distrust = new QPushButton(tr("Do not trust"), page);
+            auto *copy = new QPushButton(tr("Copy fingerprint"), page);
+            auto *copyLegacy = new QPushButton(tr("Copy legacy fingerprint"), page);
+            auto *buttons = new QHBoxLayout;
+            buttons->addWidget(trust);
+            buttons->addWidget(distrust);
+            buttons->addStretch();
+            buttons->addWidget(copy);
+            buttons->addWidget(copyLegacy);
+            layout->addLayout(buttons);
+            constexpr int IdentityRole = Qt::UserRole + 1;
+            const auto updateButtons = [keys, trust, distrust, copy, copyLegacy] {
+                const auto *item = keys->currentItem();
+                const bool editable = item && !item->data(4, IdentityRole).toByteArray().isEmpty();
+                trust->setEnabled(editable);
+                distrust->setEnabled(editable);
+                copy->setEnabled(item != nullptr);
+                copyLegacy->setEnabled(item && !item->data(4, Qt::UserRole).toString().isEmpty());
+            };
+            connect(keys, &QTreeWidget::currentItemChanged, page, updateButtons);
+            const auto setTrust = [page, keys, owner, omemo = QPointer<XMPP::OmemoEncryption>(omemo)](bool trusted) {
+                const auto *item = keys->currentItem();
+                if (!omemo || !item)
+                    return;
+                // Keep an exact copy: setTrustLevel can synchronously rebuild the rows.
+                const auto identity = item->data(4, IdentityRole).toByteArray();
+                if (identity.isEmpty())
+                    return;
+                const auto level = trusted ? XMPP::EncryptionTrustLevel::ManuallyTrusted
+                                           : XMPP::EncryptionTrustLevel::Distrusted;
+                if (!omemo->setTrustLevel(owner, identity, level))
+                    QMessageBox::warning(page, tr("OMEMO"), tr("Could not save the trust decision."));
+            };
+            connect(trust, &QPushButton::clicked, page, [setTrust] { setTrust(true); });
+            connect(distrust, &QPushButton::clicked, page, [setTrust] { setTrust(false); });
+            connect(copy, &QPushButton::clicked, page, [keys] {
+                if (const auto *item = keys->currentItem())
+                    QApplication::clipboard()->setText(item->text(4));
+            });
+            connect(copyLegacy, &QPushButton::clicked, page, [keys] {
+                if (const auto *item = keys->currentItem())
+                    QApplication::clipboard()->setText(item->data(4, Qt::UserRole).toString());
+            });
+
+            const auto refresh = [this, page, keys, omemo, owner, updateButtons] {
+                const auto *selected = keys->currentItem();
+                const auto selectedId = selected ? selected->text(1) : QString();
+                const auto selectedProfile = selected ? selected->text(2) : QString();
+                const auto selectedFingerprint = selected ? selected->text(4) : QString();
+                keys->clear();
+                const auto addKey = [keys, omemo, &selectedId, &selectedProfile, &selectedFingerprint](
+                                        const QString &name, quint32 id, const QString &profile,
+                                        const QString &trust, const QByteArray &identity, bool editable) {
+                    if (identity.isEmpty())
+                        return;
+                    auto *item = new QTreeWidgetItem(keys);
+                    item->setText(0, name);
+                    item->setText(1, QString::number(id));
+                    item->setText(2, profile);
+                    item->setText(3, trust);
+                    item->setText(4, PsiOmemo::formatFingerprint(identity));
+                    item->setToolTip(4, PsiOmemo::legacyFingerprintTooltip(omemo, identity));
+                    item->setData(4, Qt::UserRole, PsiOmemo::formatFingerprint(omemo->legacyFingerprint(identity)).toUpper());
+                    if (editable)
+                        item->setData(4, IdentityRole, identity);
+                    if (item->text(1) == selectedId && profile == selectedProfile
+                        && item->text(4) == selectedFingerprint)
+                        keys->setCurrentItem(item);
+                };
+                const bool own = owner.bare() == d->pa->jid().bare();
+                if (own && omemo->isReady())
+                    addKey(tr("This device"), omemo->ownDeviceId(), tr("Local"), tr("Own key"), omemo->ownIdentityKey(), false);
+                for (const auto &device : omemo->devices(owner)) {
+                    if (own && device.id == omemo->ownDeviceId() && device.identityKey == omemo->ownIdentityKey())
+                        continue;
+                    QString name = device.label.isEmpty() ? tr("Unnamed device") : device.label;
+                    if (!device.active)
+                        name += tr(" (inactive)");
+                    addKey(name, device.id,
+                           device.protocol == XMPP::OmemoProtocol::Legacy ? tr("Legacy OMEMO") : QStringLiteral("OMEMO 2"),
+                           PsiOmemo::trustText(device.trust), device.identityKey, true);
+                }
+                keys->fitInitialColumns();
+                const int index = m_ui.tabwidget->indexOf(page);
+                if (keys->topLevelItemCount() && index < 0)
+                    m_ui.tabwidget->addTab(page, tr("Security"));
+                else if (!keys->topLevelItemCount() && index >= 0)
+                    m_ui.tabwidget->removeTab(index);
+                updateButtons();
+            };
+            page->hide();
+            connect(omemo, &XMPP::OmemoEncryption::deviceChanged, page, [owner, refresh](const Jid &changed) {
+                if (changed.bare() == owner.bare())
+                    refresh();
+            });
+            connect(omemo, &XMPP::OmemoEncryption::deviceRemoved, page, [owner, refresh](const Jid &changed) {
+                if (changed.bare() == owner.bare())
+                    refresh();
+            });
+            connect(omemo, &XMPP::OmemoEncryption::trustChanged, page, [owner, refresh](const Jid &changed) {
+                if (changed.bare() == owner.bare())
+                    refresh();
+            });
+            connect(omemo, &XMPP::OmemoEncryption::readyChanged, page, refresh);
+            connect(omemo, &QObject::destroyed, page, [this, page] {
+                const int index = m_ui.tabwidget->indexOf(page);
+                if (index >= 0)
+                    m_ui.tabwidget->removeTab(index);
+                page->deleteLater();
+            });
+            refresh();
+        }
+    }
+#endif
 }
 
 InfoWidget::~InfoWidget()
 {
-    d->pa->dialogUnregister(this);
+    d->pa->dialogUnregister(window());
     delete d->userListItem;
     d->userListItem = nullptr;
     delete d;
@@ -343,7 +547,7 @@ bool InfoWidget::aboutToClose()
 {
 
     // don't close if submitting
-    if (d->busy && d->actionType == 1) {
+    if (d->busy) {
         return false;
     }
 
@@ -354,178 +558,174 @@ bool InfoWidget::aboutToClose()
                 ? tr("You have not published conference information changes.\nAre you sure you want to discard them?")
                 : tr("You have not published your account information changes.\nAre you sure you want to discard "
                      "them?"),
-            tr("Close and discard"), tr("Don't close"));
-        if (n != 0) {
+            QMessageBox::Discard | QMessageBox::No);
+        if (n != QMessageBox::Discard) {
             return false;
         }
     }
-
-    // cancel active transaction (refresh only)
-    if (d->busy && d->actionType == 0) {
-        delete d->jt;
-        d->jt = nullptr;
-    }
-
     return true;
 }
 
-void InfoWidget::jt_finished()
+void InfoWidget::setData(const VCard4::VCard &i)
 {
-    d->jt             = nullptr;
-    JT_VCard *jtVCard = static_cast<JT_VCard *>(sender());
+    auto names = i.names();
+    d->le_givenname->setText(names.data.given.value(0));
+    d->le_middlename->setText(names.data.additional.value(0));
+    d->le_familyname->setText(names.data.surname.value(0));
+    m_ui.le_nickname->setText(i.nickName().preferred().data.value(0));
+    d->bday = i.bday();
+    m_ui.le_bday->setText(d->bday.toString(d->dateTextFormat));
+    m_ui.rb_gender_male->setChecked(i.gender() == VCard4::Gender::Male);
+    m_ui.rb_gender_female->setChecked(i.gender() == VCard4::Gender::Female);
 
-    d->busy = false;
-    emit released();
-    fieldsEnable(true);
-
-    if (jtVCard->success()) {
-        if (d->actionType == 0) {
-            d->vcard = jtVCard->vcard();
-            setData(d->vcard);
-        } else if (d->actionType == 1) {
-            d->vcard = jtVCard->vcard();
-            if (d->cacheVCard)
-                VCardFactory::instance()->setVCard(d->jid, d->vcard);
-            setData(d->vcard);
-        }
-
-        if (d->jid.compare(d->pa->jid(), false)) {
-            if (!d->vcard.nickName().isEmpty())
-                d->pa->setNick(d->vcard.nickName());
-            else
-                d->pa->setNick(d->pa->jid().node());
-        }
-
-        if (d->actionType == 1)
-            QMessageBox::information(this, tr("Success"),
-                                     d->type == MucAdm ? tr("Your conference information has been published.")
-                                                       : tr("Your account information has been published."));
-    } else {
-        if (d->actionType == 0) {
-            if (d->type == Self)
-                QMessageBox::critical(
-                    this, tr("Error"),
-                    tr("Unable to retrieve your account information.  Perhaps you haven't entered any yet."));
-            else if (d->type == MucAdm)
-                QMessageBox::critical(this, tr("Error"),
-                                      tr("Unable to retrieve information about this conference.\nReason: %1")
-                                          .arg(jtVCard->statusString()));
-            else
-                QMessageBox::critical(
-                    this, tr("Error"),
-                    tr("Unable to retrieve information about this contact.\nReason: %1").arg(jtVCard->statusString()));
+    const QString fullName = i.fullName().value(0).data;
+    if (d->type != MucAdm && fullName.isEmpty()) {
+        auto fn = QString("%1 %2 %3")
+                      .arg(names.data.given.value(0), names.data.additional.value(0), names.data.surname.value(0))
+                      .simplified();
+        if (d->type == Self) {
+            m_ui.le_fullname->setPlaceholderText(fn);
         } else {
-            QMessageBox::critical(
-                this, tr("Error"),
-                tr("Unable to publish your account information.\nReason: %1").arg(jtVCard->statusString()));
+            m_ui.le_fullname->setText(fn);
         }
-    }
-}
-
-void InfoWidget::setData(const VCard &i)
-{
-    d->le_givenname->setText(i.givenName());
-    d->le_middlename->setText(i.middleName());
-    d->le_familyname->setText(i.familyName());
-    m_ui.le_nickname->setText(i.nickName());
-    d->bday = QDate::fromString(i.bdayStr(), Qt::ISODate);
-    if (d->bday.isValid()) {
-        m_ui.le_bday->setText(d->bday.toString(d->dateTextFormat));
-    } else {
-        m_ui.le_bday->setText(i.bdayStr());
-    }
-    const QString fullName = i.fullName();
-    if (d->type != Self && d->type != MucAdm && fullName.isEmpty()) {
-        m_ui.le_fullname->setText(QString("%1 %2 %3").arg(i.givenName()).arg(i.middleName()).arg(i.familyName()));
     } else {
         m_ui.le_fullname->setText(fullName);
     }
 
-    m_ui.le_fullname->setToolTip(QString("<b>") + tr("First Name:") + "</b> " + TextUtil::escape(d->vcard.givenName())
-                                 + "<br>" + "<b>" + tr("Middle Name:") + "</b> "
-                                 + TextUtil::escape(d->vcard.middleName()) + "<br>" + "<b>" + tr("Last Name:") + "</b> "
-                                 + TextUtil::escape(d->vcard.familyName()));
+    m_ui.le_fullname->setToolTip(QString("<b>") + tr("First Name:") + "</b> "
+                                 + TextUtil::escape(names.data.given.value(0)) + "<br>" + "<b>" + tr("Middle Name:")
+                                 + "</b> " + TextUtil::escape(names.data.additional.value(0)) + "<br>" + "<b>"
+                                 + tr("Last Name:") + "</b> " + TextUtil::escape(names.data.surname.value(0)));
 
     // E-Mail handling
-    VCard::Email email;
-    VCard::Email internetEmail;
-    for (auto const &e : i.emailList()) {
-        if (e.pref) {
-            email = e;
-        }
-        if (e.internet) {
-            internetEmail = e;
-        }
-    }
-    if (email.userid.isEmpty() && !i.emailList().isEmpty())
-        email = internetEmail.userid.isEmpty() ? i.emailList()[0] : internetEmail;
-    m_ui.le_email->setText(email.userid);
+    auto email = i.emails().preferred();
+    m_ui.le_email->setText(email);
     AddressTypeDlg::AddrTypes addTypes;
-    addTypes |= (email.pref ? AddressTypeDlg::Pref : AddressTypeDlg::None);
-    addTypes |= (email.home ? AddressTypeDlg::Home : AddressTypeDlg::None);
-    addTypes |= (email.work ? AddressTypeDlg::Work : AddressTypeDlg::None);
-    addTypes |= (email.internet ? AddressTypeDlg::Internet : AddressTypeDlg::None);
-    addTypes |= (email.x400 ? AddressTypeDlg::X400 : AddressTypeDlg::None);
+    addTypes |= (email.parameters.pref ? AddressTypeDlg::Pref : AddressTypeDlg::None);
+    addTypes |= (email.parameters.type.contains(QLatin1String("home")) ? AddressTypeDlg::Home : AddressTypeDlg::None);
+    addTypes |= (email.parameters.type.contains(QLatin1String("work")) ? AddressTypeDlg::Work : AddressTypeDlg::None);
     d->emailsDlg->setTypes(addTypes);
 
-    m_ui.le_homepage->setText(i.url());
-    d->homepageAction->setVisible(!i.url().isEmpty());
+    QUrl homepage = i.urls();
+    m_ui.le_homepage->setText(homepage.toString());
+    d->homepageAction->setVisible(!m_ui.le_homepage->text().isEmpty());
+    m_ui.le_phone->setText(i.phones());
 
-    QString phone;
-    if (!i.phoneList().isEmpty())
-        phone = i.phoneList()[0].number;
-    m_ui.le_phone->setText(phone);
+    auto addr = i.addresses().preferred().data;
+    m_ui.le_street->setText(addr.street.value(0));
+    m_ui.le_ext->setText(addr.extaddr.value(0));
+    m_ui.le_city->setText(addr.locality.value(0));
+    m_ui.le_state->setText(addr.region.value(0));
+    m_ui.le_pcode->setText(addr.code.value(0));
+    m_ui.le_country->setText(addr.country.value(0));
 
-    VCard::Address addr;
-    if (!i.addressList().isEmpty())
-        addr = i.addressList()[0];
-    m_ui.le_street->setText(addr.street);
-    m_ui.le_ext->setText(addr.extaddr);
-    m_ui.le_city->setText(addr.locality);
-    m_ui.le_state->setText(addr.region);
-    m_ui.le_pcode->setText(addr.pcode);
-    m_ui.le_country->setText(addr.country);
-
-    m_ui.le_orgName->setText(i.org().name);
-
-    QString unit;
-    if (!i.org().unit.isEmpty())
-        unit = i.org().unit[0];
-    m_ui.le_orgUnit->setText(unit);
+    m_ui.le_orgName->setText(i.org());
 
     m_ui.le_title->setText(i.title());
     m_ui.le_role->setText(i.role());
-    m_ui.te_desc->setPlainText(i.desc().isEmpty() ? i.note() : i.desc());
+    m_ui.te_desc->setPlainText(i.note());
 
-    if (!i.photo().isEmpty()) {
-        // printf("There is a picture...\n");
-        d->photo = i.photo();
-        if (!updatePhoto()) {
-            clearPhoto();
-        }
+    if (d->type == Self) {
+        setSelfPhoto();
     } else {
-        clearPhoto();
+        const auto pix = d->type == MucContact ? d->pa->avatarFactory()->getMucAvatar(d->jid)
+                                               : d->pa->avatarFactory()->getAvatar(d->jid);
+        if (pix.isNull()) {
+            d->photo = i.photo();
+        } else {
+            d->photo.clear();
+            QBuffer buffer(&d->photo);
+            buffer.open(QIODevice::WriteOnly);
+            pix.toImage().save(&buffer, "PNG");
+        }
+        updatePhoto();
     }
 
+    setupCountriesLookup();
+    d->photoEdited = false;
     setEdited(false);
+}
+
+QStringList allCountryNames()
+{
+    QStringList names;
+    names.reserve(int(QLocale::LastCountry));
+    for (int i = int(QLocale::AnyCountry) + 1; i <= int(QLocale::LastCountry); ++i) {
+        const auto country = static_cast<QLocale::Country>(i);
+        QString    code;
+        QString    name;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        code = QLocale::territoryToCode(country);
+        name = QLocale::territoryToString(country);
+#else
+        name = QLocale::countryToString(country);
+#endif
+        if (!name.isEmpty()) {
+            names.append(name + QLatin1Char('\t') + code);
+        }
+    }
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+void InfoWidget::setupCountriesLookup()
+{
+    QStringList         countries      = allCountryNames();
+    QStandardItemModel *countriesModel = new QStandardItemModel(countries.size(), 2);
+    for (const auto &countryRow : countries) {
+        if (countryRow.isEmpty()) {
+            continue;
+        }
+        QString                country = countryRow.section(QLatin1Char('\t'), 0, 0);
+        QString                code    = countryRow.section(QLatin1Char('\t'), 1, 1);
+        QList<QStandardItem *> row     = QList<QStandardItem *>();
+        row << new QStandardItem(country);
+        row << new QStandardItem(code);
+        countriesModel->appendRow(row);
+    }
+
+    QTreeView  *treeView  = new QTreeView(this);
+    QCompleter *completer = new QCompleter(this);
+    completer->setModel(countriesModel);
+    completer->setPopup(treeView);
+    completer->setCaseSensitivity(Qt::CaseInsensitive);
+
+    treeView->setRootIsDecorated(false);
+    treeView->header()->hide();
+    treeView->header()->setStretchLastSection(false);
+    treeView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    treeView->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+
+    this->m_ui.le_country->setCompleter(completer);
+}
+
+void InfoWidget::setSelfPhoto()
+{
+    d->photo = d->pa->avatarFactory()->selfAvatarData();
+    updatePhoto();
 }
 
 void InfoWidget::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
-    if (!d->vcard.photo().isEmpty()) {
-        // printf("There is a picture...\n");
+    if (d->type != Self && !d->photoEdited && !d->vcard.photo().isEmpty())
         d->photo = d->vcard.photo();
-        updatePhoto();
-    }
+    updatePhoto();
 }
 
 bool InfoWidget::updatePhoto()
 {
-    const QImage img = QImage::fromData(d->photo);
+    const QImage img = d->photo.isEmpty() ? QImage() : QImage::fromData(d->photo);
     if (img.isNull()) {
+        d->photo.clear();
+        d->photoMime.clear();
+        m_ui.tb_photo->setIcon(QIcon());
+        m_ui.tb_photo->setText(tr("Picture not\navailable"));
         return false;
     }
+    m_ui.tb_photo->setText(QString());
+    QMimeDatabase db;
+    d->photoMime   = db.mimeTypeForData(d->photo).name();
     int max_width  = m_ui.tb_photo->width() - 10;  // FIXME: Ugly magic number
     int max_height = m_ui.tb_photo->height() - 10; // FIXME: Ugly magic number
 
@@ -541,6 +741,8 @@ void InfoWidget::fieldsEnable(bool x)
     d->le_middlename->setEnabled(x);
     d->le_familyname->setEnabled(x);
     m_ui.le_nickname->setEnabled(x);
+    m_ui.rb_gender_male->setEnabled(x);
+    m_ui.rb_gender_female->setEnabled(x);
     m_ui.le_bday->setEnabled(x);
     m_ui.le_email->setEnabled(x);
     m_ui.le_homepage->setEnabled(x);
@@ -560,8 +762,6 @@ void InfoWidget::fieldsEnable(bool x)
     m_ui.le_title->setEnabled(x);
     m_ui.le_role->setEnabled(x);
     m_ui.te_desc->setEnabled(x);
-
-    setEdited(false);
 }
 
 void InfoWidget::setEdited(bool x)
@@ -571,6 +771,7 @@ void InfoWidget::setEdited(bool x)
     d->le_middlename->setModified(x);
     d->le_familyname->setModified(x);
     m_ui.le_nickname->setModified(x);
+    d->genderEdited = x;
     m_ui.le_bday->setModified(x);
     m_ui.le_email->setModified(x);
     m_ui.le_homepage->setModified(x);
@@ -591,50 +792,13 @@ void InfoWidget::setEdited(bool x)
 
 bool InfoWidget::edited()
 {
-    bool x = false;
-
-    if (m_ui.le_fullname->isModified())
-        x = true;
-    if (d->le_givenname->isModified())
-        x = true;
-    if (d->le_middlename->isModified())
-        x = true;
-    if (d->le_familyname->isModified())
-        x = true;
-    if (m_ui.le_nickname->isModified())
-        x = true;
-    if (m_ui.le_bday->isModified())
-        x = true;
-    if (m_ui.le_email->isModified())
-        x = true;
-    if (m_ui.le_homepage->isModified())
-        x = true;
-    if (m_ui.le_phone->isModified())
-        x = true;
-    if (m_ui.le_street->isModified())
-        x = true;
-    if (m_ui.le_ext->isModified())
-        x = true;
-    if (m_ui.le_city->isModified())
-        x = true;
-    if (m_ui.le_state->isModified())
-        x = true;
-    if (m_ui.le_pcode->isModified())
-        x = true;
-    if (m_ui.le_country->isModified())
-        x = true;
-    if (m_ui.le_orgName->isModified())
-        x = true;
-    if (m_ui.le_orgUnit->isModified())
-        x = true;
-    if (m_ui.le_title->isModified())
-        x = true;
-    if (m_ui.le_role->isModified())
-        x = true;
-    if (d->te_edited)
-        x = true;
-
-    return x;
+    return m_ui.le_fullname->isModified() || d->le_givenname->isModified() || d->le_middlename->isModified()
+        || d->le_familyname->isModified() || m_ui.le_nickname->isModified() || m_ui.le_bday->isModified()
+        || d->genderEdited
+        || m_ui.le_email->isModified() || m_ui.le_homepage->isModified() || m_ui.le_phone->isModified()
+        || m_ui.le_street->isModified() || m_ui.le_ext->isModified() || m_ui.le_city->isModified()
+        || m_ui.le_state->isModified() || m_ui.le_pcode->isModified() || m_ui.le_orgName->isModified()
+        || m_ui.le_orgUnit->isModified() || m_ui.le_title->isModified() || m_ui.le_role->isModified() || d->te_edited;
 }
 
 void InfoWidget::setReadOnly(bool x)
@@ -644,6 +808,8 @@ void InfoWidget::setReadOnly(bool x)
     d->le_middlename->setReadOnly(x);
     d->le_familyname->setReadOnly(x);
     m_ui.le_nickname->setReadOnly(x);
+    m_ui.rb_gender_male->setEnabled(!x);
+    m_ui.rb_gender_female->setEnabled(!x);
     // ui_.le_bday->setReadOnly(x); //always read only. use calendar
     m_ui.le_email->setReadOnly(x);
     m_ui.le_homepage->setReadOnly(x);
@@ -661,6 +827,23 @@ void InfoWidget::setReadOnly(bool x)
     m_ui.te_desc->setReadOnly(x);
 }
 
+void InfoWidget::release()
+{
+    d->busy = false;
+    fieldsEnable(d->type != Self || d->profileLoaded);
+    emit released();
+}
+
+void InfoWidget::updateNick()
+{
+    if (d->jid.compare(d->pa->jid(), false)) {
+        if (!d->vcard.nickName().preferred().data.isEmpty())
+            d->pa->setNick(d->vcard.nickName().preferred());
+        else
+            d->pa->setNick(d->pa->jid().node());
+    }
+}
+
 void InfoWidget::doRefresh()
 {
     if (!d->pa->checkConnected(this))
@@ -668,39 +851,113 @@ void InfoWidget::doRefresh()
     if (d->busy)
         return;
 
+    d->busy = true;
     fieldsEnable(false);
-
-    d->actionType = 0;
     emit busy();
 
-    d->jt = VCardFactory::instance()->getVCard(
-        d->jid, d->pa->client()->rootTask(), this, [this]() { jt_finished(); }, d->cacheVCard, d->type == MucContact);
+    d->profileLoaded = false;
+    VCardFactory::Flags flags;
+    if (d->type == MucContact) {
+        flags |= VCardFactory::MucUser;
+    }
+    if (d->type == MucAdm || d->type == MucView) {
+        flags |= VCardFactory::MucRoom;
+    }
+    auto request = VCardFactory::instance()->getVCard(d->pa, d->jid, flags);
+    d->reading = request;
+    QObject::connect(request, &VCardRequest::finished, this, [this, request]() {
+        if (d->reading != request)
+            return;
+        d->reading.clear();
+        if (d->type == Self && request->success()) {
+            auto *info = account()->serverInfoManager();
+            const auto stores
+                = VCardPublication::targets(false, info->hasPEP(), info->accountFeatures().hasAvatarConversion());
+            d->profileLoaded = request->readForPublication(stores.pep, stores.legacy);
+        }
+        if (request->success() && (d->type != Self || d->profileLoaded)) {
+            auto vcard = request->vcard();
+            if (vcard || d->type == Self) {
+                d->vcard = vcard ? vcard : VCardPublication::profileWithName(QString());
+                setData(d->vcard);
+            }
+            updateNick();
+            release();
+        } else {
+            release();
+            if (d->type == Self)
+                QMessageBox::critical(
+                    this, tr("Error"),
+                    tr("Unable to load your profile. Refresh it before editing."));
+            else if (d->type == MucAdm || d->type == MucView)
+                QMessageBox::critical(this, tr("Error"),
+                                      tr("Unable to retrieve information about this conference.\nReason: %1")
+                                          .arg(request->errorString()));
+            else
+                QMessageBox::critical(
+                    this, tr("Error"),
+                    tr("Unable to retrieve information about this contact.\nReason: %1").arg(request->errorString()));
+        }
+    });
+}
+
+bool InfoWidget::canPublish() const
+{
+    return !d->busy && (d->type == MucAdm || (d->type == Self && d->profileLoaded));
 }
 
 void InfoWidget::publish()
 {
-    if (!d->pa->checkConnected(this)) {
+    if (!canPublish() || !d->pa->checkConnected(this))
         return;
-    }
-    if (!(d->type == Self || d->type == MucAdm)) {
-        return;
-    }
-    if (d->busy) {
-        return;
-    }
 
-    VCard submit_vcard = makeVCard();
+    auto card = makeVCard();
+    const bool room = d->type == MucAdm;
+    auto *info = account()->serverInfoManager();
+    const auto targets = VCardPublication::targets(room, info->hasPEP(), info->accountFeatures().hasAvatarConversion());
 
+    d->busy = true;
     fieldsEnable(false);
-
-    d->actionType = 1;
     emit busy();
 
-    if (d->type == MucAdm) {
-        VCardFactory::instance()->setTargetVCard(d->pa, submit_vcard, d->jid, this, SLOT(jt_finished()));
-    } else {
-        VCardFactory::instance()->setVCard(d->pa, submit_vcard, this, SLOT(jt_finished()));
+    auto *factory = VCardFactory::instance();
+    QList<Task *> writes;
+    if (targets.pep)
+        writes << factory->setVCard(d->pa, card, {}, {});
+    if (targets.legacy) {
+        if (room) {
+            writes << factory->setVCard(d->pa, card, d->jid, VCardFactory::MucRoom);
+        } else if (!d->photoEdited) {
+            writes << factory->publishOwnFields(d->pa, card);
+        } else {
+            card.detach();
+            if (!d->photo.isEmpty())
+                card.setPhoto(VCard4::UriValue(d->photo, d->photoMime));
+            writes << factory->setVCard(d->pa, card, {}, VCardFactory::ForceVCardTemp);
+        }
     }
+    if (!room && d->photoEdited) {
+        auto *avatar = d->pa->avatarFactory()->publishProfileAvatar(QImage::fromData(d->photo));
+        if (targets.pep)
+            writes << avatar;
+    }
+
+    VCardPublication::watchWrites(this, writes, [this, room](const QStringList &errors) {
+        release();
+        if (errors.isEmpty()) {
+            d->vcard = VCardFactory::instance()->vcard(d->jid);
+            d->photoEdited = false;
+            setEdited(false);
+            updateNick();
+            QMessageBox::information(this, tr("Success"),
+                                     room ? tr("Your conference information has been published.")
+                                          : tr("Your account information has been published."));
+        } else {
+            d->te_edited = true;
+            QMessageBox::critical(this, tr("Error"), tr("Unable to publish your account information.\nReason: %1")
+                                                         .arg(errors.join(QLatin1Char('\n'))));
+        }
+    });
 }
 
 PsiAccount *InfoWidget::account() const { return d->pa; }
@@ -735,86 +992,169 @@ void InfoWidget::doClearBirthDate()
     d->bdayPopup->hide();
 }
 
-VCard InfoWidget::makeVCard()
+VCard4::VCard InfoWidget::makeVCard()
 {
-    VCard v = VCard::makeEmpty();
+    using namespace VCard4;
 
-    v.setFullName(m_ui.le_fullname->text());
-    v.setGivenName(d->le_givenname->text());
-    v.setMiddleName(d->le_middlename->text());
-    v.setFamilyName(d->le_familyname->text());
-    v.setNickName(m_ui.le_nickname->text());
-    v.setBdayStr(d->bday.isValid() ? d->bday.toString(Qt::ISODate) : m_ui.le_bday->text());
+    auto v = VCardPublication::profileWithName(m_ui.le_fullname->text());
 
-    if (!m_ui.le_email->text().isEmpty()) {
-        VCard::Email email;
-        auto         types = d->emailsDlg->types();
+    // Given Name
+    PNames  names;
+    QString givenName  = d->le_givenname->text();
+    QString middleName = d->le_middlename->text();
+    QString familyName = d->le_familyname->text();
+
+    if (!givenName.isEmpty()) {
+        names.data.given.append(givenName);
+    }
+    if (!middleName.isEmpty()) {
+        names.data.additional.append(middleName);
+    }
+    if (!familyName.isEmpty()) {
+        names.data.surname.append(familyName);
+    }
+    if (!names.data.isEmpty()) {
+        v.setNames(names);
+    }
+
+    // Nickname
+    QString nickName = m_ui.le_nickname->text();
+    if (!nickName.isEmpty()) {
+        v.setNickName({ nickName });
+    }
+
+    if (d->genderEdited) {
+        if (m_ui.rb_gender_male->isChecked()) {
+            v.setGender(Gender::Male);
+        } else if (m_ui.rb_gender_female->isChecked()) {
+            v.setGender(Gender::Female);
+        }
+    } else if (d->vcard.gender() != Gender::Undefined) {
+        v.setGender(d->vcard.gender());
+    }
+    if (!d->vcard.genderComment().isEmpty()) {
+        v.setGenderComment(d->vcard.genderComment());
+    }
+
+    // Birthday
+    if (d->bday.isValid()) {
+        v.setBday({ Parameters(), d->bday });
+    } else {
+        QString bdayStr = m_ui.le_bday->text();
+        if (!bdayStr.isEmpty()) {
+            v.setBday({ Parameters(), bdayStr });
+        }
+    }
+
+    // Email
+    QString emailText = m_ui.le_email->text();
+    if (!emailText.isEmpty()) {
+        PStrings   emails;
+        Parameters emailParams;
+        auto       types = d->emailsDlg->types();
         if (types & AddressTypeDlg::Pref) {
-            email.pref = true;
+            emailParams.pref = 1;
             types ^= AddressTypeDlg::Pref;
         }
         if (!types) {
-            email.internet = true;
+            emailParams.type << "internet";
         } else {
-            email.internet = bool(types & AddressTypeDlg::Internet);
-            email.home     = bool(types & AddressTypeDlg::Home);
-            email.work     = bool(types & AddressTypeDlg::Work);
-            email.x400     = bool(types & AddressTypeDlg::X400);
+            if (types & AddressTypeDlg::Internet)
+                emailParams.type << "internet";
+            if (types & AddressTypeDlg::Home)
+                emailParams.type << "home";
+            if (types & AddressTypeDlg::Work)
+                emailParams.type << "work";
+            if (types & AddressTypeDlg::X400)
+                emailParams.type << "x400";
         }
-        email.userid = m_ui.le_email->text();
-
-        VCard::EmailList list;
-        list << email;
-        v.setEmailList(list);
+        emails.append({ emailParams, emailText });
+        v.setEmails(emails);
     }
 
-    v.setUrl(m_ui.le_homepage->text());
-
-    if (!m_ui.le_phone->text().isEmpty()) {
-        VCard::Phone p;
-        p.home   = true;
-        p.voice  = true;
-        p.number = m_ui.le_phone->text();
-
-        VCard::PhoneList list;
-        list << p;
-        v.setPhoneList(list);
+    // URL
+    QString homepage = m_ui.le_homepage->text();
+    if (!homepage.isEmpty()) {
+        QUrl url(homepage);
+        if (url.isValid()) {
+            v.setUrls(url);
+        }
     }
 
-    if (!d->photo.isEmpty()) {
-        // printf("Adding a pixmap to the vCard...\n");
-        v.setPhoto(d->photo);
+    // Phone
+    QString phoneText = m_ui.le_phone->text();
+    if (!phoneText.isEmpty()) {
+        PUrisOrTexts phones;
+        Parameters   phoneParams;
+        phoneParams.type << "home"
+                         << "voice";
+        phones.append({ phoneParams, phoneText });
+        v.setPhones(phones);
     }
 
-    if (!m_ui.le_street->text().isEmpty() || !m_ui.le_ext->text().isEmpty() || !m_ui.le_city->text().isEmpty()
-        || !m_ui.le_state->text().isEmpty() || !m_ui.le_pcode->text().isEmpty() || !m_ui.le_country->text().isEmpty()) {
-        VCard::Address addr;
-        addr.home     = true;
-        addr.street   = m_ui.le_street->text();
-        addr.extaddr  = m_ui.le_ext->text();
-        addr.locality = m_ui.le_city->text();
-        addr.region   = m_ui.le_state->text();
-        addr.pcode    = m_ui.le_pcode->text();
-        addr.country  = m_ui.le_country->text();
-
-        VCard::AddressList list;
-        list << addr;
-        v.setAddressList(list);
+    // Photo
+    if (d->type != Self && !d->photo.isEmpty()) {
+        v.setPhoto(UriValue(d->photo, d->photoMime));
     }
 
-    VCard::Org org;
-
-    org.name = m_ui.le_orgName->text();
-
-    if (!m_ui.le_orgUnit->text().isEmpty()) {
-        org.unit << m_ui.le_orgUnit->text();
+    // Address
+    QString street  = m_ui.le_street->text();
+    QString ext     = m_ui.le_ext->text();
+    QString city    = m_ui.le_city->text();
+    QString state   = m_ui.le_state->text();
+    QString pcode   = m_ui.le_pcode->text();
+    QString country = m_ui.le_country->text();
+    if (!street.isEmpty() || !ext.isEmpty() || !city.isEmpty() || !state.isEmpty() || !pcode.isEmpty()
+        || !country.isEmpty()) {
+        PAddresses addresses;
+        Parameters addressParams;
+        addressParams.type << "home";
+        VCard4::Address address;
+        if (!street.isEmpty())
+            address.street.append(street);
+        if (!ext.isEmpty())
+            address.extaddr.append(ext);
+        if (!city.isEmpty())
+            address.locality.append(city);
+        if (!state.isEmpty())
+            address.region.append(state);
+        if (!pcode.isEmpty())
+            address.code.append(pcode);
+        if (!country.isEmpty())
+            address.country.append(country);
+        addresses.append({ addressParams, address });
+        v.setAddresses(addresses);
     }
 
-    v.setOrg(org);
+    // Organization
+    QString orgName = m_ui.le_orgName->text();
+    QString orgUnit = m_ui.le_orgUnit->text();
+    if (!orgName.isEmpty()) {
+        PStringLists org;
+        org.append({ Parameters(), { orgName } });
+        if (!orgUnit.isEmpty()) {
+            org.append({ Parameters(), { orgUnit } });
+        }
+        v.setOrg(org);
+    }
 
-    v.setTitle(m_ui.le_title->text());
-    v.setRole(m_ui.le_role->text());
-    v.setDesc(m_ui.te_desc->toPlainText());
+    // Title
+    QString title = m_ui.le_title->text();
+    if (!title.isEmpty()) {
+        v.setTitle({ { PString { Parameters(), title } } });
+    }
+
+    // Role
+    QString role = m_ui.le_role->text();
+    if (!role.isEmpty()) {
+        v.setRole({ { PString { Parameters(), role } } });
+    }
+
+    // Description (note)
+    QString desc = m_ui.te_desc->toPlainText();
+    if (!desc.isEmpty()) {
+        v.setNote({ { PString { Parameters(), desc } } });
+    }
 
     return v;
 }
@@ -846,6 +1186,7 @@ void InfoWidget::setPreviewPhoto(const QString &path)
     QByteArray photo_data  = photo_file.readAll();
     QImage     photo_image = QImage::fromData(photo_data);
     if (!photo_image.isNull()) {
+        d->photoEdited = true;
         d->photo = photo_data;
         updatePhoto();
         d->te_edited = true;
@@ -857,9 +1198,9 @@ void InfoWidget::setPreviewPhoto(const QString &path)
  */
 void InfoWidget::clearPhoto()
 {
-    m_ui.tb_photo->setIcon(QIcon());
-    m_ui.tb_photo->setText(tr("Picture not\navailable"));
-    d->photo = QByteArray();
+    d->photoEdited = true;
+    d->photo.clear();
+    updatePhoto();
 
     // the picture changed, so notify there are some changes done
     d->te_edited = true;
@@ -896,6 +1237,10 @@ void InfoWidget::updateStatus()
     } else {
         m_ui.te_status->clear();
     }
+
+    auto cursor = m_ui.te_status->textCursor();
+    cursor.setPosition(0);
+    m_ui.te_status->setTextCursor(cursor);
 }
 
 /**
@@ -937,7 +1282,8 @@ void InfoWidget::clientVersionFinished()
 {
     JT_ClientVersion *j = static_cast<JT_ClientVersion *>(sender());
     if (j->success()) {
-        for (UserListItem *u : d->findRelevant(j->jid())) {
+        const auto &uList = d->findRelevant(j->jid());
+        for (UserListItem *u : uList) {
             UserResourceList::Iterator rit   = u->userResourceList().find(j->jid().resource());
             bool                       found = !(rit == u->userResourceList().end());
             if (!found) {
@@ -955,7 +1301,8 @@ void InfoWidget::entityTimeFinished()
 {
     JT_EntityTime *j = static_cast<JT_EntityTime *>(sender());
     if (j->success()) {
-        for (UserListItem *u : d->findRelevant(j->jid())) {
+        const auto uList = d->findRelevant(j->jid());
+        for (UserListItem *u : uList) {
             UserResourceList::Iterator rit   = u->userResourceList().find(j->jid().resource());
             bool                       found = !(rit == u->userResourceList().end());
             if (!found)
@@ -979,7 +1326,8 @@ void InfoWidget::requestLastActivityFinished()
 {
     LastActivityTask *j = static_cast<LastActivityTask *>(sender());
     if (j->success()) {
-        for (UserListItem *u : d->findRelevant(d->jid)) {
+        const auto &uList = d->findRelevant(d->jid);
+        for (UserListItem *u : uList) {
             u->setLastUnavailableStatus(makeStatus(STATUS_OFFLINE, j->status()));
             u->setLastAvailable(j->time());
             d->updateEntry(*u);
@@ -1040,18 +1388,19 @@ void InfoWidget::goHomepage()
 // --------------------------------------------
 // InfoDlg
 // --------------------------------------------
-InfoDlg::InfoDlg(int type, const Jid &j, const VCard &vc, PsiAccount *pa, QWidget *parent, bool cacheVCard)
+InfoDlg::InfoDlg(int type, const Jid &j, const VCard4::VCard &vc, PsiAccount *pa, QWidget *parent) : QDialog(parent)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint
                    | Qt::CustomizeWindowHint);
     setModal(false);
     m_ui.setupUi(this);
-    m_iw = new InfoWidget(type, j, vc, pa, parent, cacheVCard);
+    m_iw = new InfoWidget(type, j, vc, pa, this);
     m_ui.loContents->addWidget(m_iw);
 
     if (type == InfoWidget::Self) {
         m_ui.pb_disco->hide();
+        m_ui.pb_submit->setEnabled(false);
     } else {
         m_ui.pb_submit->hide();
     }
@@ -1062,13 +1411,13 @@ InfoDlg::InfoDlg(int type, const Jid &j, const VCard &vc, PsiAccount *pa, QWidge
     else
         adjustSize();
 
-    connect(m_ui.pb_refresh, SIGNAL(clicked()), m_iw, SLOT(doRefresh()));
-    connect(m_ui.pb_refresh, SIGNAL(clicked()), m_iw, SLOT(updateStatus()));
-    connect(m_ui.pb_submit, SIGNAL(clicked()), m_iw, SLOT(publish()));
-    connect(m_ui.pb_close, SIGNAL(clicked()), this, SLOT(close()));
-    connect(m_ui.pb_disco, SIGNAL(clicked()), this, SLOT(doDisco()));
-    connect(m_iw, SIGNAL(busy()), SLOT(doBusy()));
-    connect(m_iw, SIGNAL(released()), SLOT(release()));
+    connect(m_ui.pb_refresh, &IconButton::clicked, m_iw, &InfoWidget::doRefresh);
+    connect(m_ui.pb_refresh, &IconButton::clicked, m_iw, &InfoWidget::updateStatus);
+    connect(m_ui.pb_submit, &IconButton::clicked, m_iw, &InfoWidget::publish);
+    connect(m_ui.pb_close, &IconButton::clicked, this, &InfoDlg::close);
+    connect(m_ui.pb_disco, &IconButton::clicked, this, &InfoDlg::doDisco);
+    connect(m_iw, &InfoWidget::busy, this, &InfoDlg::doBusy);
+    connect(m_iw, &InfoWidget::released, this, &InfoDlg::release);
 }
 
 void InfoDlg::closeEvent(QCloseEvent *e)
@@ -1100,7 +1449,7 @@ void InfoDlg::doBusy()
 void InfoDlg::release()
 {
     m_ui.pb_refresh->setEnabled(true);
-    m_ui.pb_submit->setEnabled(true);
+    m_ui.pb_submit->setEnabled(m_iw->canPublish());
     m_ui.pb_close->setEnabled(true);
     m_ui.busy->stop();
 }

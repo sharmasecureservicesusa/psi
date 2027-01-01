@@ -22,6 +22,8 @@
 
 #include "varianttree.h"
 
+#include <optional>
+
 /**
  * \class OptionsTree
  * \brief Dynamic hierachical options structure
@@ -34,8 +36,8 @@ public:
     OptionsTree(QObject *parent = nullptr);
     ~OptionsTree();
 
-    QVariant        getOption(const QString &name, const QVariant &defaultValue = QVariant::Invalid) const;
-    inline QVariant getOption(const char *name, const QVariant &defaultValue = QVariant::Invalid) const
+    QVariant        getOption(const QString &name, const QVariant &defaultValue = {}) const;
+    inline QVariant getOption(const char *name, const QVariant &defaultValue = {}) const
     {
         return getOption(QString(QString::fromLatin1(name)), defaultValue);
     }
@@ -55,8 +57,8 @@ public:
     static bool isValidName(const QString &name);
 
     // Map helpers
-    QString      mapLookup(const QString &basename, const QVariant &key) const;
-    QString      mapPut(const QString &basename, const QVariant &key);
+    std::optional<QString> mapLookup(const QString &basename, const QVariant &key) const;
+    QString                mapPut(const QString &basename, const QVariant &key);
     void         mapPut(const QString &basename, const QVariant &key, const QString &node, const QVariant &value);
     QVariant     mapGet(const QString &basename, const QVariant &key, const QString &node) const;
     QVariant     mapGet(const QString &basename, const QVariant &key, const QString &node, const QVariant &def) const;

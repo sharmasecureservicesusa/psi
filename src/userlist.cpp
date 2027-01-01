@@ -69,15 +69,15 @@ const QString &UserResource::clientOS() const { return v_clientOS; }
 
 void UserResource::setClient(const QString &name, const QString &version, const QString &os)
 {
-    v_clientName    = name;
-    v_clientVersion = version;
-    v_clientOS      = os;
+    v_clientName    = name.trimmed();
+    v_clientVersion = version.trimmed();
+    v_clientOS      = os.trimmed();
+    v_ver           = v_clientName;
     if (!v_clientName.isEmpty()) {
-        v_ver = v_clientName + " " + v_clientVersion;
+        if (!v_clientVersion.isEmpty())
+            v_ver += QLatin1Char(' ') + v_clientVersion;
         if (!v_clientOS.isEmpty())
             v_ver += " / " + v_clientOS;
-    } else {
-        v_ver = "";
     }
 }
 
@@ -233,8 +233,8 @@ QStringList UserListItem::clients() const
         UserResourceList srl = userResourceList();
         srl.sort();
 
-        for (UserResourceList::ConstIterator rit = srl.begin(); rit != srl.end(); ++rit) {
-            QString client(findClient(*rit));
+        for (const auto &rit : srl) {
+            QString client(findClient(rit));
             if (!client.isEmpty()) {
                 res += client;
             }
@@ -245,19 +245,22 @@ QStringList UserListItem::clients() const
 
 QString UserListItem::findClient(const UserResource &ur) const
 {
-    // passed name is expected to be in lower case
-    QString res;
-    QString name;
-    if (ur.clientName().isEmpty()) {
-        name = QUrl(ur.status().caps().node()).host();
-    } else {
-        name = ur.clientName().toLower();
+    auto *icons = PsiIconset::instance();
+    if (!ur.clientName().isEmpty()) {
+        const auto icon = icons->caps2client(ur.clientName().toLower());
+        if (!icon.isEmpty())
+            return icon;
     }
-    if (!name.isEmpty()) {
-        res = PsiIconset::instance()->caps2client(name);
-        // qDebug("CLIENT: %s RES: %s", qPrintable(name), qPrintable(res));
-    }
-    return res;
+
+    // Some clients share a host and identify themselves only in the node path.
+    const QUrl node(ur.status().caps().node());
+    if (node.host().isEmpty())
+        return {};
+    const auto name = node.host() + node.path().toLower();
+    const auto icon = icons->caps2client(name);
+    if (icon.isEmpty() && name.startsWith(QLatin1String("www.")))
+        return icons->caps2client(name.mid(4));
+    return icon;
 }
 
 void UserListItem::setActivity(const Activity &activity) { v_activity = activity; }
@@ -410,12 +413,10 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
     // you most probably want to wrap it with TextUtil::escape()
 
     QString str;
-    int     iconSize = PsiIconset::instance()->system().iconSize();
     str += QString("<style type='text/css'> \
-        .layer1 { white-space:pre; margin-left:%1px;} \
-        .layer2 { white-space:normal; margin-left:%1px;} \
-    </style>")
-               .arg(iconSize + 2);
+        .layer1 { white-space:pre; } \
+        .layer2 { white-space:normal;} \
+    </style>");
 
     QString imgTag = "icon name"; // or 'img src' if appropriate QMimeSourceFactory is installed. but mblsha noticed
                                   // that QMimeSourceFactory unloads sometimes
@@ -437,9 +438,9 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
     str += "<table cellspacing=\"3\"><tr>";
 
     if (useAvatar) {
-        str += QString("<td width=\"%1\">").arg(QFontInfo(QApplication::font()).pixelSize() * 5);
-        str += QString(R"(<icon name="avatars/%1" size="-5">)").arg(mucItem ? jid().full() : jid().bare());
-        str += "</td><td width=\"10\"></td>";
+        str += QString("<td width=\"64\">");
+        str += QString(R"(<icon name="avatars/%1" max-width="64">)").arg(mucItem ? jid().full() : jid().bare());
+        str += "</td><td width=\"5\"></td>";
     }
     str += "<td>";
 
@@ -447,14 +448,13 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
     if (!mucItem) {
         if (jid().full() != nick)
             str += QString("<div style='white-space:pre'>%1 &lt;%2&gt;</div>")
-                       .arg(TextUtil::escape(nick))
-                       .arg(TextUtil::escape(JIDUtil::toString(jid(), true)));
+                       .arg(TextUtil::escape(nick), TextUtil::escape(JIDUtil::toString(jid(), true)));
         else
             str += QString("<div style='white-space:pre'>%1</div>").arg(TextUtil::escape(nick));
     }
 
     // subscription
-    if (!v_self && !v_isConference && subscription().type() != Subscription::Both && !mucItem)
+    if (!v_self && !v_isConference && !mucItem)
         str += QString("<div style='white-space:pre'>") + QObject::tr("Subscription") + ": " + subscription().toString()
             + "</div>";
 
@@ -467,7 +467,7 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
 
     // User Mood
     if (!mood().isNull()) {
-        str += QString("<div style='white-space:pre'><%1=\"mood/%2\"> ").arg(imgTag).arg(mood().typeValue())
+        str += QString("<div style='white-space:pre'><%1=\"mood/%2\"> ").arg(imgTag, mood().typeValue())
             + QObject::tr("Mood") + ": " + mood().typeText();
         if (!mood().text().isEmpty())
             str += QString(" (") + TextUtil::escape(mood().text()) + QString(")");
@@ -476,7 +476,7 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
 
     // User Activity
     if (!activity().isNull()) {
-        str += QString("<div style='white-space:pre'><%1=\"%2\"> ").arg(imgTag).arg(activityIconName(activity()))
+        str += QString("<div style='white-space:pre'><%1=\"%2\"> ").arg(imgTag, activityIconName(activity()))
             + QObject::tr("Activity") + ": " + activity().typeText();
         if (activity().specificType() != Activity::UnknownSpecific) {
             str += QString(" - ") + activity().specificTypeText();
@@ -508,9 +508,7 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
         UserResourceList srl = userResourceList();
         srl.sort();
 
-        for (UserResourceList::ConstIterator rit = srl.begin(); rit != srl.end(); ++rit) {
-            const UserResource &r = *rit;
-
+        for (const auto &r : srl) {
             QString name;
             if (!r.name().isEmpty())
                 name = r.name();
@@ -569,11 +567,9 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
 
             // Entity Time
             if (r.timezoneOffset().hasValue()) {
-                QDateTime dt = QDateTime::currentDateTime().toUTC().addSecs(r.timezoneOffset().value() * 60);
+                QDateTime dt = QDateTime::currentDateTimeUtc().addSecs(r.timezoneOffset().value() * 60);
                 str += QString("<div class='layer1'><%1=\"%2\"> ").arg(imgTag, "psi/time") + QObject::tr("Time")
-                    + QString(": %1 (%2)")
-                          .arg(QLocale().toString(dt, QLocale::ShortFormat))
-                          .arg(r.timezoneOffsetString())
+                    + QString(": %1 (%2)").arg(QLocale().toString(dt, QLocale::ShortFormat), r.timezoneOffsetString())
                     + "</div>";
             }
 
@@ -594,8 +590,7 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
 
                 if (r.status().mucItem().role() != MUCItem::NoRole) {
                     str += QString(R"(<div class='layer2'><table cellspacing="0"><tr><td><%1="%2"> </td><td>)")
-                               .arg(imgTag)
-                               .arg(aff);
+                               .arg(imgTag, aff);
                     str += QString("<div style='white-space:pre'>")
                         + QObject::tr("Role: %1").arg(MUCManager::roleToString(r.status().mucItem().role()))
                         + QString("</div>");
@@ -648,7 +643,7 @@ QString UserListItem::makeBareTip(bool trim, bool doLinkify) const
             str += QString("<div style='white-space:pre'>") + QObject::tr("Presence Error")
                 + QString(": %1").arg(TextUtil::escape(err[0])) + "</div>";
             err.pop_front();
-            for (const QString &line : err)
+            for (const QString &line : std::as_const(err))
                 str += "<div>" + TextUtil::escape(line) + "</div>";
         }
 
@@ -687,7 +682,7 @@ bool UserListItem::isSecure(const QString &rname) const { return secList.contain
 
 void UserListItem::setSecure(const QString &rname, bool b)
 {
-    for (const QString &s : secList) {
+    for (const QString &s : std::as_const(secList)) {
         if (s == rname) {
             if (!b)
                 secList.removeAll(s);
@@ -707,7 +702,7 @@ void UserListItem::setPublicKeyID(const QString &k) { v_keyID = k; }
 //----------------------------------------------------------------------------
 UserListItem *UserList::find(const XMPP::Jid &j)
 {
-    for (UserListItem *i : *this) {
+    for (UserListItem *i : std::as_const(*this)) {
         if (i->jid().compare(j))
             return i;
     }

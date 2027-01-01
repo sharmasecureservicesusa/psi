@@ -3,7 +3,7 @@
 # Authors: Boris Pek
 # License: Public Domain
 # Created: 2018-10-07
-# Updated: 2021-03-25
+# Updated: 2024-05-17
 # Version: N/A
 #
 # Description: script for building of app bundles for macOS
@@ -23,21 +23,18 @@
 # Build dependencies for Psi and useful tools:
 # export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1
 # brew install ccache coreutils cmake
-# brew install openssl@1.1 libusrsctp minizip hunspell qt@5 qtkeychain
-#
-# Build qca with enabled qca-gnupg plugin:
-# brew install --build-bottle https://raw.githubusercontent.com/tehnick/homebrew-core/hobby/Formula/qca.rb
-# end
+# brew install hunspell minizip qt qtkeychain
 #
 # Build dependencies for Psi plugins:
-# brew install tidy-html5 libotr libsignal-protocol-c
+# brew install tidy-html5 libotr libomemo-c
 #
 # Additional tools:
 # brew install gnupg pinentry-mac wget htop
 
 set -e
 
-[ -z "${HOMEBREW}" ] && HOMEBREW="/usr/local"
+[ -z "${HOMEBREW}" ] && HOMEBREW="$(brew --prefix)"
+export HOMEBREW
 
 PATH="${HOMEBREW}/bin:${PATH}"
 PATH="${HOMEBREW}/opt/ccache/libexec:${PATH}"
@@ -49,10 +46,6 @@ TOOLCHAIN_FILE="${CUR_DIR}/homebrew-toolchain.cmake"
     ENABLE_PLUGINS="ON" || \
     ENABLE_PLUGINS="OFF"
 
-[ "${ENABLE_WEBENGINE}" = "ON" ] && \
-    CHAT_TYPE="webengine" || \
-    CHAT_TYPE="basic"
-
 [ "${ENABLE_DEV_PLUGINS}" != "ON" ] && \
     ENABLE_DEV_PLUGINS="OFF"
 
@@ -60,17 +53,20 @@ TOOLCHAIN_FILE="${CUR_DIR}/homebrew-toolchain.cmake"
     ENABLE_PSIMEDIA="OFF"
 
 BUILD_OPTIONS="-DCMAKE_BUILD_TYPE=Release \
-               -DCHAT_TYPE=${CHAT_TYPE} \
-               -DBUILD_DEV_PLUGINS=${ENABLE_DEV_PLUGINS} \
+               -DUSE_QT6=ON \
+               -DQT_DEFAULT_MAJOR_VERSION=6 \
+               -DBUNDLED_IRIS=ON \
+                              -DBUILD_DEV_PLUGINS=${ENABLE_DEV_PLUGINS} \
                -DBUILD_PSIMEDIA=${ENABLE_PSIMEDIA} \
                -DENABLE_PLUGINS=${ENABLE_PLUGINS} \
+               -DUSE_SPARKLE=OFF \
                -DUSE_HUNSPELL=ON \
                -DUSE_KEYCHAIN=ON \
-               -DUSE_QJDNS=OFF \
-               -DUSE_SPARKLE=OFF \
-               -DBUNDLED_QCA=ON \
-               -DBUNDLED_USRSCTP=ON \
-               -DVERBOSE_PROGRAM_NAME=OFF"
+               -DBUNDLED_KEYCHAIN=ON \
+               -DBUNDLED_OMEMO_C_ALL=ON \
+               -DIRIS_BUNDLED_QCA=ON \
+               -DIRIS_BUNDLED_USRSCTP=ON \
+               -DVERBOSE_PROGRAM_NAME=ON"
 
 mkdir -p "${MAIN_DIR}/builddir"
 cd "${MAIN_DIR}/builddir"
@@ -86,5 +82,5 @@ cpack -G DragNDrop
 cp -a Psi*.dmg "${MAIN_DIR}/../"
 echo
 
-echo "App bundle is successfully built!"
+echo "App bundle is built successfully!"
 echo

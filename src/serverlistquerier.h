@@ -23,6 +23,8 @@
 #include <QObject>
 #include <QUrl>
 
+#include <optional>
+
 class QNetworkAccessManager;
 
 class ServerListQuerier : public QObject {
@@ -38,6 +40,9 @@ signals:
 
 protected slots:
     void get_finished();
+
+private:
+    std::optional<QStringList> parseJson(const QByteArray &providers);
 
 private:
     QNetworkAccessManager *http_;

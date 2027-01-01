@@ -50,7 +50,11 @@ static QString encodeAlNumD(QString in)
         } else if ('/' == c) {
             out += "_";
         } else {
+#if QT_VERSION < QT_VERSION_CHECK(6, 9, 0)
             out += QString("-%1").arg(c, 2, 16, QChar('0'));
+#else
+            out += QString::asprintf("-%02x", static_cast<unsigned int>(static_cast<unsigned char>(c)));
+#endif
         }
         first = false;
     }
@@ -100,11 +104,10 @@ QString ActiveProfiles::Private::dbusName(QString prof)
 {
     QString name = PSIDBUSNAME;
     name += ".";
-    name
-        += encodeAlNumD(ApplicationInfo::homeDir(ApplicationInfo::ConfigLocation)).rightRef(qMax(0, 200 - name.size()));
+    name += encodeAlNumD(ApplicationInfo::homeDir(ApplicationInfo::ConfigLocation)).right(qMax(0, 200 - name.size()));
     if (!prof.isEmpty()) {
         name += ".";
-        name += encodeAlNumD(prof).rightRef(qMax(0, 250 - name.size()));
+        name += encodeAlNumD(prof).right(qMax(0, 250 - name.size()));
     }
     return name;
 }
@@ -164,7 +167,7 @@ bool ActiveProfiles::setThisProfile(const QString &profile)
 void ActiveProfiles::unsetThisProfile()
 {
     QDBusConnectionInterface *dbusIface = QDBusConnection::sessionBus().interface();
-    for (const QString &name : d->busNames) {
+    for (const QString &name : std::as_const(d->busNames)) {
         dbusIface->unregisterService(name);
     }
     d->busNames.clear();
@@ -181,6 +184,12 @@ ActiveProfiles::~ActiveProfiles()
     d = nullptr;
 }
 
+bool ActiveProfiles::recvNextEvent(const QString &profile) const
+{
+    QDBusInterface(d->dbusName(profile), "/Main", PSIDBUSMAINIF).call(QDBus::NoBlock, "recvNextEvent");
+    return true;
+}
+
 bool ActiveProfiles::setStatus(const QString &profile, const QString &status, const QString &message) const
 {
     QDBusInterface(d->dbusName(profile), "/Main", PSIDBUSMAINIF).call(QDBus::NoBlock, "setStatus", status, message);
@@ -195,10 +204,10 @@ bool ActiveProfiles::openUri(const QString &profile, const QString &uri) const
 
 bool ActiveProfiles::raise(const QString &profile, bool withUI) const
 {
-    QLabel *     lab = nullptr;
+    QLabel      *lab = nullptr;
     QDBusMessage msg = QDBusMessage::createMethodCall(d->dbusName(profile), "/Main", PSIDBUSMAINIF, "raise");
     if (withUI) {
-        lab = new QLabel(tr("This psi profile is already running...<br>please wait..."));
+        lab = new QLabel(tr("This Psi profile is already running...<br>Please wait..."));
         QTimer::singleShot(250, lab, SLOT(show()));
     }
     QDBusMessage rmsg = QDBusConnection::sessionBus().call(msg, QDBus::BlockWithGui, 10000);
@@ -207,4 +216,10 @@ bool ActiveProfiles::raise(const QString &profile, bool withUI) const
         delete lab;
     }
     return rmsg.type() == QDBusMessage::ReplyMessage;
+}
+
+bool ActiveProfiles::quit(const QString &profile) const
+{
+    QDBusInterface(d->dbusName(profile), "/Main", PSIDBUSMAINIF).call(QDBus::NoBlock, "quit");
+    return true;
 }

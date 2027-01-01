@@ -22,6 +22,7 @@
 #include "actionlineedit.h"
 #include "iconaction.h"
 #include "iconset.h"
+#include "iris/remotenameprovider.h"
 #include "jidutil.h"
 #include "privacydlg.h"
 #include "privacymanager.h"
@@ -31,7 +32,11 @@
 #include "psicontactlist.h"
 #include "psioptions.h"
 #ifdef HAVE_KEYCHAIN
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 #include <qt5keychain/keychain.h>
+#else
+#include <qt6keychain/keychain.h>
+#endif
 #endif
 
 #include <QInputDialog>
@@ -64,7 +69,7 @@ void AccountModifyDlg::init()
         pa->dialogRegister(this);
 
     setWindowTitle(CAP(windowTitle()));
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     setWindowIcon(IconsetFactory::icon("psi/account").icon());
 #endif
     setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowMinimizeButtonHint | Qt::WindowCloseButtonHint
@@ -96,10 +101,10 @@ void AccountModifyDlg::init()
     le_name->setText(acc.name);
     le_jid->setText(JIDUtil::accountToString(acc.jid, false));
 
-    cb_ssl->addItem(tr("Always"), UserAccount::SSL_Yes);
-    cb_ssl->addItem(tr("When available"), UserAccount::SSL_Auto);
-    cb_ssl->addItem(tr("Never"), UserAccount::SSL_No);
-    cb_ssl->addItem(tr("Legacy SSL"), UserAccount::SSL_Legacy);
+    cb_ssl->addItem(tr("Always"), UserAccount::TLS_Yes);
+    cb_ssl->addItem(tr("When available"), UserAccount::TLS_Auto);
+    cb_ssl->addItem(tr("Never"), UserAccount::TLS_No);
+    cb_ssl->addItem(tr("Direct TLS"), UserAccount::Direct_TLS);
     cb_ssl->setCurrentIndex(cb_ssl->findData(acc.ssl));
     connect(cb_ssl, SIGNAL(activated(int)), SLOT(sslActivated(int)));
 
@@ -150,6 +155,7 @@ void AccountModifyDlg::init()
     le_authid->setText(acc.authid);
     le_realm->setText(acc.realm);
 
+    ck_useProxyForUpload->setChecked(acc.opt_useProxyForUpload);
     ck_compress->setChecked(acc.opt_compress);
     ck_auto->setChecked(acc.opt_auto);
     ck_reconn->setChecked(acc.opt_reconn);
@@ -186,6 +192,14 @@ void AccountModifyDlg::init()
     pc = ProxyManager::instance()->createProxyChooser(tab_connection);
     replaceWidget(lb_proxychooser, pc);
     pc->setCurrentItem(acc.proxyID);
+
+    // Behind a proxy with a DNS server, the server may be looked up through the proxy.
+    remoteSrvLookup = acc.opt_remoteSrvLookup;
+    connect(pc, &ProxyChooser::itemChanged, this, [this]() { updateSrvLookup(true); });
+    connect(ProxyManager::instance(), &ProxyManager::settingsChanged, this, [this]() { updateSrvLookup(true); });
+    connect(cb_srvLookup, QOverload<int>::of(&QComboBox::activated), this,
+            [this]() { remoteSrvLookup = cb_srvLookup->currentData().toBool(); });
+    updateSrvLookup(false);
 
     // Security level
     cb_security_level->addItem(tr("None"), QCA::SL_None);
@@ -250,9 +264,14 @@ void AccountModifyDlg::init()
                                "this option. To learn more, see XEP-0184."));
     cb_ssl->setToolTip(tr("Check this option to use an encrypted SSL connection to "
                           "the XMPP server.  You may use this option if your "
-                          "server supports it and if you have the necessary qca-ossl "
-                          "plugin installed.  For more information, check the "
+                          "server supports it and a QCA provider with TLS support is "
+                          "installed. For more information, check the "
                           "Psi homepage."));
+    ck_useProxyForUpload->setToolTip(tr("Use the same proxy for HTTP upload as one configured for XMPP connection."
+                                        " Otherwise use application default proxy."));
+    cb_srvLookup->setToolTip(tr("Where the SRV records of the server are looked up when connecting through the "
+                                "proxy: locally, or with the DNS server set in the proxy settings, so that no DNS "
+                                "query leaves this computer."));
     ck_compress->setToolTip(tr("Check this option to use a compressed connection to "
                                "the XMPP server, if the server supports it."));
     ck_host->setToolTip(tr("Use this option for manual configuration of your XMPP host "
@@ -295,6 +314,8 @@ void AccountModifyDlg::init()
     if (!PsiOptions::instance()->getOption("options.ui.account.proxy.show").toBool()) {
         lb_proxy->hide();
         pc->hide();
+        lb_srvLookup->hide();
+        cb_srvLookup->hide();
     }
 
     if (!PsiOptions::instance()->getOption("options.ui.account.manual-host").toBool()) {
@@ -375,20 +396,43 @@ void AccountModifyDlg::setPassword(const QString &pw)
 
 void AccountModifyDlg::sslActivated(int i)
 {
-    if ((cb_ssl->itemData(i) == UserAccount::SSL_Yes || cb_ssl->itemData(i) == UserAccount::SSL_Legacy)
+    if ((cb_ssl->itemData(i) == UserAccount::TLS_Yes || cb_ssl->itemData(i) == UserAccount::Direct_TLS)
         && !checkSSL()) {
-        cb_ssl->setCurrentIndex(cb_ssl->findData(UserAccount::SSL_Auto));
-    } else if (cb_ssl->itemData(i) == UserAccount::SSL_Legacy && !ck_host->isChecked()) {
+        cb_ssl->setCurrentIndex(cb_ssl->findData(UserAccount::TLS_Auto));
+    } else if (cb_ssl->itemData(i) == UserAccount::Direct_TLS && !ck_host->isChecked()) {
         QMessageBox::critical(this, tr("Error"),
-                              tr("Legacy SSL is only available in combination with manual host/port."));
-        cb_ssl->setCurrentIndex(cb_ssl->findData(UserAccount::SSL_Auto));
+                              tr("Direct TLS is only available in combination with manual host/port."));
+        cb_ssl->setCurrentIndex(cb_ssl->findData(UserAccount::TLS_Auto));
     }
+}
+
+void AccountModifyDlg::updateSrvLookup(bool proxyChanged)
+{
+    const QString   id      = pc->currentItem();
+    const ProxyItem pi      = id.isEmpty() ? ProxyItem() : ProxyManager::instance()->getItem(id);
+    const bool      proxied = pi.type == QLatin1String("socks") || pi.type == QLatin1String("http");
+    // Remote lookups need Iris with JDNS and a DNS server in the proxy settings.
+    const bool remote = proxied && XMPP::RemoteNameProvider::isSupported() && !pi.settings.dnsServer().isEmpty();
+    if (proxyChanged)
+        remoteSrvLookup = true; // prefer the DNS server of the proxy once there is one; the user may switch back
+
+    cb_srvLookup->clear();
+    cb_srvLookup->addItem(tr("Local"), false);
+    if (remote)
+        cb_srvLookup->addItem(tr("Remote, with the DNS server of the proxy"), true);
+    cb_srvLookup->setCurrentIndex(remote && remoteSrvLookup ? 1 : 0);
+    cb_srvLookup->setEnabled(remote);
+
+    // Without a proxy the server is always looked up locally.
+    const bool shown = proxied && PsiOptions::instance()->getOption("options.ui.account.proxy.show").toBool();
+    lb_srvLookup->setVisible(shown);
+    cb_srvLookup->setVisible(shown);
 }
 
 bool AccountModifyDlg::checkSSL()
 {
     if (!QCA::isSupported("tls")) {
-        QMessageBox::critical(this, tr("SSL error"), tr("Cannot enable SSL/TLS.  Plugin not found."));
+        QMessageBox::critical(this, tr("TLS error"), tr("Cannot enable TLS.  Plugin not found."));
         return false;
     }
     return true;
@@ -400,8 +444,8 @@ void AccountModifyDlg::hostToggled(bool on)
     lb_host->setEnabled(on);
     le_port->setEnabled(on);
     lb_port->setEnabled(on);
-    if (!on && cb_ssl->currentIndex() == cb_ssl->findData(UserAccount::SSL_Legacy)) {
-        cb_ssl->setCurrentIndex(cb_ssl->findData(UserAccount::SSL_Auto));
+    if (!on && cb_ssl->currentIndex() == cb_ssl->findData(UserAccount::Direct_TLS)) {
+        cb_ssl->setCurrentIndex(cb_ssl->findData(UserAccount::TLS_Auto));
     }
 }
 
@@ -494,6 +538,7 @@ void AccountModifyDlg::save()
     acc.ssl                    = UserAccount::SSLFlag(cb_ssl->itemData(cb_ssl->currentIndex()).toInt());
     acc.allow_plain            = ClientStream::AllowPlainType(cb_plain->itemData(cb_plain->currentIndex()).toInt());
     acc.opt_compress           = ck_compress->isChecked();
+    acc.opt_useProxyForUpload  = ck_useProxyForUpload->isChecked();
     acc.opt_auto               = ck_auto->isChecked();
     acc.opt_connectAfterSleep  = ck_connectAfterSleep->isChecked();
     acc.opt_autoSameStatus     = ck_autoSameStatus->isChecked();
@@ -503,7 +548,7 @@ void AccountModifyDlg::save()
     acc.opt_sm                 = ck_enableSM->isChecked();
     acc.ibbOnly                = ck_ibbOnly->isChecked();
     acc.dtProxy                = le_dtProxy->text();
-    acc.stunHost               = cb_stunHost->currentIndex() ? cb_stunHost->currentText().trimmed() : "";
+    acc.stunHost               = cb_stunHost->currentText().trimmed();
     acc.stunHosts.clear();
     // first item is no host
     for (int i = 1; i < cb_stunHost->count(); i++) {
@@ -518,6 +563,7 @@ void AccountModifyDlg::save()
 
     acc.storeSaltedHashedPassword = ck_scram_salted_password->isChecked();
     acc.proxyID                   = pc->currentItem();
+    acc.opt_remoteSrvLookup       = remoteSrvLookup;
 
     if (pa) {
         pa->setUserAccount(acc);

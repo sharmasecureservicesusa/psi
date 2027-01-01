@@ -1,7 +1,12 @@
 # Psi &ndash; Qt-based XMPP client
 
-Website: https://psi-im.org/ <br>
-Sources: https://github.com/psi-im
+[Website](https://psi-im.org/)
+[Downloads](https://psi-im.org/downloads/)
+[Sources](https://github.com/psi-im)
+[Issue tracker](https://github.com/psi-im/psi/issues)
+[Support chat](xmpp:psi@conference.psi-im.org?join)
+[Wiki](https://psi-im.org/wiki)
+[Dev Wiki](https://github.com/psi-im/psi/wiki)
 
 ## License
 
@@ -9,18 +14,11 @@ This program is licensed under the GNU General Public License. See the [COPYING]
 
 ## Description
 
-Psi is a powerful XMPP client designed for experienced users. It is highly portable and runs on GNU/Linux, MS Windows, macOS, FreeBSD and Haiku.
+Psi is an XMPP client designed for experienced users. It is highly portable and runs on GNU/Linux, MS Windows, macOS, FreeBSD, NetBSD and Haiku.
 
 User interface of program is very flexible in customization. For example, there are "multi windows" and "all in one" modes, support of different iconsets and themes. Psi supports file sharing and audio/video calls. Security is also a major consideration, and Psi provides it for both client-to-server (TLS) and client-to-client (OpenPGP, OTR, OMEMO) via appropriate plugins.
 
-WebKit version of Psi has few additional features (in comparing with basic version of Psi): support of animated emoticons, support of (adium) themes in private chats and group chats, support of previewing of images and videos in private chats and group chats, etc. But if you prefer old fashioned plain text chats from era of IRC heyday, then basic version of Psi is your obvious choice.
-
-WebEngine version of Psi is identical to WebKit version of Psi in supporting of extra features, but it has some pros and cons:
-
-* Better work with embedded video (in chats) in MS Windows.
-* Worse integration to system. (It does not use system theme and fonts in GNU/Linux.)
-* Supports less amount of compilers, systems and CPU architectures.
-* Stability issues in macOS.
+Psi's networking and cryptographic functionality uses [Iris](https://github.com/psi-im/iris) and [QCA3 (Qt Cryptographic Architecture 3)](https://psi-im.github.io/qca/), a provider-based cryptography library for Qt. See [QCA3 releases](https://github.com/psi-im/qca/releases) for SDKs and source archives.
 
 ## Versions history
 
@@ -28,14 +26,33 @@ See [CHANGELOG](https://github.com/psi-im/psi/blob/master/CHANGELOG) file.
 
 ## Installation
 
-For build from sources see [INSTALL](https://github.com/psi-im/psi/blob/master/INSTALL.md) file.
+For building from source, see the [CMake build guide](Readme-cmake.md) (minimal, all-in-one, AppImage, Windows and macOS DMG profiles) and [INSTALL](INSTALL.md).
 
-GNU/Linux and FreeBSD users may install [packages](https://github.com/psi-im/psi#packages-and-installers) from official and unofficial repositories, ports, etc.
+GNU/Linux and *BSD users may install [packages](https://github.com/psi-im/psi#packages-and-installers) from official and unofficial repositories, ports, etc.
+
+### Ubuntu (PPA)
+
+Official Psi packages are available from the [Psi PPA](https://launchpad.net/~psi-plus/+archive/ubuntu/ppa). The [shared libraries PPA](https://launchpad.net/~psi-plus/+archive/ubuntu/libs) provides the required libraries, including JDNS, QCA3 and Iris. Enable both PPAs to install Psi and receive updates through APT:
+
+```sh
+sudo add-apt-repository ppa:psi-plus/libs
+sudo add-apt-repository ppa:psi-plus/ppa
+sudo apt update
+sudo apt install psi
+```
+
+For the rolling Psi+ build, install `psi-plus` from the same two PPAs.
+It can coexist with `psi`. The daily job targets Ubuntu 24.04 and 26.04
+on amd64 and arm64. APT handles updates for both clients.
+
+Packages are currently built for Ubuntu 24.04 LTS (Noble) and 26.04 LTS (Resolute), on amd64 and arm64. Check the PPA pages for current package availability. For other distributions or Ubuntu releases, see the distribution packages and source build instructions above.
+
+### Other platforms
 
 macOS users may install and update official builds using [Homebrew](https://brew.sh/) cask:
 
 ```
-brew cask install psi-plus
+brew install --cask psi-plus
 ```
 
 or download app bundles from [SourceForge](https://github.com/psi-im/psi#packages-and-installers) and install them manually. Program doesn't have embedded mechanism of updates, so in this case users should monitor updates themselves.
@@ -50,7 +67,7 @@ MS Windows users may download official installers and portable builds from [Sour
 
 ## Development
 
-In 2009 a Psi fork named [Psi+](https://psi-plus.com/) was started. Project purposes were: implementation of new features, writing of patches and plugins for transferring them to upstream. As of 2017 all active Psi+ developers have become official Psi developers and now Psi+ is just a development branch of Psi with rolling release development model.
+In 2009 a Psi fork named [Psi+](https://github.com/psi-plus) was started. Project purposes were: implementation of new features, writing of patches and plugins for transferring them to upstream. As of 2017 all active Psi+ developers have become official Psi developers and now Psi+ is just a development branch of Psi with rolling release development model.
 
 Users who wants to receive new features and bug fixes very quickly may use Psi+ on daily basis. Users who do not care about new trends and prefer constancy may choose Psi as it uses classical development model and its releases are quite rare.
 
@@ -65,7 +82,7 @@ Currently the development model looks like this:
 
 All changes are tested on Continuous Integration services:
 
-* Travis CI: [psi](https://travis-ci.org/psi-im/psi), [plugins](https://travis-ci.org/psi-im/plugins), [psimedia](https://travis-ci.org/psi-im/psimedia), [psi-plus](https://travis-ci.org/psi-plus/psi-plus-snapshots).
+* Travis CI: [psi](https://travis-ci.com/github/psi-im/psi), [plugins](https://travis-ci.com/github/psi-im/plugins), [psimedia](https://travis-ci.com/github/psi-im/psimedia), [psi-plus](https://travis-ci.com/github/psi-plus/psi-plus-snapshots).
 * Sibuserv CI: [psi](https://sibuserv-ci.org/projects/psi), [plugins](https://sibuserv-ci.org/projects/psi-plugins), [psi-plus](https://sibuserv-ci.org/projects/psi-plus-snapshots), [psimedia](https://sibuserv-ci.org/projects/psimedia).
 
 ## Developers
@@ -86,23 +103,28 @@ There are a lot of people who were involved into Psi and Psi+ development. Some 
 
 ### Bug reports
 
-If you found a bug please report about it in our [Bug Tracker](https://github.com/psi-im/psi/issues). If you have doubts contact with us in [XMPP Conference](https://chatlogs.jabber.ru/psi-dev@conference.jabber.ru) &lt;psi-dev@conference.jabber.ru&gt; (preferable) or in a [Mailing List](https://groups.google.com/forum/#!forum/psi-users).
+If you found a bug please report about it in our [Bug Tracker](https://github.com/psi-im/psi/issues). If you have doubts contact with us in XMPP Conference [psi@conference.psi-im.org](xmpp:psi@conference.psi-im.org?join) (preferable) or in a [Mailing List](https://groups.google.com/forum/#!forum/psi-users).
 
 ### Beta testing
 
-As we (intentionally) do not have nor beta versions of Psi, nor daily build builds for it, you are invited to use [Psi+ program](https://psi-plus.com/) for suggesting and testing of new features, and for reporting about new bugs (if they happen).
+As we (intentionally) do not have nor beta versions of Psi, nor daily build builds for it, you are invited to use [Psi+ program](https://github.com/psi-plus) for suggesting and testing of new features, and for reporting about new bugs (if they happen).
 
 ### Comments and wishes
 
-We like constructive comments and wishes to functions of program. You may contact with us in [XMPP Conference](https://chatlogs.jabber.ru/psi-dev@conference.jabber.ru) &lt;psi-dev@conference.jabber.ru&gt; for discussing of your ideas. Some of them will be drawn up as feature requests in our [Bug Tracker](https://github.com/psi-im/psi/issues).
+We like constructive comments and wishes to functions of program. You may contact with us in XMPP Conference [psi@conference.psi-im.org](xmpp:psi@conference.psi-im.org?join) for discussing of your ideas. Some of them will be drawn up as feature requests in our [Bug Tracker](https://github.com/psi-im/psi/issues).
 
 ### Translations
 
-The work of translators is quite routine and boring. People who do it usually lose interests and their translations become incomplete. If you see such situation for translation to your native language, please join to our [translations team](https://www.transifex.com/tehnick/psi-plus/). It is extremely welcome!
+The work of translators is quite routine and boring.
+People who do it usually lose interests and their translations become incomplete.
+If you see such situation for translation to your native language,
+please join to our [translations team](https://explore.transifex.com/tehnick/psi-plus/).
+It is extremely welcome!
 
 ### Graphics
 
 There are many ways to contribute to the Psi project, if you think you can do a better job with any of the Psi graphics, then go right ahead!
+You can create own emoticons and icon packs, see [HOWTO ICONSET](src/tools/iconset/ICONSET-HOWTO.md).
 
 ### Programming
 
@@ -125,8 +147,7 @@ If you want to donate some money for development of Psi and Psi+ project, it is 
 * [Officially supported plugins](https://github.com/psi-im/plugins) (sources)
 * [Multimedia plugin for audio and video calls](https://github.com/psi-im/psimedia) (sources)
 * [Extra resources](https://github.com/psi-im/resources) (iconsets, sounds, skins, themes, etc.)
-* [Qt configuration tool](https://github.com/psi-plus/qconf) (sources)
-* [Psi+ project](https://psi-plus.com/) (official website)
+* [Psi+ project](https://psi-im.org/) (official website)
 * [Psi+ snapshots](https://github.com/psi-plus/psi-plus-snapshots) (sources)
 * [Psi+ translations](https://github.com/psi-plus/psi-plus-l10n) (sources)
 
@@ -138,10 +159,13 @@ If you want to donate some money for development of Psi and Psi+ project, it is 
 * [Psi+ builds for Linux](https://sourceforge.net/projects/psiplus/files/Linux/tehnick/) (AppImage)
 * [Psi+ builds for macOS](https://sourceforge.net/projects/psiplus/files/macOS/tehnick/)
 * [Psi+ package in Haiku](https://depot.haiku-os.org/psi_plus)
-* [Official PPA for Ubuntu and distros based on it](https://launchpad.net/~psi-plus/+archive/ubuntu/ppa) (daily builds)
-* [Unofficial PPA for Debian and Ubuntu](http://notesalexp.org/index-old.html) (see [notes](https://psi-plus.com/wiki/en:debian#nightly_builds) about using it)
+* [Official Psi PPA for Ubuntu](https://launchpad.net/~psi-plus/+archive/ubuntu/ppa) (release and pre-release packages; see [installation instructions](#ubuntu-ppa))
+* [Official shared libraries PPA](https://launchpad.net/~psi-plus/+archive/ubuntu/libs) (required dependencies)
+* [Unofficial PPA for Debian and Ubuntu](http://notesalexp.org/index-old.html)
 * [Unofficial PPA for openSUSE](https://software.opensuse.org/package/psi-plus) (daily builds)
 * [Unofficial PPA for Fedora](https://copr.fedorainfracloud.org/coprs/valdikss/psi-plus-snapshots/) (outdated)
+* [Psi package for Arch Linux](https://archlinux.org/packages/extra/x86_64/psi/)
+* [Unofficial Psi+ AUR package](https://aur.archlinux.org/packages/psi-plus)
 * [Packages for different Linux distros](https://repology.org/metapackage/psi-plus/versions)
 
 ## Extra links
@@ -151,3 +175,6 @@ If you want to donate some money for development of Psi and Psi+ project, it is 
 * [Page on Wikipedia](https://en.wikipedia.org/wiki/Psi_\(instant_messaging_client\))
 
 Have fun!
+
+For call controls, Linux display/window selection and media plugin requirements, see
+[Calls and screen sharing](doc/screen-sharing.md).

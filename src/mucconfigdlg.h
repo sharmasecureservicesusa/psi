@@ -20,8 +20,8 @@
 #ifndef MUCCONFIG_H
 #define MUCCONFIG_H
 
+#include "iris/xmpp_muc.h"
 #include "ui_mucconfig.h"
-#include "xmpp_muc.h"
 
 #include <QDialog>
 
@@ -37,11 +37,13 @@ class XData;
 }
 using namespace XMPP;
 
+class PsiAccount;
+
 class MUCConfigDlg : public QDialog {
     Q_OBJECT
 
 public:
-    MUCConfigDlg(MUCManager *, QWidget *);
+    MUCConfigDlg(PsiAccount *, MUCManager *, QWidget *);
     ~MUCConfigDlg();
 
     void setRoleAffiliation(MUCItem::Role, MUCItem::Affiliation);
@@ -76,12 +78,13 @@ private:
     Ui::MUCConfig               ui_;
     MUCItem::Role               role_;
     MUCItem::Affiliation        affiliation_;
-    MUCManager *                manager_;
-    QScrollArea *               data_container_;
-    XDataWidget *               data_;
-    InfoWidget *                vcard_;
-    MUCAffiliationsModel *      affiliations_model_;
-    MUCAffiliationsProxyModel * affiliations_proxy_model_;
+    PsiAccount                 *account_;
+    MUCManager                 *manager_;
+    QScrollArea                *data_container_;
+    XDataWidget                *data_;
+    InfoWidget                 *vcard_;
+    MUCAffiliationsModel       *affiliations_model_;
+    MUCAffiliationsProxyModel  *affiliations_proxy_model_;
     QList<MUCItem::Affiliation> pending_requests_;
 };
 

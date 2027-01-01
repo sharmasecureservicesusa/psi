@@ -10,13 +10,18 @@
 #include "activetabaccessinghost.h"
 #include "applicationinfo.h"
 #include "applicationinfoaccessinghost.h"
+#include "contactcapabilitiesaccessor.h"
+#include "directmessageaccessor.h"
 #include "contactinfoaccessinghost.h"
 #include "contactstateaccessinghost.h"
-#include "encryptionsupport.h"
+#include "encryptionmethodaccessinghost.h"
+#include "encryptionmethodprovider.h"
 #include "eventcreatinghost.h"
 #include "iconfactoryaccessinghost.h"
 #include "iconset.h"
 #include "iqfilteringhost.h"
+#include "contactsettingsaccessor.h"
+#include "historyaccessor.h"
 #include "optionaccessinghost.h"
 #include "pluginaccessinghost.h"
 #include "popupaccessinghost.h"
@@ -28,12 +33,11 @@
 #include "tabbablewidget.h"
 #include "tabdlg.h"
 #include "userlist.h"
-#include "webkitaccessinghost.h"
 
 #include <QDomElement>
 #include <QMultiMap>
 #include <QPointer>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QTextEdit>
 #include <QVariant>
 
@@ -48,6 +52,8 @@ class Provider;
 class PluginHost : public QObject,
                    public StanzaSendingHost,
                    public IqFilteringHost,
+                   public ContactSettingsAccessingHost,
+                   public HistoryAccessingHost,
                    public OptionAccessingHost,
                    public ShortcutAccessingHost,
                    public IconFactoryAccessingHost,
@@ -59,27 +65,29 @@ class PluginHost : public QObject,
                    public PsiAccountControllingHost,
                    public EventCreatingHost,
                    public ContactInfoAccessingHost,
+                   public ContactCapabilitiesAccessingHost,
+                   public DirectMessageAccessingHost,
                    public SoundAccessingHost,
-                   public EncryptionSupport,
+                   public EncryptionMethodAccessingHost,
                    public PluginAccessingHost,
-                   public WebkitAccessingHost,
                    public PsiMediaHost {
     Q_OBJECT
-    Q_INTERFACES(StanzaSendingHost IqFilteringHost OptionAccessingHost ShortcutAccessingHost IconFactoryAccessingHost
+    Q_INTERFACES(StanzaSendingHost IqFilteringHost HistoryAccessingHost ContactSettingsAccessingHost OptionAccessingHost ShortcutAccessingHost IconFactoryAccessingHost
                      ActiveTabAccessingHost ApplicationInfoAccessingHost AccountInfoAccessingHost PopupAccessingHost
                          ContactStateAccessingHost PsiAccountControllingHost EventCreatingHost ContactInfoAccessingHost
-                             SoundAccessingHost EncryptionSupport PluginAccessingHost WebkitAccessingHost PsiMediaHost)
+                             ContactCapabilitiesAccessingHost DirectMessageAccessingHost SoundAccessingHost EncryptionMethodAccessingHost
+                                 PluginAccessingHost PsiMediaHost)
 
 public:
     PluginHost(PluginManager *manager, const QString &pluginFile);
     virtual ~PluginHost();
 
-    PluginHost(const PluginHost &) = delete;
+    PluginHost(const PluginHost &)            = delete;
     PluginHost &operator=(const PluginHost &) = delete;
 
     bool           isValid() const;
     const QString &path() const;
-    QWidget *      optionsWidget() const;
+    QWidget       *optionsWidget() const;
 
     // cached basic info
     const QString &name() const;
@@ -88,7 +96,7 @@ public:
     const QString &vendor() const;
     const QString &description() const;
     int            priority() const;
-    const QIcon &  icon() const;
+    const QIcon   &icon() const;
 
     QStringList pluginFeatures() const;
 
@@ -102,10 +110,15 @@ public:
     bool enable();
     bool disable();
     bool isEnabled() const;
+    QString enableError() const { return enableError_; }
 
     // for StanzaFilter and IqNamespaceFilter
     bool incomingXml(int account, const QDomElement &e);
     bool outgoingXml(int account, QDomElement &e);
+
+    DirectMessageAccessor *directMessageAccessor() const;
+    QString normalizeDirectJid(const QString &jid) const override;
+    QString sendDirectMessage(int account, const QString &jid, const QString &body, bool requireEncryption) override;
 
     // for EventFilter
     bool processEvent(int account, QDomElement &e);
@@ -124,13 +137,19 @@ public:
 
     // IqFilteringHost
     void addIqNamespaceFilter(const QString &ns, IqNamespaceFilter *filter) override;
-    void addIqNamespaceFilter(const QRegExp &ns, IqNamespaceFilter *filter) override;
+    void addIqNamespaceFilter(const QRegularExpression &ns, IqNamespaceFilter *filter) override;
     void removeIqNamespaceFilter(const QString &ns, IqNamespaceFilter *filter) override;
-    void removeIqNamespaceFilter(const QRegExp &ns, IqNamespaceFilter *filter) override;
+    void removeIqNamespaceFilter(const QRegularExpression &ns, IqNamespaceFilter *filter) override;
+
+    bool appendTemporaryNote(int account, const QString &bare, const QString &text, int lifetimeSeconds) override;
+    QVariant contactOption(int account, const QString &jid, const QString &key) const override;
+    bool setContactOption(int account, const QString &jid, const QString &key, const QVariant &value,
+                          ContactSettingsAccessingHost::Lifetime lifetime, qint64 expires) override;
+    void contactOptionChanged(int account, const QString &jid, const QString &key);
 
     // OptionAccessingHost
     void     setPluginOption(const QString &option, const QVariant &value) override;
-    QVariant getPluginOption(const QString &option, const QVariant &defValue = QVariant::Invalid) override;
+    QVariant getPluginOption(const QString &option, const QVariant &defValue = {}) override;
     void     setGlobalOption(const QString &option, const QVariant &value) override;
     QVariant getGlobalOption(const QString &option) override;
     void     optionChanged(const QString &option);
@@ -194,8 +213,14 @@ public:
     QString     statusMessage(int account, const QString &jid) override;
     QStringList resources(int account, const QString &jid) override;
     QString     realJid(int account, const QString &jid) override;
+    QString     mucNick(int account, const QString &mucJid) override;
     QStringList mucNicks(int account, const QString &mucJid) override;
     bool        hasCaps(int account, const QString &jid, const QStringList &caps) override;
+
+    // ContactCapabilitiesAccessingHost
+    bool contactCapabilities(int account, const QString &jid, QStringList &features) const override;
+    QMetaObject::Connection requestContactCapabilities(int account, const QString &jid, QObject *context,
+                                                       Completion completion) override;
 
     // ContactStateAccessor
     bool setActivity(int account, const QString &Jid, QDomElement xml) override;
@@ -219,6 +244,7 @@ public:
 
     void addAccountMenu(QMenu *menu, int account);
     void addContactMenu(QMenu *menu, int account, const QString &jid);
+    void addMucOccupantMenu(QMenu *menu, int account, const QString &jid);
 
     // ChatTabAccessor
     void setupChatTab(QWidget *tab, int account, const QString &contact);
@@ -250,21 +276,15 @@ public:
 
     void playSound(const QString &fileName) override;
 
-    // EncryptionSupport
-    bool decryptMessageElement(int account, QDomElement &message) override;
-    bool encryptMessageElement(int account, QDomElement &message) override;
+    // EncryptionMethodAccessingHost
+    bool registerEncryptionMethod(EncryptionMethodProvider *method) override;
+    void unregisterEncryptionMethod(EncryptionMethodProvider *method) override;
+    void encryptionMethodStateChanged(EncryptionMethodProvider *method) override;
 
     // PluginAccessingHost
 
-    QObject *   getPlugin(const QString &name) override;
+    QObject    *getPlugin(const QString &name) override;
     QVariantMap selfMetadata() const override;
-
-    // WebkitAccessingHost
-    RenderType chatLogRenderType() const override;
-    QString    installChatLogJSDataFilter(const QString &     js,
-                                          PsiPlugin::Priority priority = PsiPlugin::PriorityNormal) override;
-    void       uninstallChatLogJSDataFilter(const QString &id) override;
-    void       executeChatLogJavaScript(QWidget *log, const QString &js) override;
 
     // PsiMediaHost (calls from plugin to psi)
     void selectMediaDevices(const QString &audioInput, const QString &audioOutput, const QString &videoInput) override;
@@ -278,7 +298,8 @@ signals:
     void disabled();
 
 private:
-    PluginManager *   manager_ = nullptr;
+    QMetaObject::Connection mediaInputPreferencesConnection_;
+    PluginManager    *manager_ = nullptr;
     QPointer<QObject> plugin_;
     QString           file_;
     QString           name_;
@@ -289,22 +310,28 @@ private:
     int               priority_ = 0;
     QByteArray        rawIcon_;
     QIcon             icon_;
-    QPluginLoader *   loader_             = nullptr;
-    QPointer<QObject> enableHandler       = nullptr;
-    Iconset *         iconset_            = nullptr;
+    QPluginLoader    *loader_       = nullptr;
+    QPointer<QObject> enableHandler = nullptr;
+    Iconset           iconset_;
     bool              hasToolBarButton_   = false;
     bool              hasGCToolBarButton_ = false;
 
     bool    valid_     = false;
     bool    connected_ = false;
     bool    enabled_   = false;
+    bool    lazyMedia_ = false;
+    bool    enableNow();
+    bool    disableNow();
+    bool    unloadLibrary();
+    bool    keepResident_ = false; // Provides native chat renderers; never unloaded.
     bool    hasInfo_   = false;
     QString infoString_;
+    QString enableError_;
 
-    QMultiMap<QString, IqNamespaceFilter *> iqNsFilters_;
-    QMultiMap<QRegExp, IqNamespaceFilter *> iqNsxFilters_;
-    QList<QVariantHash>                     buttons_;
-    QList<QVariantHash>                     gcbuttons_;
+    QMultiMap<QString, IqNamespaceFilter *>            iqNsFilters_;
+    QMultiMap<QRegularExpression, IqNamespaceFilter *> iqNsxFilters_;
+    QList<QVariantHash>                                buttons_;
+    QList<QVariantHash>                                gcbuttons_;
 
     QList<QVariantHash> accMenu_;
     QList<QVariantHash> contactMenu_;

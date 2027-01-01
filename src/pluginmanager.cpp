@@ -3,15 +3,24 @@
  * Copyright (C) 2008  Maciej Niedzielski
  */
 
+#include "contactsettings.h"
 #include "pluginmanager.h"
 
+#include "accountincomingmessage.h"
 #include "applicationinfo.h"
 #include "avatars.h"
 #include "chatdlg.h"
+#include "chatreply.h"
+#include "encryptionmethodprovider.h"
 #include "eventfilter.h"
 #include "groupchatdlg.h"
 #include "iqfilter.h"
 #include "iqnamespacefilter.h"
+#include "iris/xmpp_caps.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_message.h"
+#include "iris/xmpp_task.h"
+#include "messagefileshares.h"
 #include "messageview.h"
 #include "optionaccessor.h"
 #include "optionsdlg.h"
@@ -20,16 +29,13 @@
 #include "psiaccount.h"
 #include "psicon.h"
 #include "psicontact.h"
+#include "psiencryptioncontroller.h"
 #include "psiiconset.h"
 #include "psimediaprovider.h"
 #include "psioptions.h"
 #include "psiplugin.h"
 #include "stanzafilter.h"
 #include "stanzasender.h"
-#include "xmpp_caps.h"
-#include "xmpp_client.h"
-#include "xmpp_message.h"
-#include "xmpp_task.h"
 
 #include <QLabel>
 #include <QMetaObject>
@@ -89,18 +95,14 @@ PluginManager *PluginManager::instance()
 PluginManager::PluginManager() : QObject(nullptr), psi_(nullptr)
 {
     updatePluginsList();
-    for (const QString &path : pluginDirs()) {
+    auto const &dirs = pluginDirs();
+    for (const QString &path : dirs) {
         QCA::DirWatch *dw = new QCA::DirWatch(path, this);
         connect(dw, SIGNAL(changed()), SLOT(dirsChanged()));
         dirWatchers_.append(dw);
     }
 
-    _messageViewJSFiltersTimer = new QTimer(this);
-    _messageViewJSFiltersTimer->setSingleShot(true);
-    _messageViewJSFiltersTimer->setInterval(10); // to be able to restart in case of batch events
-    connect(_messageViewJSFiltersTimer, &QTimer::timeout, this, &PluginManager::jsFiltersUpdated);
-
-    connect(PsiOptions::instance(), SIGNAL(optionChanged(const QString &)), this, SLOT(optionChanged(const QString &)));
+    connect(PsiOptions::instance(), &PsiOptions::optionChanged, this, &PluginManager::optionChanged);
 }
 
 void PluginManager::initNewSession(PsiCon *psi)
@@ -119,9 +121,11 @@ QList<PluginHost *> PluginManager::updatePluginsList()
 {
     QList<PluginHost *> newPlugins;
 
-    for (const QString &d : pluginDirs()) {
-        QDir dir(d);
-        for (QFileInfo fileInfo : dir.entryInfoList(QDir::Files)) {
+    auto const &dirs = pluginDirs();
+    for (const QString &d : dirs) {
+        QDir        dir(d);
+        auto const &entries = dir.entryInfoList(QDir::Files);
+        for (const QFileInfo &fileInfo : entries) {
             QString file = fileInfo.canonicalFilePath();
             if (QLibrary::isLibrary(file)) {
 #ifndef PLUGINS_NO_DEBUG
@@ -166,7 +170,8 @@ QList<PluginHost *> PluginManager::updatePluginsList()
  */
 void PluginManager::dirsChanged()
 {
-    for (PluginHost *plugin : updatePluginsList()) {
+    auto const &pl = updatePluginsList();
+    for (PluginHost *plugin : pl) {
         loadPluginIfEnabled(plugin);
     }
 }
@@ -174,6 +179,9 @@ void PluginManager::dirsChanged()
 void PluginManager::accountDestroyed()
 {
     PsiAccount *pa = static_cast<PsiAccount *>(sender());
+    const int   id = accountIds_.id(pa);
+    if (id >= 0 && id < clients_.size())
+        clients_[id] = nullptr;
     accountIds_.removeAccount(pa);
 }
 
@@ -186,14 +194,14 @@ void PluginManager::loadEnabledPlugins()
 #ifndef PLUGINS_NO_DEBUG
     qDebug("Loading enabled plugins");
 #endif
-    for (PluginHost *plugin : pluginsByPriority_) {
+    for (PluginHost *plugin : std::as_const(pluginsByPriority_)) {
         loadPluginIfEnabled(plugin);
     }
 }
 
 void PluginManager::loadPluginIfEnabled(PluginHost *plugin)
 {
-    const QString option = QString("%1.%2").arg(loadOptionPrefix).arg(plugin->shortName());
+    const QString option = QString("%1.%2").arg(loadOptionPrefix, plugin->shortName());
     QVariant      load   = PsiOptions::instance()->getOption(option, false);
     if (load.toBool()) {
 #ifndef PLUGINS_NO_DEBUG
@@ -212,7 +220,7 @@ void PluginManager::optionChanged(const QString &option)
 {
     bool          pluginOpt = option.startsWith(loadOptionPrefix);
     const QString shortName = option.split(".").last();
-    for (PluginHost *plugin : pluginByFile_) {
+    for (PluginHost *plugin : std::as_const(pluginByFile_)) {
         plugin->optionChanged(option);
         if (pluginOpt && plugin->shortName() == shortName) {
             bool shouldUpdateFeatures;
@@ -236,10 +244,8 @@ void PluginManager::updateFeatures()
 {
     for (int acc_id = 0; accountIds_.isValidRange(acc_id); ++acc_id) {
         PsiAccount *pa = accountIds_.account(acc_id);
-        pa->updateFeatures();
-        if (pa->isConnected()) {
-            pa->setStatusActual(pa->status());
-        }
+        if (pa)
+            pa->updateFeatures();
     }
 }
 
@@ -257,7 +263,7 @@ void PluginManager::loadAllPlugins()
     }*/
 
     // Now look for external plugins
-    for (PluginHost *plugin : hosts_.values()) {
+    for (PluginHost *plugin : std::as_const(hosts_)) {
         plugin->load();
         if (plugin->enable())
             emit pluginEnabled(plugin->shortName());
@@ -275,7 +281,7 @@ bool PluginManager::unloadAllPlugins()
     qDebug("Unloading all plugins");
 #endif
     bool ok = true;
-    for (PluginHost *plugin : hosts_.values()) {
+    for (PluginHost *plugin : std::as_const(hosts_)) {
         if (!plugin->unload()) {
             ok = false;
         }
@@ -292,6 +298,12 @@ bool PluginManager::isEnabled(const QString &plugin) const
         enabled = hosts_[plugin]->isEnabled();
     }
     return enabled;
+}
+
+QString PluginManager::enableError(const QString &plugin) const
+{
+    auto *host = hosts_.value(plugin);
+    return host ? host->enableError() : QString();
 }
 
 /**
@@ -388,7 +400,7 @@ QWidget *PluginManager::optionsWidget(const QString &plugin)
  */
 void PluginManager::setShortcuts()
 {
-    for (PluginHost *host : pluginByFile_.values()) {
+    for (PluginHost *host : std::as_const(pluginByFile_)) {
         host->setShortcuts();
     }
 }
@@ -407,13 +419,81 @@ bool PluginManager::processMessage(PsiAccount *account, const QString &jidFrom, 
                                    const QString &subject)
 {
     bool handled = false;
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         if (host->processMessage(accountIds_.id(account), jidFrom, body, subject)) {
             handled = true;
             break;
         }
     }
     return handled;
+}
+
+void PluginManager::notifyDirectMessage(PsiAccount *account, const AccountIncomingMessage &incoming)
+{
+    // Most installations do not have an enabled direct-message observer.
+    bool observed = false;
+    for (auto *host : std::as_const(pluginsByPriority_)) {
+        if (host->directMessageAccessor()) {
+            observed = true;
+            break;
+        }
+    }
+    if (!observed || !incoming.isRelayableText())
+        return;
+
+    const auto dm = incoming.message.displayMessage();
+    const auto from = dm.from();
+    if (from.compare(account->jid(), false) || account->findGCContact(from)
+        || account->groupchats().contains(from.bare()) || MessageFileShares::requiresEncryption(dm))
+        return;
+
+    PluginDirectMessage data;
+    data.from = from.full();
+    data.fromBare = from.bare();
+    data.id = dm.stanzaId(XMPP::Jid(account->jid().bare())).id;
+    if (data.id.isEmpty())
+        data.id = dm.originId().isEmpty() ? dm.id() : dm.originId();
+    const auto *metadata = incoming.liveEncryption();
+    // Body-only encryption does not authenticate reply extensions or fallback
+    // ranges. Do not use them for routing or let them modify protected text.
+    const bool trustedReply = !metadata || metadata->fullContentAuthenticated;
+    data.body = trustedReply ? messageReplyBody(dm) : dm.body();
+    if (data.body.trimmed().isEmpty())
+        return;
+    if (trustedReply && dm.reply().isValid()) {
+        data.replyId = dm.reply().id;
+        data.replyToBare = dm.reply().to.bare();
+    }
+    data.encrypted = metadata != nullptr;
+    const int id = accountIds_.id(account);
+    for (auto *host : std::as_const(pluginsByPriority_)) {
+        if (auto *accessor = host->directMessageAccessor())
+            accessor->incomingDirectMessage(id, data);
+    }
+}
+
+QString PluginManager::sendDirectMessage(int account, const QString &jid, const QString &body, bool requireEncryption)
+{
+    auto *pa = accountIds_.account(account);
+    const XMPP::Jid to(jid.trimmed());
+    if (!pa || !pa->isAvailable() || !pa->loggedIn() || !to.isValid() || to.node().isEmpty()
+        || to.compare(pa->jid(), false) || pa->findGCContact(to) || pa->groupchats().contains(to.bare())
+        || body.trimmed().isEmpty())
+        return {};
+    auto *controller = pa->encryptionController();
+    if (requireEncryption && (!controller || controller->selectedMethod(to).isEmpty())) {
+        if (controller)
+            controller->reportError(to, tr("The plugin message was not sent without encryption."));
+        return {};
+    }
+    XMPP::Message message(to);
+    message.setType(XMPP::Message::Type::Chat);
+    const QString id = pa->client()->genUniqueId();
+    message.setId(id);
+    message.setOriginId(id);
+    message.setBody(body);
+    pa->dj_sendMessage(message, true);
+    return id;
 }
 
 /**
@@ -430,7 +510,7 @@ bool PluginManager::processEvent(PsiAccount *account, QDomElement &event)
 {
     bool      handled = false;
     const int acc_id  = accountIds_.id(account);
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         if (host->processEvent(acc_id, event)) {
             handled = true;
             break;
@@ -447,7 +527,7 @@ bool PluginManager::processOutgoingMessage(PsiAccount *account, const QString &j
 {
     bool      handled = false;
     const int acc_id  = accountIds_.id(account);
-    for (PluginHost *host : pluginByFile_.values()) {
+    for (PluginHost *host : std::as_const(pluginByFile_)) {
         if (host->processOutgoingMessage(acc_id, jidTo, body, type, subject)) {
             handled = true;
             break;
@@ -459,7 +539,7 @@ bool PluginManager::processOutgoingMessage(PsiAccount *account, const QString &j
 void PluginManager::processOutgoingStanza(PsiAccount *account, QDomElement &stanza)
 {
     const int acc_id = accountIds_.id(account);
-    for (PluginHost *host : pluginByFile_.values()) {
+    for (PluginHost *host : std::as_const(pluginByFile_)) {
         if (host->outgoingXml(acc_id, stanza)) {
             break;
         }
@@ -472,10 +552,9 @@ void PluginManager::processOutgoingStanza(PsiAccount *account, QDomElement &stan
 void PluginManager::startLogin(PsiAccount *account)
 {
     const int acc_id = accountIds_.id(account);
-    for (PluginHost *host : pluginByFile_.values()) {
+    for (PluginHost *host : std::as_const(pluginByFile_))
         host->logout(acc_id);
-        emit accountBeforeLogin(acc_id);
-    }
+    emit accountBeforeLogin(acc_id);
 }
 
 /**
@@ -484,10 +563,9 @@ void PluginManager::startLogin(PsiAccount *account)
 void PluginManager::logout(PsiAccount *account)
 {
     const int acc_id = accountIds_.id(account);
-    for (PluginHost *host : pluginByFile_.values()) {
+    for (PluginHost *host : std::as_const(pluginByFile_))
         host->logout(acc_id);
-        emit accountLoggedOut(acc_id);
-    }
+    emit accountLoggedOut(acc_id);
 }
 
 void PluginManager::addSettingPage(OAH_PluginOptionsTab *tab)
@@ -525,7 +603,7 @@ QList<OAH_PluginOptionsTab *> PluginManager::settingsPages() const { return sett
 bool PluginManager::incomingXml(int account, const QDomElement &xml)
 {
     bool handled = false;
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         if (host->incomingXml(account, xml)) {
             handled = true;
             break;
@@ -550,7 +628,7 @@ void PluginManager::sendXml(int account, const QString &xml)
     // - make psi aware of things that are being send
     //   (for example, pipeline messages through history system)
 
-    if (account < clients_.size()) {
+    if (account >= 0 && account < clients_.size() && clients_[account]) {
         clients_[account]->send(xml);
     }
 }
@@ -564,7 +642,7 @@ void PluginManager::sendXml(int account, const QString &xml)
 QString PluginManager::uniqueId(int account) const
 {
     QString id;
-    if (account < clients_.size()) {
+    if (account >= 0 && account < clients_.size() && clients_[account]) {
         id = clients_[account]->genUniqueId();
     }
     return id;
@@ -688,10 +766,10 @@ QString PluginManager::getPgpKey(int account) const
 QMap<QString, QString> PluginManager::getKnownPgpKeys(int account) const
 {
     QMap<QString, QString> out;
-    PsiAccount *           pa = accountIds_.account(account);
+    PsiAccount            *pa = accountIds_.account(account);
     if (pa) {
         UserAccount acc = pa->userAccount();
-        for (const auto &item : acc.pgpKnownKeys) {
+        for (const auto &item : std::as_const(acc.pgpKnownKeys)) {
             out[item.key()] = item.data();
         }
     }
@@ -775,10 +853,10 @@ void PluginManager::initPopupForJid(int account, const QString &jid, const QStri
 {
     XMPP::Jid      j(jid);
     const PsiIcon *ico = IconsetFactory::iconPtr(icon);
-    PsiAccount *   pa  = accountIds_.account(account);
+    PsiAccount    *pa  = accountIds_.account(account);
     if (pa) {
         UserListItem *i         = pa->findFirstRelevant(j);
-        PsiIcon *     statusIco = PsiIconset::instance()->statusPtr(i);
+        PsiIcon      *statusIco = PsiIconset::instance()->statusPtr(i);
         const QPixmap pix       = pa->avatarFactory()->getAvatar(j);
         psi_->popupManager()->doPopup(pa, j, ico, title, pix, statusIco, text, true, PopupManager::PopupType(type));
         return;
@@ -801,7 +879,7 @@ void PluginManager::setPopupDuration(const QString &name, int value) { psi_->pop
 void PluginManager::addAccountMenu(QMenu *menu, PsiAccount *account)
 {
     int i = accountIds_.id(account);
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         host->addAccountMenu(menu, i);
     }
 }
@@ -809,15 +887,22 @@ void PluginManager::addAccountMenu(QMenu *menu, PsiAccount *account)
 void PluginManager::addContactMenu(QMenu *menu, PsiAccount *account, QString jid)
 {
     int i = accountIds_.id(account);
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         host->addContactMenu(menu, i, jid);
     }
+}
+
+void PluginManager::addMucOccupantMenu(QMenu *menu, PsiAccount *account, const QString &jid)
+{
+    const int id = accountIds_.id(account);
+    for (auto *host : std::as_const(pluginsByPriority_))
+        host->addMucOccupantMenu(menu, id, jid);
 }
 
 void PluginManager::setupChatTab(QWidget *tab, PsiAccount *account, const QString &contact)
 {
     int i = accountIds_.id(account);
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         host->setupChatTab(tab, i, contact);
     }
 }
@@ -825,7 +910,7 @@ void PluginManager::setupChatTab(QWidget *tab, PsiAccount *account, const QStrin
 void PluginManager::setupGCTab(QWidget *tab, PsiAccount *account, const QString &contact)
 {
     int i = accountIds_.id(account);
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         host->setupGCTab(tab, i, contact);
     }
 }
@@ -834,7 +919,7 @@ bool PluginManager::appendingChatMessage(PsiAccount *account, const QString &con
                                          bool local)
 {
     bool handled = false;
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         if (host->appendingChatMessage(accountIds_.id(account), contact, body, html, local)) {
             handled = true;
             break;
@@ -875,7 +960,7 @@ QIcon PluginManager::icon(const QString &plugin) const
 QStringList PluginManager::pluginFeatures() const
 {
     QStringList features;
-    for (PluginHost *host : pluginByFile_.values()) {
+    for (PluginHost *host : pluginByFile_) {
         features << host->pluginFeatures();
     }
     return features;
@@ -886,11 +971,110 @@ QStringList PluginManager::pluginFeatures() const
  */
 void PluginManager::addAccount(PsiAccount *account, XMPP::Client *client)
 {
-    clients_.append(client);
     const int id = accountIds_.appendAccount(account);
+    if (clients_.size() <= id)
+        clients_.resize(id + 1);
+    clients_[id] = client;
+
+    connect(account->contactSettings(), &ContactSettings::changed, this,
+            [this, id](const QString &owner, const QString &key, const QString &bare) {
+                if (auto *host = hosts_.value(owner))
+                    host->contactOptionChanged(id, bare, key);
+            });
+
     new StreamWatcher(client->rootTask(), this, id); // this StreamWatcher instance isn't stored anywhere
     // and probably leaks (if go(true) isn't called somewhere else)
     connect(account, SIGNAL(accountDestroyed()), this, SLOT(accountDestroyed()));
+
+    if (auto *controller = account->encryptionController()) {
+        for (const auto &registration : std::as_const(encryptionMethods_)) {
+            if (!registration.method || registration.lifetime.isNull())
+                continue;
+            if (!controller->registerPluginMethod(id, registration.method, registration.lifetime)) {
+                qWarning() << "Could not register plugin encryption method" << registration.methodId << "for account"
+                           << id;
+            }
+        }
+    }
+}
+
+bool PluginManager::registerEncryptionMethod(PluginHost *plugin, EncryptionMethodProvider *method,
+                                             QObject *pluginLifetime)
+{
+    if (!plugin || !method || !pluginLifetime || method->id().isEmpty())
+        return false;
+    if (encryptionMethods_.contains(method))
+        return true;
+
+    const QString methodId = method->id();
+    for (const auto &registration : std::as_const(encryptionMethods_)) {
+        if (registration.methodId == methodId) {
+            qWarning() << "Encryption method id is already registered:" << methodId;
+            return false;
+        }
+    }
+
+    QList<PsiEncryptionController *> registeredControllers;
+    for (int id = 0; id < clients_.size(); ++id) {
+        if (!clients_[id] || !accountIds_.isValidRange(id))
+            continue;
+        auto *account    = accountIds_.account(id);
+        auto *controller = account ? account->encryptionController() : nullptr;
+        if (!controller)
+            continue;
+        if (!controller->registerPluginMethod(id, method, pluginLifetime)) {
+            for (auto *registered : std::as_const(registeredControllers))
+                registered->unregisterPluginMethod(method);
+            qWarning() << "Plugin" << plugin->shortName() << "could not register encryption method" << methodId;
+            return false;
+        }
+        registeredControllers.append(controller);
+    }
+
+    encryptionMethods_.insert(method, { plugin, method, methodId, pluginLifetime });
+    return true;
+}
+
+void PluginManager::unregisterEncryptionMethod(PluginHost *plugin, EncryptionMethodProvider *method)
+{
+    const auto it = encryptionMethods_.constFind(method);
+    if (it == encryptionMethods_.cend() || it->plugin != plugin)
+        return;
+
+    for (int id = 0; id < clients_.size(); ++id) {
+        if (!clients_[id] || !accountIds_.isValidRange(id))
+            continue;
+        auto *account = accountIds_.account(id);
+        if (account && account->encryptionController())
+            account->encryptionController()->unregisterPluginMethod(method);
+    }
+    encryptionMethods_.remove(method);
+}
+
+void PluginManager::unregisterEncryptionMethods(PluginHost *plugin)
+{
+    QList<EncryptionMethodProvider *> methods;
+    for (auto it = encryptionMethods_.cbegin(); it != encryptionMethods_.cend(); ++it) {
+        if (it->plugin == plugin)
+            methods.append(it.key());
+    }
+    for (auto *method : std::as_const(methods))
+        unregisterEncryptionMethod(plugin, method);
+}
+
+void PluginManager::encryptionMethodStateChanged(PluginHost *plugin, EncryptionMethodProvider *method)
+{
+    const auto it = encryptionMethods_.constFind(method);
+    if (it == encryptionMethods_.cend() || it->plugin != plugin)
+        return;
+
+    for (int id = 0; id < clients_.size(); ++id) {
+        if (!clients_[id] || !accountIds_.isValidRange(id))
+            continue;
+        auto *account = accountIds_.account(id);
+        if (account && account->encryptionController())
+            account->encryptionController()->pluginMethodStateChanged(method);
+    }
 }
 
 /**
@@ -923,7 +1107,7 @@ void PluginManager::addToolBarButton(QObject *parent, QWidget *toolbar, PsiAccou
                                      const QString &plugin)
 {
     const int acc_id = accountIds_.id(account);
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         if ((plugin.isEmpty() || (host->shortName() == plugin)) && host->isEnabled()) {
             host->addToolBarButton(parent, toolbar, acc_id, contact);
         }
@@ -942,7 +1126,7 @@ void PluginManager::addGCToolBarButton(QObject *parent, QWidget *toolbar, PsiAcc
                                        const QString &plugin)
 {
     const int acc_id = accountIds_.id(account);
-    for (PluginHost *host : pluginsByPriority_) {
+    for (PluginHost *host : std::as_const(pluginsByPriority_)) {
         if ((plugin.isEmpty() || (host->shortName() == plugin)) && host->isEnabled()) {
             host->addGCToolBarButton(parent, toolbar, acc_id, contact);
         }
@@ -1007,10 +1191,7 @@ bool PluginManager::appendMsgView(int account, const QString &jid, const Message
     PsiAccount *acc = accountIds_.account(account);
     if (acc) {
         XMPP::Jid j(jid);
-        ChatDlg * chatDlg = acc->findChatDialogEx(j);
-        if (!chatDlg) {
-            chatDlg = acc->findChatDialog(j, false);
-        }
+        ChatDlg  *chatDlg = acc->findChatDialogEx(j);
         if (chatDlg) {
             chatDlg->dispatchMessage(message);
             return true;
@@ -1039,43 +1220,6 @@ void PluginManager::createNewMessageEvent(int account, QDomElement const &elemen
     if (acc) {
         acc->createNewMessageEvent(element);
     }
-}
-
-QString PluginManager::installChatLogJSDataFilter(const QString &js, PsiPlugin::Priority priority)
-{
-    QString uuid = QUuid::createUuid().toString();
-    _messageViewJSFilters.insert(priority, { uuid, js });
-    _messageViewJSFiltersTimer->start();
-    return uuid;
-}
-
-void PluginManager::uninstallChatLogJSDataFilter(const QString &id)
-{
-    QMutableMapIterator<PsiPlugin::Priority, std::pair<QString, QString>> it(_messageViewJSFilters);
-
-    while (it.hasNext()) {
-        if (it.next().value().first == id) {
-            it.remove();
-            _messageViewJSFiltersTimer->start();
-            return;
-        }
-    }
-}
-
-QStringList PluginManager::messageViewJSFilters() const
-{
-    if (_messageViewJSFilters.isEmpty()) {
-        return QStringList();
-    }
-    QStringList ret;
-    ret.reserve(_messageViewJSFilters.size());
-    for (int i = PsiPlugin::PriorityHighest; i >= PsiPlugin::PriorityLowest; i--) {
-        auto values = _messageViewJSFilters.values(PsiPlugin::Priority(i));
-        for (const auto &p : values) {
-            ret.append(p.second);
-        }
-    }
-    return ret;
 }
 
 QList<QAction *> PluginManager::globalAboutMenuActions() const { return QList<QAction *>(); }
@@ -1194,6 +1338,18 @@ QString PluginManager::realJid(int account, const QString &jid) const
     return jid;
 }
 
+QString PluginManager::mucNick(int account, const QString &mucJid) const
+{
+    PsiAccount *acc = accountIds_.account(account);
+    if (acc) {
+        auto gcDlg = acc->findDialog<GCMainDlg *>(mucJid);
+        if (gcDlg) {
+            return gcDlg->nick();
+        }
+    }
+    return "";
+}
+
 QStringList PluginManager::mucNicks(int account, const QString &mucJid) const
 {
     PsiAccount *acc = accountIds_.account(account);
@@ -1216,31 +1372,80 @@ bool PluginManager::hasCaps(int account, const QString &jid, const QStringList &
     return false;
 }
 
-bool PluginManager::decryptMessageElement(PsiAccount *account, QDomElement &message) const
+namespace {
+// Prefer the complete verification tuple on current Iris. Keep compatibility
+// with the string-keyed CapsRegistry API in older system Iris installations.
+template<typename Registry>
+auto hasCachedCaps(const Registry *registry, const XMPP::CapsSpec &spec, int)
+    -> decltype(registry->isRegistered(spec))
 {
-    for (PluginHost *host : pluginByFile_.values()) {
-        if (host->decryptMessageElement(accountIds_.id(account), message)) {
-            return true;
-        }
-    }
-    return false;
+    return registry->isRegistered(spec);
 }
 
-bool PluginManager::encryptMessageElement(PsiAccount *account, QDomElement &message) const
+template<typename Registry>
+bool hasCachedCaps(const Registry *registry, const XMPP::CapsSpec &spec, long)
 {
-    for (PluginHost *host : pluginByFile_.values()) {
-        if (host->encryptMessageElement(accountIds_.id(account), message)) {
-            return true;
-        }
-    }
-    return false;
+    const auto node = spec.flatten();
+    return spec.hashAlgorithm() && registry->isRegistered(node)
+        && registry->disco(node).capsHash(*spec.hashAlgorithm()) == spec.version();
+}
+} // namespace
+
+bool PluginManager::contactCapabilities(int account, const QString &jid, QStringList &features) const
+{
+    features.clear();
+    auto *pa = accountIds_.account(account);
+    const XMPP::Jid address(jid);
+    if (!pa || !address.isValid() || address.isEmpty())
+        return false;
+    auto *caps = pa->client()->capsManager();
+    const auto spec = caps->capsSpec(address);
+    if (!spec.isValid() || !hasCachedCaps(XMPP::CapsRegistry::instance(), spec, 0))
+        return false;
+    features = caps->features(address).list();
+    return true;
+}
+
+QMetaObject::Connection PluginManager::requestContactCapabilities(
+    int account, const QString &jid, QObject *context, ContactCapabilitiesAccessingHost::Completion completion)
+{
+    auto *pa = accountIds_.account(account);
+    const XMPP::Jid address(jid);
+    if (!context || !completion || !pa || !pa->isAvailable() || !address.isValid() || address.isEmpty())
+        return {};
+
+    auto *caps = pa->client()->capsManager();
+    const auto spec = caps->capsSpec(address);
+    if (!caps->isEnabled() || !spec.isValid() || hasCachedCaps(XMPP::CapsRegistry::instance(), spec, 0))
+        return {};
+
+    // False also means that a discovery for this verification tuple is already
+    // in flight. In that case the same capsChanged signal will notify us.
+    caps->requestCaps(address);
+    if (caps->capsSpec(address) != spec || hasCachedCaps(XMPP::CapsRegistry::instance(), spec, 0))
+        return {};
+
+    return connect(caps, &XMPP::CapsManager::capsChanged, context,
+                   [caps, address, spec, completion = std::move(completion)](const XMPP::Jid &changed) {
+                       if (changed.full() != address.full())
+                           return;
+                       // Do not silently substitute the capabilities of a new
+                       // announcement (e.g. a reused MUC nickname).
+                       if (caps->capsSpec(address) != spec) {
+                           completion(false, {});
+                       } else if (hasCachedCaps(XMPP::CapsRegistry::instance(), spec, 0)) {
+                           completion(true, caps->features(address).list());
+                       }
+                   });
 }
 
 int AccountIds::appendAccount(PsiAccount *acc)
 {
     int id = -1;
     if (acc) {
-        id            = id_keys.size();
+        id = 0;
+        while (id_keys.contains(id))
+            ++id;
         id_keys[id]   = acc;
         acc_keys[acc] = id;
     }

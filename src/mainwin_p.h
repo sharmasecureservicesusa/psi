@@ -35,6 +35,8 @@ class QMenu;
 class SeparatorAction : public IconAction {
     Q_OBJECT
 public:
+    using IconAction::operator=;
+
     SeparatorAction(QObject *parent, const char *name = nullptr);
     ~SeparatorAction();
 
@@ -46,39 +48,14 @@ public:
 class SpacerAction : public IconAction {
     Q_OBJECT
 public:
+    using IconAction::operator=;
+
     SpacerAction(QObject *parent, const char *name = nullptr);
     ~SpacerAction();
 
     virtual bool addTo(QWidget *w);
 
     virtual IconAction *copy() const;
-};
-
-class EventNotifierAction : public IconAction {
-    Q_OBJECT
-public:
-    EventNotifierAction(QObject *parent, const char *name = nullptr);
-    ~EventNotifierAction();
-
-    void setMessage(const QString &);
-    bool addTo(QWidget *w);
-
-    void hide();
-    void show();
-    void updateVisibility();
-
-    virtual IconAction *         copy() const;
-    virtual EventNotifierAction &operator=(const EventNotifierAction &);
-
-signals:
-    void clicked(int);
-
-private slots:
-    void objectDestroyed();
-
-private:
-    class Private;
-    Private *d;
 };
 
 class PopupAction : public IconAction {
@@ -94,6 +71,8 @@ public slots:
     void setEnabled(bool);
 
 public:
+    using IconAction::operator=;
+
     PopupAction(const QString &label, QMenu *_menu, QObject *parent, const char *name);
     void setSizePolicy(const QSizePolicy &p);
     void setAlert(const PsiIcon *);
@@ -101,44 +80,28 @@ public:
     void setText(const QString &text);
     bool addTo(QWidget *w);
 
-    virtual IconAction * copy() const;
+    virtual IconAction  *copy() const;
     virtual PopupAction &operator=(const PopupAction &);
-};
-
-class MLabel : public QLabel {
-    Q_OBJECT
-public:
-    MLabel(QWidget *parent = nullptr, const char *name = nullptr);
-
-protected:
-    // reimplemented
-    void mouseReleaseEvent(QMouseEvent *);
-    void mouseDoubleClickEvent(QMouseEvent *);
-
-signals:
-    void clicked(int);
-    void doubleClicked();
 };
 
 class MAction : public IconActionGroup {
     Q_OBJECT
 
 public:
-    MAction(PsiIcon, const QString &, int id, PsiCon *, QObject *parent);
-    MAction(const QString &, int id, PsiCon *, QObject *parent);
+    using IconActionGroup::operator=;
+
+    enum Command { AddContact, XmlConsole, ServiceDiscovery, NewMessage, JoinGroupchat };
+
+    MAction(PsiIcon, const QString &, Command, PsiCon *, QObject *parent);
 
     // reimplemented
     virtual bool addTo(QWidget *);
 
     virtual IconAction *copy() const;
-    virtual MAction &   operator=(const MAction &);
-
-signals:
-    void activated(PsiAccount *, int);
+    virtual MAction    &operator=(const MAction &);
 
 private slots:
     void numAccountsChanged();
-    void actionActivated();
     void slotActivated();
 
 protected:
@@ -146,10 +109,10 @@ protected:
     virtual void doSetMenu(QMenu *menu);
 
 private:
-    int     id_;
+    Command command_;
     PsiCon *controller_;
 
-    void                init(const QString &name, PsiIcon, int id, PsiCon *psi);
+    void                dispatch(PsiAccount *account);
     QList<PsiAccount *> accounts() const;
 };
 

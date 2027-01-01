@@ -20,10 +20,12 @@
 #ifndef BOOKMARKMANAGEDLG_H
 #define BOOKMARKMANAGEDLG_H
 
+#include "iris/xmpp_jid.h"
+#include "conferencebookmark.h"
 #include "ui_bookmarkmanage.h"
-#include "xmpp_jid.h"
 
 #include <QDialog>
+#include <QList>
 
 class ConferenceBookmark;
 class PsiAccount;
@@ -45,14 +47,17 @@ public slots:
 private:
     enum Role {
         // DisplayRole / EditRole
-        JidRole      = Qt::UserRole + 0,
-        AutoJoinRole = Qt::UserRole + 1,
-        NickRole     = Qt::UserRole + 2,
-        PasswordRole = Qt::UserRole + 3
+        MucNameRole  = Qt::UserRole + 0,
+        JidRole      = Qt::UserRole + 2,
+        AutoJoinRole = Qt::UserRole + 3,
+        NickRole     = Qt::UserRole + 4,
+        PasswordRole = Qt::UserRole + 5,
+        StoreHistoryRole = Qt::UserRole + 6,
+        SortNameRole     = Qt::UserRole + 7
     };
 
     void loadBookmarks();
-    void saveBookmarks();
+    bool saveBookmarks();
 
     void        appendItem(QStandardItem *item);
     XMPP::Jid   jid() const;
@@ -62,6 +67,8 @@ private slots:
     void addBookmark();
     void removeBookmark();
     void updateCurrentItem();
+    void updateJoinButton();
+    void showCurrentBookmark();
     void joinCurrentRoom();
     void closeEditor(QWidget *editor, QAbstractItemDelegate::EndEditHint hint);
     void selectionChanged(const QItemSelection &selected, const QItemSelection &deselected);
@@ -70,11 +77,12 @@ private slots:
 
 private:
     Ui::BookmarkManage  ui_;
-    PsiAccount *        account_;
+    PsiAccount         *account_;
     QStandardItemModel *model_;
-    QPushButton *       addButton_;
-    QPushButton *       removeButton_;
-    QPushButton *       joinButton_;
+    QPushButton        *editButton_;
+    QPushButton        *removeButton_;
+    QPushButton        *joinButton_;
+    QList<ConferenceBookmark> baseline_; // Original editor snapshot, not the live server cache.
 
     ConferenceBookmark bookmarkFor(const QModelIndex &index) const;
 };

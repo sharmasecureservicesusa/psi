@@ -21,6 +21,7 @@
 #include "psicontactmenu.h"
 #include "resourcemenu.h"
 
+class IconAction;
 class InviteToGroupChatMenu;
 class PsiAccount;
 
@@ -46,11 +47,8 @@ public slots:
     void receiveIncomingEvent();
     void sendMessage();
     void openChat();
-#ifdef WHITEBOARDING
-    void openWhiteboard();
-    void openWhiteboardTo(PsiContact *, const XMPP::Jid &jid);
-#endif
     void voiceCall();
+    void voiceCallTo(PsiContact *, const XMPP::Jid &jid);
     void sendFile();
     void transportLogon();
     void transportLogoff();
@@ -73,7 +71,7 @@ public slots:
 
 public:
     QPointer<PsiContact> contact_;
-    PsiContactMenu *     menu_;
+    PsiContactMenu      *menu_;
 
     QAction *renameAction_;
     QAction *removeAction_;
@@ -82,40 +80,38 @@ public:
     QAction *transportLogonAction_;
     QAction *transportLogoffAction_;
     QAction *receiveIncomingEventAction_;
-    QMenu *  msgMenu_;
+    QAction *clearEventsAction_;
+    QMenu   *msgMenu_;
     QAction *sendMessageAction_;
-    QMenu *  sendMessageToMenu_;
+    QMenu   *sendMessageToMenu_;
     QAction *openChatAction_;
-    QMenu *  openChatToMenu_;
-#ifdef WHITEBOARDING
-    QAction *openWhiteboardAction_;
-    QMenu *  openWhiteboardToMenu_;
-#endif
-    ResourceMenu *         executeCommandMenu_;
-    ResourceMenu *         activeChatsMenu_;
-    QAction *              voiceCallAction_;
-    QAction *              sendFileAction_;
-    QAction *              customStatusAction_;
+    QMenu   *openChatToMenu_;
+    ResourceMenu          *executeCommandMenu_;
+    ResourceMenu          *activeChatsMenu_;
+    IconAction            *voiceCallAction_;
+    ResourceMenu          *voiceCallToMenu_;
+    QAction               *sendFileAction_;
+    QAction               *customStatusAction_;
     InviteToGroupChatMenu *inviteToGroupchatMenu_;
-    GroupMenu *            groupMenu_;
-    QMenu *                authMenu_;
-    QAction *              authResendAction_;
-    QAction *              authRerequestAction_;
-    QAction *              authRemoveAction_;
-    QMenu *                pictureMenu_;
-    QAction *              pictureAssignAction_;
-    QAction *              pictureClearAction_;
-    QAction *              vcardAction_;
-    QAction *              historyAction_;
-    QAction *              mucHideAction_;
-    QAction *              mucShowAction_;
-    QAction *              mucLeaveAction_;
-    QAction *              blockAction_;
-    QAction *              visibleAction_;
-    QAction *              _copyUserJid;
-    QAction *              _copyMucJid;
-    QAction *              mucAddToBookmarks;
-    QAction *              _separator1;
-    QAction *              _separator2;
-    QMenu *                _advancedMenu;
+    GroupMenu             *groupMenu_;
+    QMenu                 *authMenu_;
+    QAction               *authResendAction_;
+    QAction               *authRerequestAction_;
+    QAction               *authRemoveAction_;
+    QMenu                 *pictureMenu_;
+    QAction               *pictureAssignAction_;
+    QAction               *pictureClearAction_;
+    QAction               *vcardAction_;
+    QAction               *historyAction_;
+    QAction               *mucHideAction_;
+    QAction               *mucShowAction_;
+    QAction               *mucLeaveAction_;
+    QAction               *blockAction_;
+    QAction               *visibleAction_;
+    QAction               *_copyUserJid;
+    QAction               *_copyMucJid;
+    QAction               *mucBookmarkAction_;
+    QAction               *_separator1;
+    QAction               *_separator2;
+    QMenu                 *_advancedMenu;
 };

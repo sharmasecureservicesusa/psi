@@ -21,11 +21,8 @@
 
 #include "geolocation.h"
 #include "iconset.h"
-#include "pepmanager.h"
+#include "iris/xmpp_client.h"
 #include "psiaccount.h"
-#include "xmpp_client.h"
-#include "xmpp_pubsubitem.h"
-#include "xmpp_task.h"
 
 #include <QLineEdit>
 
@@ -35,7 +32,7 @@ GeoLocationDlg::GeoLocationDlg(QList<PsiAccount *> list) : QDialog(nullptr), pa_
     if (pa_.isEmpty())
         close();
     ui_.setupUi(this);
-    setWindowIcon(IconsetFactory::icon("system/geolocation").icon());
+    setWindowIcon(IconsetFactory::icon("pep/geolocation").icon());
     setModal(false);
 
     connect(ui_.pb_cancel, SIGNAL(clicked()), SLOT(close()));
@@ -101,7 +98,8 @@ GeoLocationDlg::GeoLocationDlg(QList<PsiAccount *> list) : QDialog(nullptr), pa_
 
 void GeoLocationDlg::reset()
 {
-    for (QLineEdit *le : this->findChildren<QLineEdit *>()) {
+    const auto &ledits = this->findChildren<QLineEdit *>();
+    for (QLineEdit *le : ledits) {
         le->setText("");
     }
 }
@@ -161,13 +159,7 @@ void GeoLocationDlg::setGeoLocation()
     if (!ui_.le_text->text().isEmpty())
         geoloc.setText(ui_.le_text->text());
 
-    for (PsiAccount *pa : pa_) {
-        if (geoloc.isNull()) {
-            pa->pepManager()->disable(PEP_GEOLOC_TN, PEP_GEOLOC_NS, "current");
-        } else {
-            pa->pepManager()->publish(PEP_GEOLOC_NS,
-                                      PubSubItem("current", geoloc.toXml(*pa->client()->rootTask()->doc())));
-        }
-    }
+    for (PsiAccount *pa : std::as_const(pa_))
+        pa->publishPep(geoloc.toXml(*pa->client()->doc()));
     close();
 }

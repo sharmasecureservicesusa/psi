@@ -8,11 +8,11 @@
 class PixmapRatioLabel : public QLabel {
     Q_OBJECT
 
-    Q_ENUMS(Policy)
     Q_PROPERTY(Policy resizePolicy READ resizePolicy WRITE setResizePolicy)
 
 public:
     enum class Policy : char { FitVertical, FitHorizontal, FitBoth };
+    Q_ENUM(Policy)
 
     explicit PixmapRatioLabel(QWidget *parent = nullptr);
     void   setPixmap(const QPixmap &pix);
@@ -23,13 +23,12 @@ public:
     inline QSize scaledSize() const { return _scaledPix.size(); }
 
 protected:
-    void paintEvent(QPaintEvent *event);
-
-signals:
-
-public slots:
+    void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
+    void updateScaledPixmap();
+
     QPixmap _origPix;
     QPixmap _scaledPix;
     QSize   _maxPixSize;

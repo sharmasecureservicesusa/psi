@@ -18,9 +18,13 @@
  */
 
 #include "messageview.h"
+#include <QTextDocument>
+#include <QTextCursor>
+#include <algorithm>
 
 #include "common.h"
 #include "psioptions.h"
+#include "iris/xmpp_reference.h"
 #include "textutil.h"
 
 #include <QTextDocument>
@@ -30,10 +34,7 @@ static const QString me_cmd = "/me ";
 // ======================================================================
 // MessageView
 // ======================================================================
-MessageView::MessageView(Type t) :
-    _type(t), _status(0), _statusPriority(0), _dateTime(QDateTime::currentDateTime()), _carbon(XMPP::Message::NoCarbon)
-{
-}
+MessageView::MessageView(Type t) : _type(t), _status(0), _statusPriority(0), _dateTime(QDateTime::currentDateTime()) { }
 
 MessageView MessageView::fromPlainText(const QString &text, Type type)
 {
@@ -49,19 +50,11 @@ MessageView MessageView::fromHtml(const QString &text, Type type)
     return mv;
 }
 
-MessageView MessageView::urlsMessage(const QMap<QString, QString> &urls)
-{
-    MessageView mv(Urls);
-    mv._type = Urls;
-    mv._urls = urls;
-    return mv;
-}
-
 MessageView MessageView::subjectMessage(const QString &subject, const QString &prefix)
 {
     MessageView mv(Subject);
-    mv._text     = TextUtil::escape(prefix);
-    mv._userText = subject;
+    mv.setText(TextUtil::escape(prefix));
+    mv.setUserText(subject);
     return mv;
 }
 
@@ -92,6 +85,168 @@ MessageView MessageView::nickChangeMessage(const QString &nick, const QString &n
     return mv;
 }
 
+MessageView MessageView::reactionsMessage(const QString &nick, const QString &targetMessageId,
+                                          const QSet<QString> &reactions)
+{
+    MessageView mv(Reactions);
+    mv.setNick(nick);
+    mv.setReactionsId(targetMessageId);
+    mv.setReactions(reactions);
+    return mv;
+}
+
+MessageView MessageView::retractionMessage(const QString &targetMessageId)
+{
+    MessageView mv(MessageRetraction);
+    mv.setRetractionId(targetMessageId);
+    return mv;
+}
+
+QString MessageView::reactionTarget(const XMPP::Message &message)
+{
+    if (message.type() == XMPP::Message::Type::Groupchat)
+        return message.stanzaId(XMPP::Jid(message.from().bare())).id;
+    return message.originId().isEmpty() ? message.id() : message.originId();
+}
+
+void MessageView::setReplyMetadata(const XMPP::Message &message)
+{
+    _thread = message.thread();
+    setStylingDisabled(message.stylingDisabled());
+    // XEP-0461 replies mark their compatibility quote with XEP-0428 ranges.
+    // Without <reply/> (rooms without stanza-ids, older clients) recognize a
+    // leading plain-text quote instead; it simply has no reference id.
+    ChatReply              parsed = messageReply(message);
+    QList<QPair<int, int>> ranges;
+    if (message.reply().isValid()) {
+        for (const auto &range : message.bodyFallbacks(QStringLiteral("urn:xmpp:reply:0"))) {
+            int first, last;
+            if (range.toUtf16(message.body(), first, last))
+                ranges.append({ first, last });
+        }
+    } else {
+        // An image/file share may be the entire reply, with no caption after
+        // the id-less compatibility quote. The media itself counts as the
+        // reply's content; otherwise the plainQuotePrefix check would reject
+        // the quote as a stand-alone block and leave it in the message body.
+        bool mediaPayload = !message.urlList().isEmpty() || !message.fileSharings().isEmpty();
+        for (const auto &reference : message.references()) {
+            // Positioned references can belong to the quoted text itself.
+            // Only an independent, unpositioned share proves there is media
+            // content after a prefix occupying the entire plain-text body.
+            if (reference.isValid() && reference.begin() < 0
+                && (reference.type() == XMPP::Reference::Data || reference.mediaSharing().isValid())) {
+                mediaPayload = true;
+                break;
+            }
+        }
+        if (const int quoteEnd = plainQuotePrefix(message.body(), &parsed, mediaPayload))
+            ranges.append({ 0, quoteEnd });
+    }
+    setReply(parsed);
+    if (!reply().isValid())
+        return;
+    payload().reply->hasFallback = message.reply().isValid() ? messageReplyBody(message) != message.body()
+                                                        : !ranges.isEmpty();
+    payload().reply->formatted = formattedText();
+    if (payload().reply->hasFallback) {
+        // Preserve XHTML and plugin-provided rendering. Only apply the wire
+        // offsets when the rendered text still contains that exact body.
+        // Try the original rich prefix before emoticonify() can replace text
+        // with inline objects. This also preserves SIMS/share objects in the
+        // rest of the message instead of round-tripping them through Qt HTML.
+        QString rich = text();
+        int prefixEnd = 0;
+        for (const auto &range : ranges) {
+            if (range.first == 0)
+                prefixEnd = qMax(prefixEnd, range.second);
+        }
+        const QString prefix = TextUtil::linkify(TextUtil::plain2rich(message.body().left(prefixEnd)));
+        if (prefixEnd > 0 && rich.startsWith(prefix)) {
+            rich.remove(0, prefix.size());
+            MessageView presentation = *this;
+            presentation.setText(rich);
+            payload().reply->formatted = presentation.formattedText();
+            return;
+        }
+        QTextDocument document;
+        document.setHtml(text());
+        if (document.toPlainText().startsWith(message.body())) {
+            std::sort(ranges.begin(), ranges.end());
+            QList<QPair<int, int>> merged;
+            for (const auto &range : ranges) {
+                if (!merged.isEmpty() && range.first <= merged.last().second)
+                    merged.last().second = qMax(merged.last().second, range.second);
+                else
+                    merged.append(range);
+            }
+            for (auto it = merged.crbegin(); it != merged.crend(); ++it) {
+                QTextCursor cursor(&document);
+                cursor.setPosition(it->first);
+                cursor.setPosition(it->second, QTextCursor::KeepAnchor);
+                cursor.removeSelectedText();
+            }
+            MessageView presentation = *this;
+            presentation.setText(document.toHtml());
+            payload().reply->formatted = presentation.formattedText();
+        }
+    }
+}
+
+const ChatReply &MessageView::reply() const
+{
+    static const ChatReply empty;
+    return payload_ && payload_->reply ? payload_->reply->reply : empty;
+}
+
+void MessageView::setReply(const ChatReply &reply)
+{
+    if (!reply.isValid()) {
+        if (payload_)
+            payload().reply = nullptr;
+        return;
+    }
+    if (!payload().reply)
+        payload().reply = new ReplyData;
+    payload().reply->reply = reply;
+}
+
+const QString &MessageView::replyFormattedText() const
+{
+    static const QString empty;
+    return payload_ && payload_->reply ? payload_->reply->formatted : empty;
+}
+
+bool MessageView::hasReplyFallback() const { return payload_ && payload_->reply && payload_->reply->hasFallback; }
+
+QString MessageView::retractionTarget(const XMPP::Message &message)
+{
+    if (message.type() != XMPP::Message::Type::Groupchat)
+        return message.id();
+    const auto roomId = message.stanzaId(XMPP::Jid(message.from().bare())).id;
+    return roomId.isEmpty() ? message.originId() : roomId;
+}
+
+bool MessageView::protocolMessage(const XMPP::Message &message, bool local, MessageView &view)
+{
+    if (!message.retraction().isEmpty())
+        view = retractionMessage(message.retraction());
+    else if (!message.reactions().targetId.isEmpty())
+        view = reactionsMessage(message.from().resource(), message.reactions().targetId, message.reactions().reactions);
+    else if (!message.displayedMarkerId().isEmpty())
+        view = displayedMarkerMessage(message.displayedMarkerId());
+    else if (message.messageReceipt() == XMPP::ReceiptReceived)
+        view = receiptMessage(message.messageReceiptId());
+    else
+        return false;
+    view.setLocal(local);
+    view.setNick(message.from().resource());
+    view.setUserId(message.from().full());
+    view.setDateTime(message.timeStamp());
+    view.setSpooled(message.spooled());
+    return true;
+}
+
 MessageView MessageView::statusMessage(const QString &nick, int status, const QString &statusText, int priority)
 {
     QString message = QObject::tr("%1 is now %2").arg(nick, status2txt(status));
@@ -112,10 +267,8 @@ void MessageView::setPlainText(const QString &text)
         if (_type == Message) {
             setEmote(text.startsWith(me_cmd));
         }
-        _text = TextUtil::plain2rich(text);
-        if (_type == Message) {
-            _text = TextUtil::linkify(_text);
-        }
+        const auto rich = TextUtil::plain2rich(text);
+        setText(_type == Message ? TextUtil::linkify(rich) : rich);
     }
 }
 
@@ -129,12 +282,12 @@ void MessageView::setHtml(const QString &text)
             return;
         }
     }
-    _text = text;
+    setText(text);
 }
 
 QString MessageView::formattedText() const
 {
-    QString txt = _text;
+    QString txt = text();
 
     if (isEmote() && _type == Message) {
         int cmd = txt.indexOf(me_cmd);
@@ -142,7 +295,7 @@ QString MessageView::formattedText() const
     }
     if (PsiOptions::instance()->getOption("options.ui.emoticons.use-emoticons").toBool())
         txt = TextUtil::emoticonify(txt);
-    if (PsiOptions::instance()->getOption("options.ui.chat.legacy-formatting").toBool())
+    if (!_stylingDisabled && PsiOptions::instance()->getOption("options.ui.chat.legacy-formatting").toBool())
         txt = TextUtil::legacyFormat(txt);
 
     return txt;
@@ -150,12 +303,12 @@ QString MessageView::formattedText() const
 
 QString MessageView::formattedUserText() const
 {
-    if (!_userText.isEmpty()) {
-        QString text = TextUtil::plain2rich(_userText);
+    if (!userText().isEmpty()) {
+        QString text = TextUtil::plain2rich(userText());
         text         = TextUtil::linkify(text);
         if (PsiOptions::instance()->getOption("options.ui.emoticons.use-emoticons").toBool())
             text = TextUtil::emoticonify(text);
-        if (PsiOptions::instance()->getOption("options.ui.chat.legacy-formatting").toBool())
+        if (!_stylingDisabled && PsiOptions::instance()->getOption("options.ui.chat.legacy-formatting").toBool())
             text = TextUtil::legacyFormat(text);
         return text;
     }
@@ -163,82 +316,3 @@ QString MessageView::formattedUserText() const
 }
 
 bool MessageView::hasStatus() const { return _type == Status || _type == MUCJoin; }
-
-QVariantMap MessageView::toVariantMap(bool isMuc, bool formatted) const
-{
-    static QHash<Type, QString> types;
-    if (types.isEmpty()) {
-        types.insert(Message, "message");
-        types.insert(System, "system");
-        types.insert(Status, "status");
-        types.insert(Subject, "subject");
-        types.insert(Urls, "urls");
-        types.insert(MUCJoin, "join");
-        types.insert(MUCPart, "part");
-        types.insert(FileTransferRequest, "ftreq");
-        types.insert(FileTransferFinished, "ftfin");
-        types.insert(NickChange, "newnick");
-    }
-    QVariantMap m;
-    m["time"] = _dateTime;
-    m["type"] = types.value(_type);
-    switch (_type) {
-    case Message:
-        m["message"] = formatted ? formattedText() : _text;
-        m["emote"]   = isEmote();
-        m["local"]   = isLocal();
-        m["sender"]  = _nick;
-        m["userid"]  = _userId;
-        m["spooled"] = isSpooled();
-        m["id"]      = _messageId;
-        if (isMuc) { // maybe w/o conditions ?
-            m["alert"] = isAlert();
-        } else {
-            m["awaitingReceipt"] = isAwaitingReceipt();
-        }
-        if (_references.count()) {
-            QVariantMap rvm;
-            for (auto const &r : _references) {
-                auto md = r->metaData();
-                md.insert("type", r->mimeType());
-                rvm.insert(r->sums()[0].toString(), md);
-            }
-            m["references"] = rvm;
-        }
-        break;
-    case NickChange:
-        m["sender"]  = _nick;
-        m["newnick"] = _userText;
-        m["message"] = _text;
-        break;
-    case MUCJoin:
-    case MUCPart:
-        m["nopartjoin"] = isJoinLeaveHidden();
-        PSI_FALLSTHROUGH; // falls through
-    case Status:
-        m["sender"]   = _nick;
-        m["status"]   = _status;
-        m["priority"] = _statusPriority;
-        m["message"]  = _text;
-        m["usertext"] = formatted ? formattedUserText() : _userText;
-        m["nostatus"] = isStatusChangeHidden(); // looks strange? but chatview can use status for something anyway
-        break;
-    case System:
-    case Subject:
-        m["message"]  = formatted ? formattedText() : _text;
-        m["usertext"] = formatted ? formattedUserText() : _userText;
-        break;
-    case Urls: {
-        QVariantMap vmUrls;
-        for (auto it = _urls.constBegin(); it != _urls.constEnd(); ++it) {
-            vmUrls.insert(it.key(), it.value());
-        }
-        m["urls"] = vmUrls;
-        break;
-    }
-    case FileTransferRequest:
-    case FileTransferFinished:
-        break;
-    }
-    return m;
-}

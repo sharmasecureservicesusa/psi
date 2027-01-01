@@ -19,108 +19,170 @@
 
 #include "contactmanagermodel.h"
 
-#include "QDebug"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
 #include "psiaccount.h"
-#include "userlist.h"
-#include "xmpp_client.h"
-#include "xmpp_tasks.h"
 
-ContactManagerModel::ContactManagerModel(QObject *parent, PsiAccount *pa) : QAbstractTableModel(parent), pa_(pa)
-{
-    columnNames << "" << tr("Nick") << tr("Group") << tr("Node") << tr("Domain") << tr("Subscription");
-    roles << CheckRole << NickRole << GroupRole << NodeRole << DomainRole << SubscriptionRole;
-    connect(pa_, SIGNAL(updateContact(UserListItem)), this, SLOT(view_contactUpdated(UserListItem)));
-    connect(pa_->client(), SIGNAL(rosterItemUpdated(const RosterItem &)), this,
-            SLOT(client_rosterItemUpdated(const RosterItem &)));
-}
+#include "iris/xmpp_liveroster.h"
 
-void ContactManagerModel::reloadUsers()
-{
-    beginResetModel();
-    clear();
-    const UserList *ul = pa_->userList();
-    for (UserListItem *u : *ul) {
-        if (u->inList()) {
-            addContact(u);
+#include "psiiconset.h"
+
+#include <QIcon>
+#include <QSet>
+#include <algorithm>
+#include <optional>
+
+class CMModelItem::Private : public QSharedData {
+public:
+    Private(const RosterItem &item) :
+        jid(item.jid()), name(item.name()), groups(item.groups()), subscription(item.subscription())
+    {
+    }
+
+    Jid          jid;
+    QString      name;
+    QStringList  groups;
+    Subscription subscription;
+};
+
+CMModelItem::CMModelItem(const RosterItem &item) : d(new Private(item)) { }
+
+CMModelItem::CMModelItem(const CMModelItem &other) : d(other.d) { }
+
+CMModelItem &CMModelItem::operator=(const CMModelItem &other) = default;
+
+CMModelItem::~CMModelItem() = default;
+
+const Jid          &CMModelItem::jid() const { return d->jid; }
+const QString      &CMModelItem::name() const { return d->name; }
+const QStringList  &CMModelItem::groups() const { return d->groups; }
+const Subscription &CMModelItem::subscription() const { return d->subscription; }
+
+class ContactManagerModel::Private {
+    ContactManagerModel *q;
+
+public:
+    PsiAccount *pa;
+    UserList    userList;
+    QStringList columnNames;
+    Private(ContactManagerModel *q, PsiAccount *pa) : q(q), pa(pa)
+    {
+        columnNames << tr("Name") << tr("Groups") << tr("Node") << tr("Domain") << tr("Subscription");
+        std::ranges::for_each(pa->client()->roster(), [this](const RosterItem &item) { userList.push_front(item); });
+
+        connect(pa->client(), &XMPP::Client::rosterItemAdded, q,
+                [this](const RosterItem &item) { contactAdded(item); });
+        connect(pa->client(), &XMPP::Client::rosterItemRemoved, q,
+                [this](const RosterItem &item) { contactRemoved(item); });
+        connect(pa->client(), &XMPP::Client::rosterItemUpdated, q,
+                [this](const RosterItem &item) { contactUpdated(item); });
+    }
+
+    void removeUsers(const UserList &users)
+    {
+        for (const auto &item : users) {
+            if (item.jid().node().isEmpty() && !Jid(pa->client()->host()).compare(item.jid())) {
+                JT_UnRegister *ju = new JT_UnRegister(pa->client()->rootTask());
+                ju->unreg(item.jid());
+                ju->go(true);
+            }
+            JT_Roster *r = new JT_Roster(pa->client()->rootTask());
+            r->remove(item.jid());
+            r->go(true);
         }
     }
-    endResetModel();
+
+private:
+    inline std::optional<int> findRow(const CMModelItem &item)
+    {
+        auto it = std::ranges::find_if(userList, [&item](auto const &i) { return item.jid() == i.jid(); });
+        if (it != userList.end()) {
+            return std::distance(userList.begin(), it);
+        }
+        return {};
+    }
+
+    void contactAdded(const RosterItem &ri)
+    {
+        q->beginInsertRows({}, int(userList.size()), int(userList.size()));
+        userList.push_back(ri);
+        q->endInsertRows();
+    }
+
+    void contactRemoved(const RosterItem &ri)
+    {
+        auto row = findRow(ri);
+        if (row) {
+            q->beginRemoveRows(QModelIndex(), *row, *row);
+            userList.erase(userList.begin() + *row);
+            q->endRemoveRows();
+        }
+    }
+
+    void contactUpdated(const RosterItem &ri)
+    {
+        auto row = findRow(ri);
+        if (row) {
+            userList[*row] = CMModelItem(ri);
+            emit q->dataChanged(q->index(*row, 0), q->index(*row, columnNames.count() - 1));
+        }
+    }
+};
+
+ContactManagerModel::ContactManagerModel(QObject *parent, PsiAccount *pa) :
+    QAbstractTableModel(parent), d(new Private(this, pa))
+{
 }
 
-void ContactManagerModel::clear()
-{
-    _userList.clear();
-    checks.clear();
-}
+ContactManagerModel::~ContactManagerModel() = default;
 
 int ContactManagerModel::rowCount(const QModelIndex &parent) const
 {
     if (parent.isValid())
         return 0;
-    return _userList.count();
+    return int(d->userList.size());
 }
 
 int ContactManagerModel::columnCount(const QModelIndex &parent) const
 {
-    Q_UNUSED(parent);
-    return columnNames.count();
+    return parent.isValid() ? 0 : int(d->columnNames.size());
 }
 
 QVariant ContactManagerModel::data(const QModelIndex &index, int role) const
 {
-    Role          columnRole = roles[index.column()];
-    UserListItem *u          = _userList.at(index.row());
-    if (u) {
-        switch (role) {
-        case Qt::DisplayRole:
-            return userFieldString(u, columnRole);
-        case Qt::TextAlignmentRole:
-            if (columnRole == CheckRole || columnRole == NodeRole)
-                return int(Qt::AlignRight | Qt::AlignVCenter);
-            break;
-        case Qt::CheckStateRole:
-            if (columnRole == CheckRole) {
-                return checks.contains(u->jid().full()) ? 2 : 0;
-            }
-        }
+    if (!index.isValid() || index.row() >= rowCount())
+        return {};
+    const auto &item = user(index.row());
+    if (role == JidRole || role == Qt::ToolTipRole)
+        return item.jid().bare();
+    if (role == GroupsRole)
+        return item.groups();
+    if (role == Qt::DecorationRole && index.column() == SubscriptionColumn) {
+        const auto sub = item.subscription().toString();
+        return IconsetFactory::icon(sub == "both" ? "psi/ok" : sub == "none" ? "psi/cancel" : "status/ask").icon();
     }
-    return QVariant();
-}
-
-QString ContactManagerModel::userFieldString(UserListItem *u, ContactManagerModel::Role columnRole) const
-{
-    QString data;
-    switch (columnRole) {
-    case NodeRole: // node
-        data = u->jid().node();
-        break;
-    case DomainRole: // domain
-        data = u->jid().domain();
-        break;
-    case NickRole: // nick
-        data = u->name();
-        break;
-    case GroupRole: // group
-        if (u->groups().isEmpty()) {
-            data = "";
-        } else {
-            data = u->groups().first();
-        }
-        break;
-    case SubscriptionRole: // subscription
-        data = u->subscription().toString();
-        break;
-    default:
-        break;
+    if (role != Qt::DisplayRole)
+        return {};
+    switch (index.column()) {
+    case Nick:
+        return item.name();
+    case Group:
+        return item.groups().join(", ");
+    case Node:
+        return item.jid().node();
+    case Domain:
+        return item.jid().domain();
+    case SubscriptionColumn:
+        return item.subscription().toString();
     }
-    return data;
+    return {};
 }
 
 QVariant ContactManagerModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
     if (role == Qt::DisplayRole) {
         if (orientation == Qt::Horizontal) {
-            return columnNames[section];
+            return d->columnNames.value(section);
         } else {
             return section + 1;
         }
@@ -128,152 +190,62 @@ QVariant ContactManagerModel::headerData(int section, Qt::Orientation orientatio
     return QVariant();
 }
 
-QStringList ContactManagerModel::manageableFields()
+const CMModelItem &ContactManagerModel::user(int row) const { return d->userList.at(row); }
+
+void ContactManagerModel::removeUsers(const UserList &users) { d->removeUsers(users); }
+
+bool ContactManagerModel::changeDomain(const UserList &users, const QString &domain)
 {
-    QStringList ret = columnNames;
-    ret.removeFirst();
-    return ret;
+    auto          client = d->pa->client();
+    const auto   &roster = client->roster();
+    QSet<QString> destinations;
+    for (const auto &item : users) {
+        const auto destination = item.jid().withDomain(domain);
+        if (item.jid().node().isEmpty() || !destination.isBare() || destinations.contains(destination.bare())
+            || roster.find(destination) != roster.end() || roster.find(item.jid()) == roster.end())
+            return false;
+        destinations.insert(destination.bare());
+    }
+    for (const auto &item : users) {
+        const auto original = item.jid();
+        const auto current  = roster.find(original);
+        if (current == roster.end())
+            continue;
+        auto task = new JT_Roster(client->rootTask());
+        task->set(original.withDomain(domain), current->name(), current->groups());
+        // Keep the old contact if the server rejects its replacement.
+        connect(task, &Task::finished, task, [task, client, original] {
+            if (!task->success())
+                return;
+            auto removal = new JT_Roster(client->rootTask());
+            removal->remove(original);
+            removal->go(true);
+        });
+        task->go(true);
+    }
+    return true;
 }
 
-void ContactManagerModel::addContact(UserListItem *u) { _userList.append(u); }
-
-Qt::ItemFlags ContactManagerModel::flags(const QModelIndex &index) const
+void ContactManagerModel::editUsers(const UserList &users, const std::optional<QString> &name, const QStringList &add,
+                                    const QStringList &remove)
 {
-    Qt::ItemFlags flags      = Qt::ItemIsSelectable | Qt::ItemIsEnabled;
-    Role          columnRole = roles[index.column()];
-    if (columnRole == CheckRole) {
-        flags |= (Qt::ItemIsUserCheckable);
-    }
-    return flags;
-}
-
-bool ContactManagerModel::setData(const QModelIndex &index, const QVariant &value, int role)
-{
-    Q_UNUSED(role);
-    if (index.isValid()) {
-        Role columnRole = roles[index.column()];
-        if (columnRole == CheckRole) {
-            QString jid = _userList.at(index.row())->jid().full();
-            if (value.toInt() == 3) { // iversion
-                if (checks.contains(jid)) {
-                    checks.remove(jid);
-                } else {
-                    checks.insert(jid);
-                }
-                emit dataChanged(index, index);
-            } else {
-                if (checks.contains(jid)) {
-                    if (!value.toBool()) {
-                        checks.remove(jid);
-                        emit dataChanged(index, index);
-                    }
-                } else {
-                    if (value.toBool()) {
-                        checks.insert(jid);
-                        emit dataChanged(index, index);
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
-
-ContactManagerModel::Role ContactManagerModel::sortRole;
-Qt::SortOrder             ContactManagerModel::sortOrder = Qt::AscendingOrder;
-
-void ContactManagerModel::sort(int column, Qt::SortOrder order = Qt::AscendingOrder)
-{
-    if (column < 0)
-        return;
-    Role columnRole                = roles[column];
-    ContactManagerModel::sortRole  = columnRole;
-    ContactManagerModel::sortOrder = order;
-    if (columnRole != CheckRole) {
-        emit layoutAboutToBeChanged();
-        std::sort(_userList.begin(), _userList.end(), ContactManagerModel::sortLessThan);
-        emit layoutChanged();
-    }
-}
-
-bool ContactManagerModel::sortLessThan(UserListItem *u1, UserListItem *u2)
-{
-    QString g1, g2;
-    bool    result = false;
-    switch (ContactManagerModel::sortRole) {
-    case NodeRole: // node
-        result = u1->jid().node() < u2->jid().node();
-        break;
-    case DomainRole: // domain
-        result = u1->jid().domain() < u2->jid().domain();
-        break;
-    case NickRole: // nick
-        result = u1->name() < u2->name();
-        break;
-    case GroupRole: // group
-        if (!u1->groups().isEmpty()) {
-            g1 = u1->groups().first();
-        }
-        if (!u2->groups().isEmpty()) {
-            g2 = u2->groups().first();
-        }
-        result = g1 < g2;
-        break;
-    case SubscriptionRole: // subscription
-        result = u1->subscription().toString() < u2->subscription().toString();
-        break;
-    default:
-        break;
-    }
-    return ContactManagerModel::sortOrder == Qt::AscendingOrder ? result : !result;
-}
-
-QList<UserListItem *> ContactManagerModel::checkedUsers()
-{
-    QList<UserListItem *> users;
-    for (UserListItem *u : _userList) {
-        if (checks.contains(u->jid().full())) {
-            users.append(u);
-        }
-    }
-    return users;
-}
-
-void ContactManagerModel::invertByMatch(int columnIndex, int matchType, const QString &str)
-{
-    emit    layoutAboutToBeChanged();
-    Role    columnRole = roles[columnIndex];
-    QString data;
-    QRegExp reg;
-    if (matchType == ContactManagerModel::RegexpMatch) {
-        reg = QRegExp(str);
-    }
-    for (UserListItem *u : _userList) {
-        data = userFieldString(u, columnRole);
-        if ((matchType == ContactManagerModel::SimpleMatch && str == data)
-            || (matchType == ContactManagerModel::RegexpMatch && reg.indexIn(data) != -1)) {
-            QString jid = u->jid().full();
-            if (checks.contains(jid)) {
-                checks.remove(jid);
-            } else {
-                checks.insert(jid);
-            }
-        }
-    }
-    emit layoutChanged();
-}
-
-void ContactManagerModel::view_contactUpdated(const UserListItem &u) { contactUpdated(u.jid()); }
-
-void ContactManagerModel::client_rosterItemUpdated(const RosterItem &item) { contactUpdated(item.jid()); }
-
-void ContactManagerModel::contactUpdated(const Jid &jid)
-{
-    int i = 0;
-    for (UserListItem *lu : _userList) {
-        if (lu->jid() == jid) {
-            dataChanged(index(i, 1), index(i, columnNames.count() - 1));
-        }
-        i++;
+    auto        client = d->pa->client();
+    const auto &roster = client->roster();
+    for (const auto &user : users) {
+        const auto item = roster.find(user.jid());
+        if (item == roster.end())
+            continue;
+        auto groups = item->groups();
+        for (const auto &group : remove)
+            groups.removeAll(group);
+        for (const auto &group : add)
+            if (!groups.contains(group))
+                groups.append(group);
+        const auto nick = name.value_or(item->name());
+        if (nick == item->name() && groups == item->groups())
+            continue;
+        auto task = new JT_Roster(client->rootTask());
+        task->set(item->jid(), nick, groups);
+        task->go(true);
     }
 }

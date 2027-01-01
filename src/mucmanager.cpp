@@ -28,15 +28,23 @@
 
 #include "mucmanager.h"
 
-#include "psiaccount.h"
-#include "xmpp_client.h"
-#include "xmpp_task.h"
-#include "xmpp_xdata.h"
-#include "xmpp_xmlcommon.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_task.h"
+#include "iris/xmpp_xdata.h"
+#include "iris/xmpp_xmlcommon.h"
 
 #include <QObject>
+#include <utility>
 
 using namespace XMPP;
+
+namespace {
+bool isRecipientAffiliation(MUCItem::Affiliation affiliation)
+{
+    return affiliation == MUCItem::Member || affiliation == MUCItem::Admin
+        || affiliation == MUCItem::Owner;
+}
+} // namespace
 
 // -----------------------------------------------------------------------------
 
@@ -76,10 +84,23 @@ public:
 
         if (x.attribute("type") == "result") {
             QDomElement q = queryTag(x);
+            // An empty list is valid, but a missing or unrelated query is not.
+            // A set acknowledgement, unlike a get result, may have no payload.
+            if (affiliation_ != MUCItem::UnknownAffiliation
+                && q.namespaceURI() != QLatin1String("http://jabber.org/protocol/muc#admin")) {
+                setError(0, tr("Invalid MUC affiliation response"));
+                return true;
+            }
             for (QDomNode n = q.firstChild(); !n.isNull(); n = n.nextSibling()) {
                 QDomElement e = n.toElement();
                 if (!e.isNull() && e.tagName() == "item") {
-                    items_ += MUCItem(e);
+                    MUCItem item(e);
+                    if (affiliation_ != MUCItem::UnknownAffiliation
+                        && (e.namespaceURI() != q.namespaceURI() || item.affiliation() != affiliation_)) {
+                        setError(0, tr("Unexpected affiliation in MUC response"));
+                        return true;
+                    }
+                    items_ += item;
                 }
             }
             setSuccess();
@@ -95,11 +116,13 @@ public:
 
     MUCItem::Affiliation affiliation() const { return affiliation_; }
 
+    bool sharedWithUi = false;
+
 private:
     QDomElement          iq_;
     Jid                  room_;
     MUCManager::Action   action_;
-    MUCItem::Affiliation affiliation_;
+    MUCItem::Affiliation affiliation_ = MUCItem::UnknownAffiliation;
     QList<MUCItem>       items_;
 };
 
@@ -196,7 +219,64 @@ private:
 
 // -----------------------------------------------------------------------------
 
-MUCManager::MUCManager(PsiAccount *account, const Jid &room) : account_(account), room_(room) { }
+MUCManager::MUCManager(Client *client, const Jid &room) : client_(client), room_(room) { }
+
+MUCManager::~MUCManager() { cancelMemberQueries(false); }
+
+// Ordinary rooms have no additional presence handler and no member cache.
+// Only methods requiring member discovery activate the extra signal connections.
+void MUCManager::setMemberDiscoveryEnabled(bool enabled)
+{
+    if (membershipDiscoveryEnabled_ == enabled)
+        return;
+
+    if (!enabled) {
+        membershipDiscoveryEnabled_ = false;
+        disconnect(membershipJoinedConnection_);
+        disconnect(membershipLeftConnection_);
+        disconnect(membershipDisconnectedConnection_);
+        disconnect(membershipPresenceConnection_);
+        invalidateMemberCache();
+        return;
+    }
+
+    membershipDiscoveryEnabled_ = true;
+    membershipJoinedConnection_ = connect(client(), &Client::groupChatJoined, this, [this](const Jid &joined) {
+        if (joined.bare() == room_.bare())
+            invalidateMemberCache();
+    });
+    membershipLeftConnection_ = connect(client(), &Client::groupChatLeft, this, [this](const Jid &left) {
+        if (left.bare() == room_.bare())
+            invalidateMemberCache();
+    });
+    membershipDisconnectedConnection_ =
+        connect(client(), &Client::disconnected, this, &MUCManager::invalidateMemberCache);
+    membershipPresenceConnection_ =
+        connect(client(), &Client::groupChatPresence, this, [this](const Jid &occupant, const Status &status) {
+            if (occupant.bare() != room_.bare())
+                return;
+            const bool refreshing = !membershipInFlight_.isEmpty();
+            if (!refreshing && membershipAffiliations_.isEmpty())
+                return;
+            const auto &codes = status.getMUCStatuses();
+            if (codes.contains(301) || codes.contains(321) || codes.contains(322)) {
+                invalidateMemberCache();
+                return;
+            }
+            if (!status.hasMUCItem())
+                return;
+            const Jid real = status.mucItem().jid();
+            if (!real.isValid() || real.node().isEmpty())
+                return;
+            const auto known = membershipAffiliations_.constFind(real.bare());
+            const auto previous = known == membershipAffiliations_.cend() ? MUCItem::NoAffiliation
+                                                                          : MUCItem::Affiliation(known.value());
+            const auto current = status.mucItem().affiliation();
+            if (current != MUCItem::UnknownAffiliation && previous != current
+                && (isRecipientAffiliation(previous) || isRecipientAffiliation(current)))
+                invalidateMemberCache();
+        });
+}
 
 const Jid &MUCManager::room() const { return room_; }
 
@@ -227,9 +307,7 @@ void MUCManager::destroy(const QString &reason, const Jid &venue)
     t->go(true);
 }
 
-XMPP::Client *MUCManager::client() const { return account_->client(); }
-
-PsiAccount *MUCManager::account() const { return account_; }
+XMPP::Client *MUCManager::client() const { return client_; }
 
 void MUCManager::setItems(const QList<MUCItem> &items)
 {
@@ -241,10 +319,152 @@ void MUCManager::setItems(const QList<MUCItem> &items)
 
 void MUCManager::getItemsByAffiliation(MUCItem::Affiliation affiliation)
 {
-    MUCItemsTask *t = new MUCItemsTask(room_, client()->rootTask());
-    connect(t, SIGNAL(finished()), SLOT(getItemsByAffiliation_finished()));
-    t->getByAffiliation(affiliation);
-    t->go(true);
+    // An administrative consumer may share an outstanding encryption query.
+    if (auto *task = membershipInFlight_.value(int(affiliation)).data()) {
+        task->sharedWithUi = true;
+        connect(task, &Task::finished, this, &MUCManager::getItemsByAffiliation_finished, Qt::UniqueConnection);
+        return;
+    }
+
+    auto *task = new MUCItemsTask(room_, client()->rootTask());
+    connect(task, &Task::finished, this, &MUCManager::getItemsByAffiliation_finished);
+    task->getByAffiliation(affiliation);
+    task->go(true);
+}
+
+void MUCManager::requestMemberJids(QObject *receiver, MembersCallback completion)
+{
+    if (!receiver || !completion)
+        return;
+    if (!membershipDiscoveryEnabled_ || !client()->hasStream()) {
+        completion(false, {}, tr("Room membership discovery is unavailable"));
+        return;
+    }
+
+    membershipRequests_.append({ QPointer<QObject>(receiver), std::move(completion) });
+    // XEP-0045 does not guarantee offline affiliation notifications.
+    // Share only outstanding queries, never a completed recipient snapshot.
+    if (!membershipInFlight_.isEmpty())
+        return;
+
+    // Register all three tasks before sending any IQ. Even a synchronous
+    // result cannot finish the batch before its other tasks are registered.
+    QList<QPointer<MUCItemsTask>> tasks;
+    for (auto affiliation : { MUCItem::Member, MUCItem::Admin, MUCItem::Owner }) {
+        auto *task = new MUCItemsTask(room_, client()->rootTask());
+        membershipInFlight_.insert(int(affiliation), task);
+        connect(task, &Task::finished, this, &MUCManager::memberAffiliationFinished);
+        task->getByAffiliation(affiliation);
+        tasks.append(task);
+    }
+
+    QPointer<MUCManager> guard(this);
+    for (const auto &task : std::as_const(tasks)) {
+        if (!task)
+            continue;
+        // A synchronous callback may cancel the remaining unsent tasks.
+        // A shared administrative consumer still needs its request.
+        if (!task->sharedWithUi && membershipInFlight_.value(int(task->affiliation())) != task)
+            continue;
+        if (!client()->hasStream()) {
+            completeMemberRequests(tr("Room membership discovery is unavailable"), true);
+            return;
+        }
+        task->go(true);
+        if (!guard)
+            return;
+    }
+}
+
+void MUCManager::memberAffiliationFinished()
+{
+    auto *task = static_cast<MUCItemsTask *>(sender());
+    const int affiliation = int(task->affiliation());
+    membershipInFlight_.remove(affiliation);
+    if (!task->success()) {
+        completeMemberRequests(task->statusString().isEmpty()
+                                   ? tr("Could not retrieve the MUC membership list") : task->statusString());
+        return;
+    }
+
+    for (const auto &item : task->items()) {
+        const Jid real = item.jid();
+        if (!real.isValid() || real.node().isEmpty() || real.bare().isEmpty()) {
+            completeMemberRequests(tr("A MUC affiliation entry has no real JID"));
+            return;
+        }
+        const auto previous = pendingAffiliations_.constFind(real.bare());
+        if (previous != pendingAffiliations_.cend() && previous.value() != affiliation) {
+            completeMemberRequests(tr("Conflicting MUC affiliations for %1").arg(real.bare()));
+            return;
+        }
+        pendingAffiliations_.insert(real.bare(), affiliation);
+    }
+    if (membershipInFlight_.isEmpty())
+        completeMemberRequests();
+}
+
+void MUCManager::cancelMemberQueries(bool keepUi)
+{
+    const auto tasks = std::exchange(membershipInFlight_, {});
+    for (const auto &task : tasks) {
+        if (!task)
+            continue;
+        disconnect(task.data(), &Task::finished, this, &MUCManager::memberAffiliationFinished);
+        if (!keepUi || !task->sharedWithUi)
+            task->safeDelete();
+    }
+    pendingAffiliations_.clear();
+}
+
+void MUCManager::completeMemberRequests(const QString &error, bool invalidate)
+{
+    const bool success = error.isEmpty();
+    QList<Jid> recipients;
+    bool changed = invalidate;
+    if (success) {
+        changed = !membershipAffiliations_.isEmpty() && membershipAffiliations_ != pendingAffiliations_;
+        membershipAffiliations_ = std::exchange(pendingAffiliations_, {});
+        auto sorted = membershipAffiliations_.keys();
+        sorted.sort();
+        recipients.reserve(sorted.size());
+        for (const auto &jid : std::as_const(sorted))
+            recipients.append(Jid(jid));
+    } else {
+        cancelMemberQueries();
+        if (invalidate)
+            membershipAffiliations_.clear();
+    }
+
+    // This revision protects callback delivery only, not the lifetime of IQ
+    // tasks. A callback can invalidate the snapshot while other callbacks run.
+    if (changed || !success)
+        ++membershipRevision_;
+    const auto revision = membershipRevision_;
+    auto requests = std::exchange(membershipRequests_, {});
+    QPointer<MUCManager> guard(this);
+    if (changed)
+        emit memberSnapshotInvalidated();
+    if (!guard)
+        return;
+    for (auto &request : requests) {
+        if (request.receiver) {
+            if (success && revision != membershipRevision_)
+                request.completion(false, {}, tr("The MUC membership snapshot is no longer valid"));
+            else
+                request.completion(success, recipients, error);
+        }
+        if (!guard)
+            return;
+    }
+}
+
+void MUCManager::invalidateMemberCache()
+{
+    if (!membershipDiscoveryEnabled_ && membershipRequests_.isEmpty() && membershipInFlight_.isEmpty()
+        && membershipAffiliations_.isEmpty())
+        return;
+    completeMemberRequests(tr("The MUC membership snapshot is no longer valid"), true);
 }
 
 void MUCManager::kick(const QString &nick, const QString &reason) { setRole(nick, MUCItem::NoRole, reason, Kick); }
@@ -488,7 +708,10 @@ void MUCManager::setConfiguration_finished()
 {
     MUCConfigurationTask *t = static_cast<MUCConfigurationTask *>(sender());
     if (t->success()) {
-        emit setConfiguration_success();
+        QPointer<MUCManager> guard(this);
+        invalidateMemberCache(); // Room policy or membership may have changed.
+        if (guard)
+            emit setConfiguration_success();
     } else {
         emit setConfiguration_error(t->statusCode(), t->statusString());
     }
@@ -498,7 +721,16 @@ void MUCManager::action_finished()
 {
     MUCItemsTask *t = static_cast<MUCItemsTask *>(sender());
     if (t->success()) {
-        emit action_success(t->action());
+        const Action action = t->action();
+        if (action == GrantMember || action == RevokeMember || action == GrantAdmin
+            || action == RevokeAdmin || action == GrantOwner || action == RevokeOwner
+            || action == SetAffiliation || action == Ban) {
+            QPointer<MUCManager> guard(this);
+            invalidateMemberCache();
+            if (!guard)
+                return;
+        }
+        emit action_success(action);
     } else {
         QString text;
         Action  action = t->action();
@@ -538,19 +770,21 @@ void MUCManager::action_finished()
 
 void MUCManager::getItemsByAffiliation_finished()
 {
-    MUCItemsTask *t = static_cast<MUCItemsTask *>(sender());
-    if (t->success()) {
-        emit getItemsByAffiliation_success(t->affiliation(), t->items());
-    } else {
-        emit getItemsByAffiliation_error(t->affiliation(), t->statusCode(), t->statusString());
-    }
+    auto *task = static_cast<MUCItemsTask *>(sender());
+    if (task->success())
+        emit getItemsByAffiliation_success(task->affiliation(), task->items());
+    else
+        emit getItemsByAffiliation_error(task->affiliation(), task->statusCode(), task->statusString());
 }
 
 void MUCManager::setItems_finished()
 {
     MUCItemsTask *t = static_cast<MUCItemsTask *>(sender());
     if (t->success()) {
-        emit setItems_success();
+        QPointer<MUCManager> guard(this);
+        invalidateMemberCache();
+        if (guard)
+            emit setItems_success();
     } else {
         emit setItems_error(t->statusCode(), t->statusString());
     }

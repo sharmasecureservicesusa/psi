@@ -23,12 +23,17 @@
  *
  */
 
+#include "contactsettings.h"
+#include "historyhints.h"
 #include "psiaccount.h"
-
-#include "../iris/src/xmpp/xmpp-core/protocol.h"
 #include "Certificates/CertificateDisplayDialog.h"
-#include "Certificates/CertificateErrorDialog.h"
 #include "Certificates/CertificateHelpers.h"
+#include "accountclientidentity.h"
+#include "accountconnectionguard.h"
+#include "accountincomingmessage.h"
+#include "accountoutgoingmessage.h"
+#include "selfchatecho.h"
+#include "historymessageextras.h"
 #include "accountmanagedlg.h"
 #include "accountmodifydlg.h"
 #include "activity.h"
@@ -42,11 +47,11 @@
 #include "avatars.h"
 #include "avcall/avcall.h"
 #include "avcall/calldlg.h"
+#include "avcall/callringer.h"
 #include "avcall/mediadevicewatcher.h"
 #include "bobfilecache.h"
 #include "bookmarkmanagedlg.h"
 #include "bookmarkmanager.h"
-#include "bsocket.h"
 #include "captchadlg.h"
 #include "changepwdlg.h"
 #include "chatdlg.h"
@@ -58,27 +63,32 @@
 #include "filesharingmanager.h"
 #include "fileutil.h"
 #include "geolocationdlg.h"
+#include "iris/bsocket.h"
+#include "iris/xmpp-im/xmpp_vcard4.h"
+#include "options/optionsdlg.h"
+#include "psithememanager.h"
+#include "serverless.h"
+#include <iris/xmpp_linklocalservice.h>
 #ifdef GOOGLE_FT
 #include "googleftmanager.h"
 #endif
 #include "gpgtransaction.h"
 #include "historydlg.h"
 #include "httpauthmanager.h"
-#include "httpfileupload.h"
-#include "iconwidget.h"
 #include "infodlg.h"
+#include "iris/httpfileupload.h"
 #include "irisprotocol/iris_discoinfoquerier.h"
 #include "jidutil.h"
 #ifdef HAVE_JINGLE
 #include "jinglevoicecaller.h"
 #endif
-#include "jingle-session.h"
+#include "iris/jingle-session.h"
+#include "messagefileshares.h"
 #include "mood.h"
 #include "mooddlg.h"
 #include "networkaccessmanager.h"
 #include "passdialog.h"
-#include "pepmanager.h"
-//#include "physicallocation.h"
+// #include "physicallocation.h"
 #ifdef PSI_PLUGINS
 #include "pluginmanager.h"
 #endif
@@ -88,18 +98,29 @@
 #include "psicon.h"
 #include "psicontact.h"
 #include "psicontactlist.h"
+#include "psidisplayedsync.h"
+#include "psiencryptioncontroller.h"
 #include "psievent.h"
 #include "psiiconset.h"
-#include "psimedia/psimedia.h"
 #include "psioptions.h"
 #include "psiprivacymanager.h"
-#include "psiselfcontact.h"
 #include "qwextend.h"
-//#include "qssl.h"
+// #include "qssl.h"
+#include "iris/s5b.h"
+#include "iris/xmpp_caps.h"
+#include "iris/xmpp_captcha.h"
+#include "iris/xmpp_carbons.h"
+#include "iris/xmpp_encryption.h"
+#include "iris/xmpp_pubsub.h"
+#include "iris/xmpp_stanza.h"
+#include "iris/xmpp_stream.h"
+#include "iris/xmpp_forwarding.h"
+#include "iris/xmpp_serverinfomanager.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "rc.h"
 #include "registrationdlg.h"
 #include "rosteritemexchangetask.h"
-#include "s5b.h"
 #include "searchdlg.h"
 #include "statusdlg.h"
 #include "systeminfo.h"
@@ -108,58 +129,72 @@
 #include "textutil.h"
 #include "translationmanager.h"
 #include "tune.h"
+#include "tunecontrollermanager.h"
 #include "userlist.h"
+#include "ownavatarpresence.h"
 #include "vcardfactory.h"
+#include "iris/xmpp_vcard.h"
 #include "voicecalldlg.h"
 #include "voicecaller.h"
 #include "xmlconsole.h"
-#include "xmpp_caps.h"
-#include "xmpp_captcha.h"
-#include "xmpp_serverinfomanager.h"
-#include "xmpp_tasks.h"
-#include "xmpp_xmlcommon.h"
 #ifdef FILETRANSFER
 #include "filetransdlg.h"
-#include "filetransfer.h"
-#include "jingle-ft.h"
-#include "jingle-s5b.h"
+#include "iris/filetransfer.h"
+#include "iris/jingle-ft.h"
+#include "iris/jingle-ice.h"
+#include "iris/jingle-s5b.h"
 #endif
 #ifdef GROUPCHAT
 #include "groupchatdlg.h"
 #include "mucjoindlg.h"
+#include "mucjoinhistory.h"
 #endif
 #ifdef HAVE_PGPUTIL
 #include "multifiletransferdlg.h"
 #include "pgputil.h"
 #endif
 #ifdef WHITEBOARDING
-#include "sxe/sxemanager.h"
 #include "whiteboarding/wbmanager.h"
+
+#include <iris/xmpp-im/jingle-sxe.h>
 #endif
 
 #include <QApplication>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QHash>
 #include <QHostInfo>
 #include <QIcon>
 #include <QInputDialog>
 #include <QLayout>
 #include <QList>
+#include <QElapsedTimer>
+#include <QLoggingCategory>
+#include "mucmetadatalog.h"
 #include <QMap>
 #include <QMessageBox>
+#include <QNetworkProxy>
 #include <QObject>
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
 #include <QQueue>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QUrl>
 #include <QtCrypto>
 #include <qca.h>
 #ifdef HAVE_KEYCHAIN
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 #include <qt5keychain/keychain.h>
+#else
+#include <qt6keychain/keychain.h>
 #endif
+#endif
+
+#include <optional>
+#include <utility>
 
 /*#ifdef Q_OS_WIN
 #    include <windows.h>
@@ -170,6 +205,10 @@ typedef int socklen_t;
 #endif*/
 
 using namespace XMPP;
+
+Q_LOGGING_CATEGORY(serverlessLifecycleLog, "psi.serverless.lifecycle", QtWarningMsg)
+Q_LOGGING_CATEGORY(chatSendTiming, "psi.chat.send.timing", QtWarningMsg)
+Q_LOGGING_CATEGORY(rttDeliveryLog, "psi.rtt.delivery", QtWarningMsg)
 
 static AdvancedConnector::Proxy convert_proxy(const UserAccount &acc, const Jid &jid)
 {
@@ -215,6 +254,50 @@ static AdvancedConnector::Proxy convert_proxy(const UserAccount &acc, const Jid 
 struct GCContact {
     Jid    jid;
     Status status;
+    QString messageVisit;
+    // One small cache per existing MUC occupant, not an account-wide JID map.
+    QHash<QString, QPointer<EncryptedSession>> encryptionSessions;
+
+    ~GCContact() { closeEncryptionSessions(); }
+
+    void closeEncryptionSessions()
+    {
+        auto sessions = std::move(encryptionSessions);
+        encryptionSessions.clear();
+        for (auto session : std::as_const(sessions))
+            if (session)
+                session->close();
+    }
+
+    void updateStatus(const Status &next)
+    {
+        const Jid previous = status.hasMUCItem() ? status.mucItem().jid() : Jid();
+        const Jid current  = next.hasMUCItem() ? next.mucItem().jid() : Jid();
+        if (!next.isAvailable() || (previous.isValid() && previous.bare() != current.bare())) {
+            messageVisit.clear();
+            closeEncryptionSessions();
+        }
+        status = next;
+    }
+
+    EncryptedSession *encryptionSession(EncryptionManager *registry, const QString &methodId,
+                                        Client::EncryptionSessionPurpose purpose)
+    {
+        if (!registry || !status.isAvailable())
+            return nullptr;
+        const auto key     = methodId + QLatin1Char('\n') + QString::number(int(purpose));
+        auto      *session = encryptionSessions.value(key).data();
+        if (session && !session->isClosing())
+            return session;
+        EncryptionContext context;
+        context.recipients = { jid };
+        session            = registry->startSession(methodId, EncryptionMethod::XmppStanza, context);
+        if (session)
+            encryptionSessions.insert(key, session);
+        else
+            encryptionSessions.remove(key);
+        return session;
+    }
 };
 
 //----------------------------------------------------------------------------
@@ -243,12 +326,6 @@ BlockTransportPopup::BlockTransportPopup(QObject *parent, const Jid &_j) : QObje
 {
     j           = _j;
     userCounter = 0;
-
-    // Hack for ICQ SMS
-    if (j.domain().left(3) == "icq") {
-        new BlockTransportPopup(parent, "sms." + j.domain());                               // sms.icq.host.com
-        new BlockTransportPopup(parent, "sms" + j.domain().right(j.domain().length() - 3)); // sms.host.com
-    }
 
     QTimer::singleShot(15000, this, SLOT(timeout()));
 }
@@ -284,7 +361,7 @@ bool BlockTransportPopupList::find(const Jid &j, bool online)
         return false;
 
     QList<BlockTransportPopup *> list = findChildren<BlockTransportPopup *>();
-    for (BlockTransportPopup *btp : list) {
+    for (BlockTransportPopup *btp : std::as_const(list)) {
         if (j.domain() == btp->jid().domain()) {
             if (online)
                 btp->userCounter++;
@@ -363,16 +440,50 @@ static QList<ReconnectData> reconnectData()
 class PsiAccount::Private : public Alertable {
     Q_OBJECT
 public:
+    SelfChatEcho selfChatEcho;
+
+    void noteSelfChatDelivery(const Jid &peer, const QString &id, SelfChatEcho::Event event)
+    {
+        if (!selfChatEcho.confirm(id, event))
+            return;
+
+        projectDelivery(peer, id);
+    }
+
+    void projectDelivery(const Jid &peer, const QString &id)
+    {
+        if (id.isEmpty())
+            return;
+        // Project the echo as a local delivery receipt. Never send it back
+        // over XMPP or treat it as an archive ID or a displayed marker.
+        Message receipt(client->jid());
+        receipt.setFrom(peer);
+        receipt.setType(Message::Type::Chat);
+        receipt.setTimeStamp(QDateTime::currentDateTime());
+        receipt.setMessageReceipt(ReceiptReceived);
+        receipt.setMessageReceiptId(id);
+        MessageEvent::Ptr stored(new MessageEvent(receipt, account));
+        stored->setOriginLocal(false);
+        account->logEvent(peer, stored, EDB::Contact);
+
+        const auto update = MessageView::receiptMessage(id);
+        for (auto *chat : account->findChatDialogs(peer, false))
+            chat->dispatchMessage(update);
+    }
+
     Private(PsiAccount *parent) : Alertable(parent), account(parent), xmlRingbuf(1000)
     {
+        reconnectDelayTimer_ = new QTimer(this);
+        reconnectDelayTimer_->setSingleShot(true);
+        connect(reconnectDelayTimer_, &QTimer::timeout, account, &PsiAccount::reconnect);
+
         reconnectTimeoutTimer_ = new QTimer(this);
         reconnectTimeoutTimer_->setSingleShot(true);
-        connect(reconnectTimeoutTimer_, SIGNAL(timeout()), SLOT(reconnectTimerTimeout()));
 
         updateOnlineContactsCountTimer_ = new QTimer(this);
         updateOnlineContactsCountTimer_->setInterval(500);
         updateOnlineContactsCountTimer_->setSingleShot(true);
-        connect(updateOnlineContactsCountTimer_, SIGNAL(timeout()), SLOT(updateOnlineContactsCountTimeout()));
+        connect(updateOnlineContactsCountTimer_, &QTimer::timeout, this, &Private::updateOnlineContactsCountTimeout);
 
         logoutTimer = new QTimer(this);
         logoutTimer->setInterval(1000);
@@ -383,54 +494,62 @@ public:
         });
     }
 
-    PsiContactList *         contactList = nullptr;
-    PsiContact *             selfContact = nullptr;
-    PsiCon *                 psi         = nullptr;
-    PsiAccount *             account     = nullptr;
-    Client *                 client      = nullptr;
-    QVariantMap              clientVersionInfo;
-    FileSharingDeviceOpener *fileSharingDeviceOpener = nullptr;
-    UserAccount              acc;
-    Jid                      jid, nextJid;
-    Status                   loginStatus;
-    QMetaObject::Connection  reconnectConnection;
-    bool                     loginWithPriority = false;
+    PsiContactList            *contactList = nullptr;
+    PsiContact                *selfContact = nullptr;
+    PsiCon                    *psi         = nullptr;
+    PsiAccount                *account     = nullptr;
+    Client                    *client      = nullptr;
+    QPointer<LinkLocalService> serverless;
+    std::optional<Status>      serverlessRestartStatus;
+    bool bookmarksMigrated = false;
+    bool contactOptionsMigrated = false;
+    ContactSettings           *contactSettings = nullptr;
+    PsiEncryptionController   *encryptionController = nullptr;
+    QVariantMap                clientVersionInfo;
+    FileSharingDeviceOpener   *fileSharingDeviceOpener = nullptr;
+    UserAccount                acc;
+    Jid                        jid, nextJid;
+    Status                     loginStatus;
+    QMetaObject::Connection    reconnectConnection;
+    quint64                    connectionGeneration = 0;
+    bool                       loginInProgress      = false;
+    bool                       loginWithPriority    = false;
     // bool reconnectingOnce;
-    bool                     nickFromVCard = false;
-    bool                     pepAvailable  = false;
-    bool                     vcardChecked  = false;
-    EventQueue *             eventQueue    = nullptr;
-    XmlConsole *             xmlConsole    = nullptr;
-    UserList                 userList;
-    UserListItem             self;
-    QString                  cur_pgpSecretKey;
-    QList<Message>           messageQueue;
-    BlockTransportPopupList *blockTransportPopupList = nullptr;
-    int                      userCounter             = 0;
-    PsiPrivacyManager *      privacyManager          = nullptr;
-    RosterItemExchangeTask * rosterItemExchangeTask  = nullptr;
-    QString                  currentConnectionError;
-    int                      currentConnectionErrorCondition = -1;
-    QTimer *                 updateOnlineContactsCountTimer_ = nullptr;
-    QTimer *                 logoutTimer                     = nullptr;
+    bool                          nickFromVCard = false;
+    bool                          pepAvailable  = false;
+    bool                          vcardChecked  = false;
+    EventQueue                   *eventQueue    = nullptr;
+    XmlConsole                   *xmlConsole    = nullptr;
+    UserList                      userList;
+    UserListItem                  self;
+    QString                       cur_pgpSecretKey;
+    QList<AccountIncomingMessage> messageQueue;
+    bool                          pgpDecryptPending = false;
+    BlockTransportPopupList      *blockTransportPopupList = nullptr;
+    int                           userCounter             = 0;
+    PsiPrivacyManager            *privacyManager          = nullptr;
+    RosterItemExchangeTask       *rosterItemExchangeTask  = nullptr;
+    QString                       currentConnectionError;
+    int                           currentConnectionErrorCondition = -1;
+    QTimer                       *updateOnlineContactsCountTimer_ = nullptr;
+    QTimer                       *logoutTimer                     = nullptr;
 
     // Tune
     Tune lastTune;
 
     // Ad-hoc commands
-    AHCServerManager *  ahcManager         = nullptr;
-    RCSetStatusServer * rcSetStatusServer  = nullptr;
+    AHCServerManager   *ahcManager         = nullptr;
+    RCSetStatusServer  *rcSetStatusServer  = nullptr;
     RCSetOptionsServer *rcSetOptionsServer = nullptr;
-    RCForwardServer *   rcForwardServer    = nullptr;
-    RCLeaveMucServer *  rcLeaveMucServer   = nullptr;
+    RCForwardServer    *rcForwardServer    = nullptr;
+    RCLeaveMucServer   *rcLeaveMucServer   = nullptr;
 
     // Avatars
-    AvatarFactory *avatarFactory = nullptr;
-    QByteArray     photoHash;
+    AvatarFactory     *avatarFactory = nullptr;
+    OwnAvatarPresence  ownAvatar;
 
     // Voice Call
-    VoiceCaller *voiceCaller = nullptr;
-
+    VoiceCaller   *voiceCaller   = nullptr;
     AvCallManager *avCallManager = nullptr;
 
     TabManager *tabManager = nullptr;
@@ -441,20 +560,19 @@ public:
 #endif
 
 #ifdef WHITEBOARDING
-    // SXE
-    SxeManager *sxeManager = nullptr;
     // Whiteboard
     WbManager *wbManager = nullptr;
 #endif
 
-    // PubSub
-    PEPManager *pepManager = nullptr;
+    PsiDisplayedSync *displayedSync = nullptr;
 
     // Bookmarks
     BookmarkManager *bookmarkManager = nullptr;
 
     // HttpAuth
     HttpAuthManager *httpAuthManager = nullptr;
+
+    QPointer<QNetworkAccessManager> httpUploadNAM;
 
     QList<GCContact *> gcbank;
     QStringList        groupchats;
@@ -534,10 +652,9 @@ private slots:
     PsiContact *addContact(const UserListItem &u)
     {
         Q_ASSERT(!findContact(u.jid()));
-        // PsiContactGroup* parent = groupsForUserListItem(u).first();
         PsiContact *contact = new PsiContact(u, account);
         contacts.append(contact);
-        connect(contact, SIGNAL(destroyed(PsiContact *)), SLOT(removeContact(PsiContact *)));
+        connect(contact, &PsiContact::destroyed, this, &Private::removeContact);
         emit account->addedContact(contact);
         return contact;
     }
@@ -569,7 +686,7 @@ public:
 
         for (PsiContact *contact : contacts) {
             const auto groups = contact->userListItem().groups();
-            for (QString group : groups)
+            for (const QString &group : groups)
                 if (!groupList.contains(group))
                     groupList.append(group);
         }
@@ -588,7 +705,7 @@ private slots:
     void updateOnlineContactsCountTimeout()
     {
         int newOnlineContactsCount = 0;
-        for (const PsiContact *c : contacts) {
+        for (const PsiContact *c : std::as_const(contacts)) {
             if ((c->isPrivate() || (c->inList() && c->status().type() != XMPP::Status::Offline)) && !c->isSelf()) {
                 ++newOnlineContactsCount;
             }
@@ -614,7 +731,7 @@ public:
         } else {
             PsiContact *contact = findContact(u.jid());
             if (!contact) {
-                contact = addContact(u);
+                addContact(u);
             } else {
                 contact->update(u);
             }
@@ -664,7 +781,33 @@ public:
     }
 
 public slots:
-    void queueChanged() { eventQueue->toFile(pathToProfileEvents()); }
+    void queueChanged()
+    {
+        eventQueue->toFile(pathToProfileEvents());
+        updateRinging();
+    }
+
+public:
+    // Incoming calls and whiteboard invitations ring while their events wait in the queue. An opened
+    // invitation rings in its call window until it is answered.
+    QList<QWeakPointer<PsiEvent>> ringingEvents;
+    QPointer<CallRinger>          incomingRinger;
+
+    void updateRinging()
+    {
+        ringingEvents.erase(std::remove_if(ringingEvents.begin(), ringingEvents.end(),
+                                           [this](const QWeakPointer<PsiEvent> &weak) {
+                                               const auto event = weak.toStrongRef();
+                                               return !event || !eventQueue->contains(event);
+                                           }),
+                            ringingEvents.end());
+        if (ringingEvents.isEmpty())
+            delete incomingRinger.data();
+        else if (!incomingRinger)
+            incomingRinger = new CallRinger(account, CallRinger::Incoming, true, this);
+    }
+
+public slots:
 
     void loadQueue()
     {
@@ -697,7 +840,7 @@ public slots:
     void finishLogout()
     {
         logoutTimer->stop();
-        account->cleanupStream();
+        account->cleanupStream(false);
         account->isDisconnecting = false;
         emit account->disconnected();
     }
@@ -719,9 +862,35 @@ public slots:
 
     void client_stanzaElementOutgoing(QDomElement &s)
     {
+        if (MucMetadata::log().isDebugEnabled() && s.tagName() == QLatin1String("iq")
+            && s.attribute(QStringLiteral("type")) == QLatin1String("get")) {
+            const Jid to(s.attribute(QStringLiteral("to")));
+            const auto child = s.firstChildElement();
+            const auto ns = child.namespaceURI().isEmpty() ? child.attribute(QStringLiteral("xmlns")) : child.namespaceURI();
+            if (!to.resource().isEmpty()) {
+                if (ns == QLatin1String("http://jabber.org/protocol/disco#info"))
+                    qCDebug(MucMetadata::log).noquote() << "MUC_METADATA_IQ disco" << to.full();
+                else if (ns == QLatin1String("vcard-temp"))
+                    qCDebug(MucMetadata::log).noquote() << "MUC_METADATA_IQ vcard" << to.full();
+            }
+        }
 #ifdef PSI_PLUGINS
         PluginManager::instance()->processOutgoingStanza(account, s);
 #endif
+        if (encryptionController)
+            encryptionController->appendPlaintextDiscovery(s);
+        if (!s.isNull() && s.tagName() == QLatin1String("message")) {
+            const auto type = s.attribute(QStringLiteral("type"));
+            if (type.isEmpty() || type == QLatin1String("normal") || type == QLatin1String("chat")) {
+                const Jid to(s.attribute(QStringLiteral("to")));
+                if (to.isValid() && contactSettings->history(to.bare()) == ContactSettings::History::Never
+                    && !account->isRoomPrivatePeer(to))
+                    HistoryHints::avoidArchiving(s);
+            }
+        }
+        // Record the final wire ID before the transport can return a copy.
+        if (SelfChatEcho::isDirectMessage(s))
+            selfChatEcho.remember(client->jid(), Jid(s.attribute(QStringLiteral("to"))), s.attribute(QStringLiteral("id")));
     }
 
     void pm_proxyRemoved(QString proxykey)
@@ -730,29 +899,28 @@ public slots:
             acc.proxyID = "";
     }
 
-    void vcardChanged(const Jid &j)
+    void updateOwnPhoto(quint64 revision, const QByteArray &photo)
     {
-        // our own vcard?
-        if (j.compare(jid, false)) {
-            const VCard vcard = VCardFactory::instance()->vcard(j);
-            if (vcard) {
-                vcardPhotoUpdate(vcard.photo());
-            }
-        }
+        if (account->isDisconnecting || !account->isConnected()
+            || client->serverInfoManager()->accountFeatures().hasAvatarConversion())
+            return;
+        if (ownAvatar.update(revision, photo) && account->presenceSent)
+            account->setStatusActual(loginStatus);
     }
 
-    void vcardPhotoUpdate(const QByteArray &photoData)
+    void fetchOwnPhoto()
     {
-        QByteArray newHash;
-        if (!photoData.isEmpty()) {
-            newHash = XMPP::Hash::from(XMPP::Hash::Sha1, photoData).data();
-        }
-        if (newHash != photoHash) {
-            photoHash = newHash;
-            if (account->presenceSent) {
-                account->setStatusDirect(loginStatus);
-            }
-        }
+        // XEP-0398 servers inject the hash even into directed MUC presence.
+        // An explicit empty photo would prevent that injection.
+        if (client->serverInfoManager()->accountFeatures().hasAvatarConversion() || ownAvatar.hash())
+            return;
+        auto *task = new JT_VCard(client->rootTask());
+        connect(task, &JT_VCard::finished, this, [this, task, revision = ownAvatar.revision()] {
+            if (task->success())
+                updateOwnPhoto(revision, task->vcard().photo());
+        });
+        task->get(jid.withResource({}));
+        task->go(true);
     }
 
 private:
@@ -811,17 +979,30 @@ public:
 
     void dialogRegister(QWidget *w, const Jid &jid)
     {
-        connect(w, SIGNAL(destroyed(QObject *)), SLOT(forceDialogUnregister(QObject *)));
-        item_dialog2 *i = new item_dialog2;
-        i->widget       = w;
-        i->jid          = jid;
-        dialogList.append(i);
+        item_dialog2 *i;
+        if (connect(w, &QWidget::destroyed, this, &Private::forceDialogUnregister, Qt::UniqueConnection)) {
+            i         = new item_dialog2;
+            i->widget = w;
+            dialogList.append(i);
+            // qDebug("registerd: %s for jid=%s", qPrintable(w->objectName()), qPrintable(jid.full()));
+        } else {
+            auto it = std::ranges::find_if(dialogList, [w](auto const &v) { return v->widget == w; });
+            if (it == dialogList.end()) {
+                qWarning("dialog registration inconsistency: %s jid=%s", qPrintable(w->objectName()),
+                         qPrintable(jid.full()));
+                return;
+            }
+            i = *it;
+            // qDebug("jid updated: %s for jid=%s", qPrintable(w->objectName()), qPrintable(jid.full()));
+        }
+        i->jid = jid;
     }
 
     void dialogUnregister(QWidget *w)
     {
-        for (item_dialog2 *i : dialogList) {
+        for (item_dialog2 *i : std::as_const(dialogList)) {
             if (i->widget == w) {
+                disconnect(w, &QWidget::destroyed, this, &Private::forceDialogUnregister);
                 dialogList.removeAll(i);
                 delete i;
                 return;
@@ -845,6 +1026,12 @@ private slots:
 public slots:
     void doModify()
     {
+        if (account->isServerless()) {
+            psi->doOptions();
+            if (auto *options = qobject_cast<OptionsDlg *>(psi->dialogFind("OptionsDlg")))
+                options->openTab(QStringLiteral("accounts/accounts-serverless"));
+            return;
+        }
         AccountModifyDlg *w = account->findDialog<AccountModifyDlg *>();
         if (!w) {
             w = new AccountModifyDlg(account, nullptr);
@@ -856,9 +1043,22 @@ public slots:
 
     void incoming_call()
     {
-        AvCall *         sess = avCallManager->takeIncoming();
+        AvCall          *sess = avCallManager->takeIncoming();
         AvCallEvent::Ptr ae(new AvCallEvent(sess->jid().full(), sess, account));
         ae->setTimeStamp(QDateTime::currentDateTime());
+
+        // A JMI retract or a carbon from another answering resource can arrive
+        // before the event is opened. Remove the stale event after the signal
+        // stack unwinds; dequeuing synchronously would destroy the AvCall while
+        // it is emitting cancelled().
+        const auto weakEvent = ae.toWeakRef();
+        connect(sess, &AvCall::cancelled, account, [account = account, weakEvent] {
+            QTimer::singleShot(0, account, [account, weakEvent] {
+                if (const auto event = weakEvent.toStrongRef())
+                    account->eventQueue()->dequeue(event);
+            });
+        });
+
         account->handleEvent(ae, IncomingStanza);
     }
 
@@ -889,33 +1089,6 @@ public:
         avCallManager->setStunRelayUdpService(stunHost, stunPort, acc.stunUser, acc.stunPass);
         avCallManager->setStunRelayTcpService(stunHost, stunPort, convert_proxy(acc, jid), acc.stunUser, acc.stunPass);
         avCallManager->setAllowIpExposure(!acc.onlyMyTurn);
-    }
-
-    bool isAlwaysVisibleContact(const Jid &jid) const { return acc.alwaysVisibleContacts.contains(jid.bare()); }
-
-    void setAlwaysVisibleContact(const Jid &jid, bool visible)
-    {
-        if (!visible) {
-            acc.alwaysVisibleContacts.removeAll(jid.bare());
-        } else if (!acc.alwaysVisibleContacts.contains(jid.bare())) {
-            acc.alwaysVisibleContacts.append(jid.bare());
-        }
-    }
-
-    void updateContacts()
-    {
-        QStringList jids;
-        for (PsiContact *pc : contacts) {
-            const Jid jid = pc->jid();
-            jids.append(jid.bare());
-            bool vis = isAlwaysVisibleContact(jid);
-            if (vis != pc->isAlwaysVisible())
-                pc->setAlwaysVisible(vis);
-        }
-        for (const QString &j : acc.alwaysVisibleContacts) {
-            if (!jids.contains(j))
-                acc.alwaysVisibleContacts.removeAll(j);
-        }
     }
 
 private:
@@ -966,7 +1139,7 @@ public slots:
         reconnectData_++;
         Q_ASSERT(::reconnectData().count());
         reconnectData_     = qMax(0, qMin(reconnectData_, ::reconnectData().count() - 1));
-        ReconnectData data = ::reconnectData()[reconnectData_];
+        ReconnectData data = ::reconnectData().at(reconnectData_);
 
         int delay = data.delay * 1000;
         reconnectTimeoutTimer_->stop();
@@ -975,14 +1148,20 @@ public slots:
 
         reconnectScheduledAt_ = QDateTime::currentDateTime();
         reconnectScheduledAt_ = reconnectScheduledAt_.addSecs(data.delay);
-        QTimer::singleShot(delay, account, SLOT(reconnect()));
-        emit account->stateChanged();
+        reconnectDelayTimer_->start(delay);
+        account->stateChanged();
     }
 
     void startReconnectTimeout()
     {
         reconnectScheduledAt_ = QDateTime();
         account->doReconnect  = false;
+        reconnectDelayTimer_->stop();
+        // A timeout must never tear down a newer stream.
+        QObject::disconnect(reconnectTimeoutConnection_);
+        const AccountConnectionGuard<ClientStream> guard(stream.data(), connectionGeneration);
+        reconnectTimeoutConnection_ = connect(reconnectTimeoutTimer_, &QTimer::timeout, this,
+                                              guard.callback(this, &Private::reconnectTimerTimeout));
         reconnectTimeoutTimer_->start();
     }
 
@@ -991,6 +1170,7 @@ public slots:
         reconnectScheduledAt_ = QDateTime();
         reconnectData_        = -1;
         account->doReconnect  = false;
+        reconnectDelayTimer_->stop();
         reconnectTimeoutTimer_->stop();
     }
 
@@ -1003,10 +1183,12 @@ private slots:
     }
 
 public:
-    QDateTime reconnectScheduledAt_;
-    QTimer *  reconnectTimeoutTimer_ = nullptr;
-    int       reconnectData_         = -1;
-    bool      reconnectInfrequently_ = false;
+    QDateTime               reconnectScheduledAt_;
+    QTimer                 *reconnectDelayTimer_   = nullptr;
+    QTimer                 *reconnectTimeoutTimer_ = nullptr;
+    QMetaObject::Connection reconnectTimeoutConnection_;
+    int                     reconnectData_         = -1;
+    bool                    reconnectInfrequently_ = false;
 };
 
 PsiAccount *PsiAccount::create(const UserAccount &acc, PsiContactList *parent, TabManager *tabManager)
@@ -1018,6 +1200,32 @@ PsiAccount *PsiAccount::create(const UserAccount &acc, PsiContactList *parent, T
 }
 
 void PsiAccount::init() { }
+
+static bool migrateLocalBookmarks(ContactSettings *settings, const UserAccount &acc)
+{
+    QHash<QString, QString> local;
+    QSet<QString> ignored;
+    bool valid = true;
+    for (const auto &entry : acc.localMucBookmarks) {
+        const Jid jid(entry);
+        if (!jid.isValid() || jid.bare().isEmpty()) {
+            valid = false;
+            continue;
+        }
+        if (!local.contains(jid.bare()) || local.value(jid.bare()).isEmpty())
+            local.insert(jid.bare(), jid.resource());
+    }
+    for (const auto &entry : acc.ignoreMucBookmarks) {
+        const Jid jid(entry);
+        if (!jid.isValid() || jid.bare().isEmpty() || !jid.resource().isEmpty() || jid.bare() != entry) {
+            valid = false;
+            continue;
+        }
+        ignored.insert(entry);
+    }
+    // Keep malformed source data in XML, even if the valid rows committed.
+    return settings->migrateBookmarks(local, ignored) && valid;
+}
 
 PsiAccount::PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManager *tabManager) : QObject(parent)
 {
@@ -1038,24 +1246,196 @@ PsiAccount::PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManage
     d->setManualStatus(Status(Status::Offline, "", 0));
 
     d->eventQueue = new EventQueue(this);
-    connect(d->eventQueue, SIGNAL(queueChanged()), SIGNAL(queueChanged()));
-    connect(d->eventQueue, SIGNAL(queueChanged()), d, SLOT(queueChanged()));
-    connect(d->eventQueue, SIGNAL(eventFromXml(PsiEvent::Ptr)), SLOT(eventFromXml(PsiEvent::Ptr)));
+    connect(d->eventQueue, &EventQueue::queueChanged, this, &PsiAccount::queueChanged);
+    connect(d->eventQueue, &EventQueue::queueChanged, d, &Private::queueChanged);
+    connect(d->eventQueue, &EventQueue::eventFromXml, this, &PsiAccount::eventFromXml);
     d->self = UserListItem(true);
     d->self.setSubscription(Subscription::Both);
 
     // we need to copy groupState, because later initialization will depend on that
     d->acc.groupState = acc.groupState;
+    d->acc.type       = acc.type;
 
     // create XMPP::Client
     d->client = new Client;
 
-    // Plugins
+    d->contactSettings = new ContactSettings(pathToProfile(activeProfile, ApplicationInfo::DataLocation), acc.id, this);
+    d->bookmarksMigrated = migrateLocalBookmarks(d->contactSettings, acc);
+    d->contactOptionsMigrated = d->contactSettings->migrateAccount(
+        acc.encryptionMethods, acc.alwaysVisibleContacts, acc.mucHistoryRooms, acc.pgpEnabledChats, acc.pgpDisabledChats);
+    d->encryptionController
+        = new PsiEncryptionController(this, d->client,
+                                      pathToProfile(activeProfile, ApplicationInfo::DataLocation), acc.id, this);
+    connect(d->encryptionController, &PsiEncryptionController::encryptionError, this,
+            [this](const Jid &peer, const QString &message) {
+                // Account diagnostics also reach Security settings. An absent
+                // peer never identifies a conversation, even with one chat open.
+                if (peer.isEmpty()) {
+                    qWarning().noquote() << "Account encryption warning:" << message;
+                    return;
+                }
+                if (auto *chat = findChatDialogEx(peer))
+                    chat->appendSysMsg(QStringLiteral("[Encryption] ") + message);
+            });
+    connect(d->client->encryptionManager(), &EncryptionManager::selfMessageDelivered, this,
+            [this](const Jid &from, const QString &id, const QString &origin) {
+                if (d->selfChatEcho.matches(from, {}, id)) {
+                    d->noteSelfChatDelivery(from, id, SelfChatEcho::Event::Received);
+                    return;
+                }
+                const auto key = SelfChatEcho::siblingKey(from, origin, id);
+                if (d->selfChatEcho.seen(key))
+                    d->projectDelivery(from, d->selfChatEcho.takeDelivery(key));
+                else
+                    d->selfChatEcho.noteEnvelope(key);
+            });
+    // Psi handles incoming encrypted stanzas. Historical MUC deliveries
+    // may lack a real sender JID; restore cached plaintext before checking
+    // the prerequisites for actual cryptographic decryption.
+    d->client->setIncomingEncryptedStanzaHandler([this](const QDomElement &stanza, const QString &methodId,
+                                                        const EncryptionContext         &context,
+                                                        Client::EncryptionSessionPurpose purpose) -> EncryptionJob * {
+        const Jid from(stanza.attribute(QStringLiteral("from")));
+        const Jid to(stanza.attribute(QStringLiteral("to")));
+        const Jid peer
+            = purpose == Client::EncryptionSessionPurpose::Carbon && from.bare() == d->client->jid().bare() ? to : from;
+        if (!peer.isValid())
+            return nullptr;
+        const bool groupchat = purpose == Client::EncryptionSessionPurpose::Groupchat;
+        // A received carbon has the same sender route as a direct delivery.
+        // A sent carbon still has our own original sender address.
+        auto operation = context;
+        if ((purpose == Client::EncryptionSessionPurpose::Message || purpose == Client::EncryptionSessionPurpose::Carbon)
+            && from == peer && stanza.attribute(QStringLiteral("type")) == QStringLiteral("chat")
+            && !d->encryptionController->prepareMessageRoute(methodId, from, operation).isValid()) {
+            auto *job = new EncryptionJob(d->client);
+            job->fail(EncryptionJob::Error::AuthenticationFailed, tr("No verified real JID for this room participant."));
+            return job;
+        }
+        const bool replay = groupchat && context.isArchiveReplay();
+        const auto decrypt = [this, stanza, methodId, peer, context = operation, groupchat, replay]() -> EncryptionJob * {
+            if (!replay) {
+                if (auto *session = encryptionSession(methodId, peer, groupchat))
+                    return session->decrypt(stanza, context);
+            }
+
+            // Historical senders need not still occupy the room. Use an
+            // operation-scoped session without creating a provisional contact.
+            if (!replay && (groupchat || peer.node().isEmpty() || d->groupchats.contains(peer.bare())))
+                return nullptr;
+            auto *registry = d->client->encryptionManager();
+            if (!registry)
+                return nullptr;
+            const auto *method = registry->method(methodId);
+            if (replay && method && method->groupchatRequirements().testFlag(EncryptionMethod::NonAnonymous)) {
+                const Jid sender(context.options.value(QStringLiteral("mucRealSender")).toString());
+                if (!sender.isValid() || sender.node().isEmpty() || !sender.resource().isEmpty()) {
+                    auto *job = new EncryptionJob(registry);
+                    job->fail(EncryptionJob::Error::AuthenticationFailed,
+                              tr("No authenticated real JID for historical MUC sender %1").arg(peer.full()));
+                    return job;
+                }
+            }
+            EncryptionContext base;
+            base.recipients = { replay ? Jid(peer.bare()) : peer };
+            auto *session = registry->startSession(methodId, EncryptionMethod::XmppStanza, base);
+            if (!session)
+                return nullptr;
+            auto *job = session->decrypt(stanza, context);
+            connect(job, &QObject::destroyed, session, &EncryptedSession::close);
+            if (job->isFinished())
+                session->close();
+            else
+                connect(job, &EncryptionJob::finished, session, &EncryptedSession::close);
+            return job;
+        };
+        if (!replay || !edb() || !(edb()->features() & EDB::ArchiveCache))
+            return decrypt();
+
+        Message envelope;
+        if (!envelope.fromStanza(Stanza::fromXml(stanza)))
+            return decrypt();
+        const Jid room(peer.bare());
+        const auto uid = envelope.stanzaId(room).id;
+        if (uid.isEmpty() || !envelope.timeStamp().isValid())
+            return decrypt();
+
+        // The same room-assigned ID is used by the MAM archive and join
+        // history. Consult the authenticated local projection before touching
+        // the ratchet. The job's lifetime also cancels the database callback.
+        auto *result = new EncryptionJob(d->client->encryptionManager());
+        const HistoryArchive::Key key { id(), room.bare(), room.bare(), true };
+        edb()->requestArchivedEvent(key, uid, envelope.timeStamp(), result,
+            [this, result, envelope, stanza, methodId, peer, room, uid, decrypt](EDBItemPtr item, bool ok) {
+                if (!ok) {
+                    result->fail(EncryptionJob::Error::StorageError, tr("Could not read cached room message"));
+                    return;
+                }
+                if (item && item->event() && item->event()->type() == PsiEvent::Message) {
+                    auto cached = item->event().staticCast<MessageEvent>()->message().displayMessage();
+                    if (cached.wasEncrypted() && cached.decryptionFailure() == Message::DecryptionFailure::None
+                        && cached.from().compare(peer)
+                        && cached.stanzaId(room).id == uid && cached.id() == envelope.id()
+                        && d->client->hasStream()) {
+                        cached.setTo(envelope.to());
+                        auto plaintext = cached.toStanza(&d->client->stream()).element();
+                        plaintext.setAttribute(QStringLiteral("from"), peer.full());
+                        plaintext.setAttribute(QStringLiteral("to"), envelope.to().full());
+                        plaintext.setAttribute(QStringLiteral("id"), envelope.id());
+                        // Preserve the server's historical timestamp and EME
+                        // marker, not any synthesized timestamp on the SQL row.
+                        for (const auto &name : { QStringLiteral("delay"), QStringLiteral("encryption"),
+                                                  QStringLiteral("stanza-id") }) {
+                            for (auto child = plaintext.firstChildElement(name); !child.isNull();
+                                 child = plaintext.firstChildElement(name))
+                                plaintext.removeChild(child);
+                            for (auto child = stanza.firstChildElement(name); !child.isNull();
+                                 child = child.nextSiblingElement(name))
+                                plaintext.appendChild(plaintext.ownerDocument().importNode(child, true));
+                        }
+                        EncryptionMetadata metadata;
+                        metadata.methodId = methodId;
+                        metadata.protocolOnly = item->protocolOnly();
+                        metadata.details.insert(QStringLiteral("archiveReplay"), true);
+                        result->complete(plaintext, metadata);
+                        return;
+                    }
+                }
+                auto *job = decrypt();
+                if (!job) {
+                    result->fail(EncryptionJob::Error::NoSession, tr("Cannot create a room history decryption session"));
+                    return;
+                }
+                const auto finish = [job, result] {
+                    if (job->success())
+                        result->complete(job->stanza(), job->metadata());
+                    else
+                        result->fail(job->error(), job->errorString(), job->metadata());
+                    job->deleteLater();
+                };
+                if (job->isFinished())
+                    finish();
+                else {
+                    connect(result, &QObject::destroyed, job, &QObject::deleteLater);
+                    connect(job, &EncryptionJob::finished, result, finish);
+                }
+            });
+        return result;
+    });
+
+    connect(d->client, &Client::disconnected, this, [this]() {
+        if (d->selfContact)
+            d->selfContact->closeEncryptionSessions();
+        for (auto *contact : std::as_const(d->contacts))
+            contact->closeEncryptionSessions();
+        for (auto *occupant : std::as_const(d->gcbank))
+            occupant->closeEncryptionSessions();
+    });
+    // Plugins may register additional encryption methods through the Psi plugin API.
 #ifdef PSI_PLUGINS
     PluginManager::instance()->addAccount(this, d->client);
 #endif
-    d->client->bobManager()->setCache(BoBFileCache::instance()); // xep-0231
-    d->client->setEncryptionHandler(this);
+    d->client->bobManager()->setCache(new BoBFileCache(acc.id, this)); // xep-0231
 
     DiscoItem::Identity identity;
     identity.category = "client";
@@ -1065,7 +1445,8 @@ PsiAccount::PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManage
     updateFeatures();
 
     // another hack. We rather should have PsiMedia single instance as a member of PsiCon
-    connect(MediaDeviceWatcher::instance(), &MediaDeviceWatcher::availibityChanged, this, &PsiAccount::updateFeatures);
+    connect(MediaDeviceWatcher::instance(), &MediaDeviceWatcher::capabilitiesChanged, this,
+            &PsiAccount::updateFeatures);
 
 #ifdef FILETRANSFER
     d->client->setFileTransferEnabled(true);
@@ -1080,36 +1461,26 @@ PsiAccount::PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManage
     // connect(d->client, SIGNAL(closeFinished()), SLOT(client_closeFinished()));
     // connect(d->client, SIGNAL(authFinished(bool, int, const QString &)), SLOT(client_authFinished(bool, int, const
     // QString &)));
-    connect(d->client, SIGNAL(rosterRequestFinished(bool, int, const QString &)),
-            SLOT(client_rosterRequestFinished(bool, int, const QString &)));
-    connect(d->client, SIGNAL(rosterItemAdded(const RosterItem &)), SLOT(client_rosterItemAdded(const RosterItem &)));
-    connect(d->client, SIGNAL(rosterItemAdded(const RosterItem &)), SLOT(client_rosterItemUpdated(const RosterItem &)));
-    connect(d->client, SIGNAL(rosterItemUpdated(const RosterItem &)),
-            SLOT(client_rosterItemUpdated(const RosterItem &)));
-    connect(d->client, SIGNAL(rosterItemRemoved(const RosterItem &)),
-            SLOT(client_rosterItemRemoved(const RosterItem &)));
-    connect(d->client, SIGNAL(resourceAvailable(const Jid &, const Resource &)),
-            SLOT(client_resourceAvailable(const Jid &, const Resource &)));
-    connect(d->client, SIGNAL(resourceUnavailable(const Jid &, const Resource &)),
-            SLOT(client_resourceUnavailable(const Jid &, const Resource &)));
-    connect(d->client, SIGNAL(presenceError(const Jid &, int, const QString &)),
-            SLOT(client_presenceError(const Jid &, int, const QString &)));
-    connect(d->client, SIGNAL(messageReceived(const Message &)), SLOT(client_messageReceived(const Message &)));
-    connect(d->client, SIGNAL(subscription(const Jid &, const QString &, const QString &)),
-            SLOT(client_subscription(const Jid &, const QString &, const QString &)));
-    connect(d->client, SIGNAL(debugText(const QString &)), SLOT(client_debugText(const QString &)));
-    connect(d->client, SIGNAL(groupChatJoined(const Jid &)), SLOT(client_groupChatJoined(const Jid &)));
-    connect(d->client, SIGNAL(groupChatLeft(const Jid &)), SLOT(client_groupChatLeft(const Jid &)));
-    connect(d->client, SIGNAL(groupChatPresence(const Jid &, const Status &)),
-            SLOT(client_groupChatPresence(const Jid &, const Status &)));
-    connect(d->client, SIGNAL(groupChatError(const Jid &, int, const QString &)),
-            SLOT(client_groupChatError(const Jid &, int, const QString &)));
-    connect(d->client, SIGNAL(beginImportRoster()), SIGNAL(beginBulkContactUpdate()));
-    connect(d->client, SIGNAL(endImportRoster()), SIGNAL(endBulkContactUpdate()));
-    connect(d->client, SIGNAL(xmlIncoming(const QString &)), d, SLOT(client_xmlIncoming(const QString &)));
-    connect(d->client, SIGNAL(xmlOutgoing(const QString &)), d, SLOT(client_xmlOutgoing(const QString &)));
-    connect(d->client, SIGNAL(stanzaElementOutgoing(QDomElement &)), d,
-            SLOT(client_stanzaElementOutgoing(QDomElement &)));
+    connect(d->client, &Client::rosterRequestFinished, this, &PsiAccount::client_rosterRequestFinished);
+    connect(d->client, &Client::rosterItemAdded, this, &PsiAccount::client_rosterItemAdded);
+    connect(d->client, &Client::rosterItemAdded, this, &PsiAccount::client_rosterItemUpdated);
+    connect(d->client, &Client::rosterItemUpdated, this, &PsiAccount::client_rosterItemUpdated);
+    connect(d->client, &Client::rosterItemRemoved, this, &PsiAccount::client_rosterItemRemoved);
+    connect(d->client, &Client::resourceAvailable, this, &PsiAccount::client_resourceAvailable);
+    connect(d->client, &Client::resourceUnavailable, this, &PsiAccount::client_resourceUnavailable);
+    connect(d->client, &Client::presenceError, this, &PsiAccount::client_presenceError);
+    connect(d->client, &Client::messageReceived, this, &PsiAccount::client_messageReceived);
+    connect(d->client, &Client::subscription, this, &PsiAccount::client_subscription);
+    connect(d->client, &Client::debugText, this, &PsiAccount::client_debugText);
+    connect(d->client, &Client::groupChatJoined, this, &PsiAccount::client_groupChatJoined);
+    connect(d->client, &Client::groupChatLeft, this, &PsiAccount::client_groupChatLeft);
+    connect(d->client, &Client::groupChatPresence, this, &PsiAccount::client_groupChatPresence);
+    connect(d->client, &Client::groupChatError, this, &PsiAccount::client_groupChatError);
+    connect(d->client, &Client::beginImportRoster, this, &PsiAccount::beginBulkContactUpdate);
+    connect(d->client, &Client::endImportRoster, this, &PsiAccount::endBulkContactUpdate);
+    connect(d->client, &Client::xmlIncoming, d, &Private::client_xmlIncoming);
+    connect(d->client, &Client::xmlOutgoing, d, &Private::client_xmlOutgoing);
+    connect(d->client, &Client::stanzaElementOutgoing, d, &Private::client_stanzaElementOutgoing);
 
     // Privacy manager
     d->privacyManager = new PsiPrivacyManager(d->account, d->client->rootTask());
@@ -1118,52 +1489,102 @@ PsiAccount::PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManage
     d->client->capsManager()->setEnabled(
         PsiOptions::instance()->getOption("options.service-discovery.enable-entity-capabilities").toBool());
 
+    bool ok;
+    int  ftPort
+        = PsiOptions::instance()->getOption(QString::fromLatin1("options.p2p.bytestreams.listen-port")).toInt(&ok);
+    if (ok && ftPort > 0 && ftPort < 65536) {
+        d->client->jingleICEManager()->setBasePort(quint16(ftPort));
+    }
+
     // Roster item exchange task
     d->rosterItemExchangeTask = new RosterItemExchangeTask(d->client->rootTask());
-    connect(d->rosterItemExchangeTask, SIGNAL(rosterItemExchange(const Jid &, const RosterExchangeItems &)),
-            SLOT(actionRecvRosterExchange(const Jid &, const RosterExchangeItems &)));
+    connect(d->rosterItemExchangeTask, &RosterItemExchangeTask::rosterItemExchange, this,
+            &PsiAccount::actionRecvRosterExchange);
 
     // Initialize server info stuff
-    connect(d->client->serverInfoManager(), SIGNAL(featuresChanged()), SLOT(serverFeaturesChanged()));
+    connect(d->client->serverInfoManager(), &ServerInfoManager::featuresChanged, this,
+            &PsiAccount::serverFeaturesChanged);
+    connect(d->client->serverInfoManager(), &ServerInfoManager::accountDiscoveryFinished, this, [this]() {
+        if (isDisconnecting || !isConnected())
+            return;
+        d->fetchOwnPhoto();
+        if (d->encryptionController)
+            d->encryptionController->accountDiscovered();
+    });
 
     d->client->setNetworkAccessManager(d->psi->networkAccessManager());
 
-    // Initialize PubSub stuff
-    d->pepManager = new PEPManager(d->client, d->client->serverInfoManager());
-    connect(d->pepManager, SIGNAL(itemPublished(const Jid &, const QString &, const PubSubItem &)),
-            SLOT(itemPublished(const Jid &, const QString &, const PubSubItem &)));
-    connect(d->pepManager, SIGNAL(itemRetracted(const Jid &, const QString &, const PubSubRetraction &)),
-            SLOT(itemRetracted(const Jid &, const QString &, const PubSubRetraction &)));
+    // Apply retractions before replacements from the same notification.
+    connect(d->client->pubSubManager(), &PubSubManager::eventReceived, this,
+            [this](const Jid &service, const PubSubEvent &event) {
+                if (event.type() != PubSubEvent::Type::Items)
+                    return;
+                if (!event.retractions().isEmpty())
+                    itemRetracted(service, event.node());
+                for (const auto &item : event.items()) {
+                    if (!item.payload().isNull())
+                        itemPublished(service, event.node(), item);
+                }
+            });
     d->pepAvailable = false;
+    d->displayedSync = new PsiDisplayedSync(*this);
+    connect(d->displayedSync, &PsiDisplayedSync::unreadQueueChanged, this, [this](const Jid &chat) {
+        for (auto *contact : findRelevant(chat))
+            cpUpdate(*contact);
+        updateReadNext(chat);
+    });
 
 #ifdef WHITEBOARDING
-    // Initialize SXE manager
-    d->sxeManager = new SxeManager(d->client, this);
-    // Initialize Whiteboard manager
-    d->wbManager = new WbManager(d->client, this, d->sxeManager);
-    connect(d->wbManager, SIGNAL(wbRequest(Jid, int)), SLOT(wbRequest(Jid, int)));
+    // Whiteboards are Jingle SXE sessions (XEP-0284)
+    d->wbManager = new WbManager(d->client, this);
+    connect(d->wbManager, &WbManager::wbRequest, this, &PsiAccount::wbRequest);
 #endif
 
     // Avatars
     d->avatarFactory = new AvatarFactory(this);
     d->self.setAvatarFactory(avatarFactory());
+    connect(d->avatarFactory, &AvatarFactory::avatarPublishFailed, this, [this](const QString &reason) {
+        if (isAvailable())
+            QMessageBox::warning(nullptr, tr("Avatar"),
+                                 tr("Unable to update the avatar for %1.\n%2").arg(jid().bare(), reason));
+    }, Qt::QueuedConnection);
 
-    connect(VCardFactory::instance(), SIGNAL(vcardChanged(const Jid &)), d, SLOT(vcardChanged(const Jid &)));
+    connect(VCardFactory::instance(), &VCardFactory::legacyPhotoPublished, this,
+            [this](PsiAccount *owner, const QByteArray &photo) {
+                if (owner == this)
+                    d->updateOwnPhoto(d->ownAvatar.revision(), photo);
+            });
 
     // Bookmarks
     d->bookmarkManager = new BookmarkManager(this);
-    connect(d->bookmarkManager, SIGNAL(availabilityChanged()), SLOT(bookmarksAvailabilityChanged()));
+    connect(d->bookmarkManager, &BookmarkManager::availabilityChanged, this, &PsiAccount::bookmarksAvailabilityChanged);
+    connect(d->bookmarkManager, &BookmarkManager::syncError, this, [this](const QString &message) {
+        psi()->popupManager()->doPopup(this, jid(), IconsetFactory::iconPtr("status/error"),
+                                       tr("Bookmark synchronization failed"), QPixmap(), nullptr, message, false,
+                                       PopupManager::AlertCustom);
+    });
+#ifdef GROUPCHAT
+    connect(d->bookmarkManager, &BookmarkManager::remoteConferenceChanged, this,
+            [this](const Jid &room, bool autoJoin, bool removed) {
+                scheduleBookmarkAutoJoin(this, room, autoJoin, removed,
+                    [this] { return d->bookmarkManager->conferences(); },
+                    [this](const ConferenceBookmark &bookmark) {
+                        if (isAvailable() && d->bookmarkManager->isAvailable()
+                            && PsiOptions::instance()->getOption("options.muc.bookmarks.auto-join").toBool())
+                            autoJoinBookmark(bookmark);
+                    });
+            });
+#endif
 
 #ifdef USE_PEP
     // Tune Controller
-    connect(d->psi->tuneManager(), SIGNAL(stopped()), SLOT(tuneStopped()));
-    connect(d->psi->tuneManager(), SIGNAL(playing(const Tune &)), SLOT(tunePlaying(const Tune &)));
+    connect(d->psi->tuneManager(), &TuneControllerManager::stopped, this, &PsiAccount::tuneStopped);
+    connect(d->psi->tuneManager(), &TuneControllerManager::playing, this, &PsiAccount::tunePlaying);
 #endif
 
     // HttpAuth
     d->httpAuthManager = new HttpAuthManager(d->client->rootTask());
-    connect(d->httpAuthManager, SIGNAL(confirmationRequest(const PsiHttpAuthRequest &)),
-            SLOT(incomingHttpAuthRequest(const PsiHttpAuthRequest &)));
+    connect(d->httpAuthManager, &HttpAuthManager::confirmationRequest, this, &PsiAccount::incomingHttpAuthRequest);
 
     // Initialize Adhoc Commands server
     d->ahcManager = new AHCServerManager(this);
@@ -1179,25 +1600,25 @@ PsiAccount::PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManage
     d->selfContact = new PsiContact(d->self, this, true);
 
     // restore cached roster
-    for (Roster::ConstIterator it = acc.roster.begin(); it != acc.roster.end(); ++it)
-        client_rosterItemUpdated(*it);
+    for (const auto &it : std::as_const(acc.roster))
+        client_rosterItemUpdated(it);
 
     // restore pgp key bindings
     setKnownPgpKeys(acc.pgpKnownKeys);
 
     setUserAccount(acc);
-    connect(ProxyManager::instance(), SIGNAL(proxyRemoved(QString)), d, SLOT(pm_proxyRemoved(QString)));
+    connect(ProxyManager::instance(), &ProxyManager::proxyRemoved, d, &Private::pm_proxyRemoved);
 
-    connect(d->psi, SIGNAL(emitOptionsUpdate()), SLOT(optionsUpdate()));
+    connect(d->psi, &PsiCon::emitOptionsUpdate, this, &PsiAccount::optionsUpdate);
 
     d->setEnabled(enabled());
 
     // Listen to the capabilities manager
-    connect(d->client->capsManager(), SIGNAL(capsChanged(const Jid &)), SLOT(capsChanged(const Jid &)));
+    connect(d->client->capsManager(), &CapsManager::capsChanged, this, &PsiAccount::capsChanged);
 
     // printf("PsiAccount: [%s] loaded\n", name().latin1());
 
-    if (PsiOptions::instance()->getOption("options.xml-console.enable-at-login").toBool() && enabled()) {
+    if (enabled() && XmlConsole::openOnLogin(this->id())) {
         this->showXmlConsole();
         d->xmlConsole->enable();
     }
@@ -1212,32 +1633,33 @@ PsiAccount::PsiAccount(const UserAccount &acc, PsiContactList *parent, TabManage
     d->voiceCaller = new JingleVoiceCaller(this);
 #endif
     if (d->voiceCaller) {
-        connect(d->voiceCaller, SIGNAL(incoming(const Jid &)), SLOT(incomingVoiceCall(const Jid &)));
+        connect(d->voiceCaller, &VoiceCaller::incoming, this, &PsiAccount::incomingVoiceCall);
     }
 
 #ifdef FILETRANSFER
     reconfigureFTManager();
-    connect(d->client->fileTransferManager(), SIGNAL(incomingReady()), SLOT(client_incomingFileTransfer()));
+    connect(d->client->fileTransferManager(), &FileTransferManager::incomingReady, this,
+            &PsiAccount::client_incomingFileTransfer);
     connect(d->client->jingleManager(), &Jingle::Manager::incomingSession, this, &PsiAccount::client_incomingJingle);
 #endif
 #ifdef GOOGLE_FT
     d->googleFTManager = new GoogleFTManager(client());
     d->client->addExtension("share-v1", Features(QString("http://www.google.com/xmpp/protocol/share/v1")));
-    connect(d->googleFTManager, SIGNAL(incomingFileTransfer(GoogleFileTransfer *)),
-            SLOT(incomingGoogleFileTransfer(GoogleFileTransfer *)));
+    connect(d->googleFTManager, &GoogleFTManager::incomingFileTransfer, this, &PsiAccount::incomingGoogleFileTransfer);
 #endif
 
     d->avCallManager = new AvCallManager(this);
-    connect(d->avCallManager, SIGNAL(incomingReady()), d, SLOT(incoming_call()));
+    connect(d->avCallManager, &AvCallManager::incomingReady, d, &Private::incoming_call);
+#ifdef WHITEBOARDING
+    // A call may carry a whiteboard; CallDlg answers it.
+    d->avCallManager->setCompanionApplications({ Jingle::SXE::NS_SVG_WHITEBOARD });
+#endif
     d->updateAvCallSettings(acc);
-    d->client->jingleManager()->addExternalManager("urn:xmpp:jingle:apps:rtp:1");
 
     // load event queue from disk
     QTimer::singleShot(0, d, SLOT(loadQueue()));
 
     d->contactList->link(this);
-
-    d->updateContacts(); // update always visible contacts state
 }
 
 PsiAccount::~PsiAccount()
@@ -1261,16 +1683,19 @@ PsiAccount::~PsiAccount()
     delete d->voiceCaller;
     delete d->ahcManager;
     delete d->privacyManager;
-    delete d->pepManager;
+    // PsiEncryptionController unregisters Iris methods and owns the encryption
+    // backend, so it must die while XMPP::Client is still alive.
+    delete d->encryptionController;
+    d->encryptionController = nullptr;
     delete d->client->serverInfoManager();
 #ifdef WHITEBOARDING
     delete d->wbManager;
-    delete d->sxeManager;
 #endif
     delete d->bookmarkManager;
+    cleanupStream(false);
+    delete d->displayedSync;
     delete d->client;
     delete d->httpAuthManager;
-    cleanupStream();
     delete d->eventQueue;
     delete d->avatarFactory;
 
@@ -1285,9 +1710,52 @@ PsiAccount::~PsiAccount()
     // printf("PsiAccount: [%s] unloaded\n", str.latin1());
 }
 
-void PsiAccount::cleanupStream()
+void PsiAccount::cleanupStream(bool warnIfUnconfirmed)
 {
-    // GSOC: Get SM state out of stream
+    if (d->serverless) {
+        d->serverless->disconnect(this);
+        d->client->close(true);
+        delete d->serverless.data();
+        d->serverless = nullptr;
+    }
+    // Invalidate queued stream signals and pending credential lookups before
+    // deleting anything: teardown may itself emit signals.
+    ++d->connectionGeneration;
+    d->displayedSync->endSession();
+    d->reconnectDelayTimer_->stop();
+    d->reconnectTimeoutTimer_->stop();
+    d->reconnectScheduledAt_ = QDateTime();
+    doReconnect              = false;
+
+#ifdef IRIS_CLIENTSTREAM_UNACKNOWLEDGED_STANZAS
+    // The server may have handled these even though we never received its ACK.
+    // Do not replay them into a new session or present them as definitely lost.
+    if (warnIfUnconfirmed && d->stream) {
+        const auto peers = unconfirmedMessageRecipients(d->stream->unacknowledgedStanzas());
+        if (!peers.isEmpty()) {
+            QTimer::singleShot(0, this, [this, peers] {
+                const auto text = tr("The connection was lost before the server confirmed all outgoing messages. "
+                                     "Check delivery before sending them again.");
+                bool missingChat = false;
+                for (const auto &peer : peers) {
+                    const Jid jid(peer);
+                    if (auto *room = findDialog<GCMainDlg *>(jid))
+                        room->appendSysMsg(text, true);
+                    else if (auto *chat = findChatDialogEx(jid))
+                        chat->appendSysMsg(text);
+                    else
+                        missingChat = true;
+                }
+                if (missingChat)
+                    psi()->alertManager()->raiseMessageBox(AlertManager::ConnectionError, QMessageBox::Warning,
+                                                           tr("Unconfirmed messages — %1").arg(name()), text);
+            });
+        }
+    }
+#else
+    Q_UNUSED(warnIfUnconfirmed)
+#endif
+
     delete d->stream;
 
     delete d->tls;
@@ -1300,11 +1768,6 @@ void PsiAccount::cleanupStream()
     d->usingSSL = false;
 
     d->localAddress = QHostAddress();
-}
-
-void PsiAccount::updateAlwaysVisibleContact(PsiContact *pc)
-{
-    d->setAlwaysVisibleContact(pc->jid(), pc->isAlwaysVisible());
 }
 
 bool PsiAccount::enabled() const { return d->acc.opt_enabled; }
@@ -1323,8 +1786,7 @@ void PsiAccount::setEnabled(bool e)
         if (isActive()) {
             if (QMessageBox::information(nullptr, tr("Disable Account"),
                                          tr("The account is currently active.\nDo you want to log out ?"),
-                                         QMessageBox::Yes, QMessageBox::No | QMessageBox::Default | QMessageBox::Escape,
-                                         QMessageBox::NoButton)
+                                         QMessageBox::Yes | QMessageBox::No)
                 == QMessageBox::Yes) {
                 logout(false, loggedOutStatus());
             } else {
@@ -1340,7 +1802,12 @@ void PsiAccount::setEnabled(bool e)
 
 bool PsiAccount::isActive() const { return v_isActive; }
 
-bool PsiAccount::isConnected() const { return (d->stream && d->stream->isAuthenticated()); }
+bool PsiAccount::isConnected() const
+{
+    return isServerless() ? d->serverless && d->serverless->isOnline() : d->stream && d->stream->isAuthenticated();
+}
+
+bool PsiAccount::isServerless() const { return d->acc.type == UserAccount::Type::Serverless; }
 
 /**
  * This function returns true when the account is connected to the server,
@@ -1349,6 +1816,8 @@ bool PsiAccount::isConnected() const { return (d->stream && d->stream->isAuthent
 bool PsiAccount::isAvailable() const { return isConnected() && isActive() && loggedIn() && !isDisconnecting; }
 
 const QString &PsiAccount::name() const { return d->acc.name; }
+
+ContactSettings *PsiAccount::contactSettings() const { return d->contactSettings; }
 
 const QString &PsiAccount::id() const { return d->acc.id; }
 
@@ -1362,7 +1831,7 @@ const UserAccount &PsiAccount::userAccount() const
     // save the roster and pgp key bindings
     d->acc.roster.clear();
     d->acc.pgpKnownKeys.clear();
-    for (UserListItem *u : d->userList) {
+    for (UserListItem *u : std::as_const(d->userList)) {
         if (u->inList())
             d->acc.roster += *u;
 
@@ -1379,7 +1848,89 @@ UserList *PsiAccount::userList() const { return &d->userList; }
 
 Client *PsiAccount::client() const { return d->client; }
 
+PsiEncryptionController *PsiAccount::encryptionController() const { return d->encryptionController; }
+
+PsiDisplayedSync *PsiAccount::displayedSync() const { return d->displayedSync; }
+
+EncryptedSession *PsiAccount::encryptionSession(const QString &methodId, const Jid &peer, bool groupchat)
+{
+    if (!peer.isValid() || methodId.isEmpty())
+        return nullptr;
+    auto *registry = d->client->encryptionManager();
+    if (!registry)
+        return nullptr;
+
+    if (groupchat) {
+        // A MUC participant is identified by the live occupant JID, not by
+        // the bare room or an inferred real JID.
+        auto *occupant = peer.resource().isEmpty() ? nullptr : findGCContact(peer);
+        return occupant ? occupant->encryptionSession(registry, methodId, Client::EncryptionSessionPurpose::Groupchat)
+                        : nullptr;
+    }
+    if (auto *occupant = findGCContact(peer))
+        return occupant->encryptionSession(registry, methodId, Client::EncryptionSessionPurpose::Message);
+
+    if (auto *item = findFirstRelevant(peer)) {
+        auto *contact = item->isSelf() ? d->selfContact : d->findContact(item->jid());
+        if (!contact) {
+            d->updateEntry(*item);
+            contact = d->findContact(item->jid());
+        }
+        return contact ? contact->encryptionSession(methodId, peer, registry) : nullptr;
+    }
+
+    // A non-roster chat owns its encryption session while the window is open.
+    // Check the selected peer so an unrelated resource cannot borrow it.
+    if (auto *chat = findChatDialogEx(peer)) {
+        if (chat->encryptionMethodId() == methodId) {
+            auto *session = chat->encryptionSession();
+            if (session && !session->isClosing() && session->context().recipients.size() == 1) {
+                const Jid selected = session->context().recipients.constFirst();
+                if (selected == peer || (selected.resource().isEmpty() && selected.bare() == peer.bare()))
+                    return session;
+            }
+        }
+    }
+    return nullptr;
+}
+
 EventQueue *PsiAccount::eventQueue() const { return d->eventQueue; }
+
+void PsiAccount::clearEventQueue()
+{
+    const auto affected = d->eventQueue->clear();
+    for (const auto &address : affected) {
+        const Jid peer(address);
+        if (auto *item = find(peer))
+            cpUpdate(*item);
+    }
+}
+
+void PsiAccount::clearContactEvents(const Jid &jid)
+{
+    // Match the same queue key as cpUpdate(), including the nick for room PMs.
+    d->eventQueue->clear(jid, true);
+    if (auto *item = find(jid))
+        cpUpdate(*item);
+    updateReadNext(jid);
+}
+
+void PsiAccount::forgetLocallyDeletedEvents(const QString &peer, const QStringList &incomingIds,
+                                            const QStringList &outgoingIds)
+{
+    const auto events = d->eventQueue->eventsFor(XMPP::Jid(peer), false);
+    for (const auto &queued : events) {
+        const auto event = queued.second;
+        if (!event || event->type() != PsiEvent::Message)
+            continue;
+        const auto message = event.staticCast<MessageEvent>()->message().displayMessage();
+        if (findGCContact(message.from()) || message.hasMUCUser())
+            continue;
+        const auto &ids = event->originLocal() ? outgoingIds : incomingIds;
+        if (ids.contains(message.id()) || (!message.replaceId().isEmpty() && ids.contains(message.replaceId())))
+            d->eventQueue->dequeue(event);
+    }
+}
 
 EDB *PsiAccount::edb() const { return d->psi->edb(); }
 
@@ -1407,9 +1958,9 @@ QHostAddress *PsiAccount::localAddress() const
 
 void PsiAccount::setKnownPgpKeys(const VarList &list)
 {
-    for (VarList::ConstIterator kit = list.begin(); kit != list.end(); ++kit) {
-        const VarListItem &i = *kit;
-        UserListItem *     u = find(Jid(i.key()));
+    for (const auto &kit : list) {
+        const VarListItem &i = kit;
+        UserListItem      *u = find(Jid(i.key()));
         if (u) {
             u->setPublicKeyID(i.data());
             cpUpdate(*u);
@@ -1428,7 +1979,18 @@ void PsiAccount::removeKnownPgpKey(const QString &jid)
 
 void PsiAccount::setUserAccount(const UserAccount &_acc)
 {
-    UserAccount acc = _acc;
+    UserAccount acc          = _acc;
+    const bool  restartLocal = isServerless() && d->serverless
+        && (acc.serverlessInterface != d->acc.serverlessInterface || acc.serverlessPort != d->acc.serverlessPort);
+    if (restartLocal && acc.opt_enabled && !isDisconnecting)
+        d->serverlessRestartStatus = d->loginStatus;
+    if (!acc.opt_enabled)
+        d->serverlessRestartStatus.reset();
+    if (isServerless())
+        qCDebug(serverlessLifecycleLog) << "options" << "enabled" << enabled() << "->" << acc.opt_enabled
+                                       << "service" << bool(d->serverless) << "disconnecting" << isDisconnecting
+                                       << "interfaceRestart" << restartLocal
+                                       << "pendingRestart" << d->serverlessRestartStatus.has_value();
 
     bool    renamed = false;
     QString oldfname;
@@ -1438,6 +2000,19 @@ void PsiAccount::setUserAccount(const UserAccount &_acc)
     }
 
     d->acc = acc;
+    // An account editor may have opened before migration. Its snapshot
+    // must never overwrite a newer per-contact choice.
+    if (d->bookmarksMigrated) {
+        d->acc.localMucBookmarks.clear();
+        d->acc.ignoreMucBookmarks.clear();
+    }
+    if (d->contactOptionsMigrated) {
+        d->acc.encryptionMethods.clear();
+        d->acc.alwaysVisibleContacts.clear();
+        d->acc.mucHistoryRooms.clear();
+        d->acc.pgpEnabledChats.clear();
+        d->acc.pgpDisabledChats.clear();
+    }
     d->setEnabled(enabled());
 
     // rename queue file?
@@ -1467,14 +2042,19 @@ void PsiAccount::setUserAccount(const UserAccount &_acc)
         profileUpdateEntry(d->self);
     }
     if (!d->nickFromVCard)
-        setNick(j.node());
+        setNick(isServerless() ? acc.serverlessName : j.node());
+    if (d->serverless) {
+        d->serverless->setDisplayName(acc.serverlessName);
+        if (restartLocal || !acc.opt_enabled)
+            logout(false, loggedOutStatus());
+    }
 
     d->self.setPublicKeyID(d->acc.pgpSecretKey);
 #ifdef HAVE_PGPUTIL
     if (PGPUtil::instance().pgpAvailable()) {
         bool updateStatus   = !PGPUtil::instance().equals(d->acc.pgpSecretKey, d->cur_pgpSecretKey) && loggedIn();
         d->cur_pgpSecretKey = d->acc.pgpSecretKey;
-        pgpKeyChanged();
+        emit pgpKeyChanged();
         if (updateStatus) {
             d->loginStatus.setXSigned("");
             setStatusDirect(d->loginStatus);
@@ -1485,24 +2065,27 @@ void PsiAccount::setUserAccount(const UserAccount &_acc)
     if (d->avCallManager)
         d->updateAvCallSettings(d->acc);
 
+    if (d->acc.opt_useProxyForUpload && !d->acc.proxyID.isEmpty()) {
+        if (!d->httpUploadNAM)
+            d->httpUploadNAM = new QNetworkAccessManager(this);
+        auto proxy = convert_proxy(acc, d->jid);
+        d->httpUploadNAM->setProxy(proxy);
+        d->client->httpFileUploadManager()->setNetworkAccessManager(d->httpUploadNAM);
+    } else {
+        delete d->httpUploadNAM;
+    }
+
     cpUpdate(d->self);
     emit updatedAccount();
 }
 
 void PsiAccount::updateClientVersionInfo()
 {
-    const auto cvPropGet = [this](const char *prop, const QString &defValue) {
-        auto it = d->clientVersionInfo.find(QLatin1String(prop));
-        auto ret
-            = it != d->clientVersionInfo.end() && it.value().canConvert<QString>() ? it.value().toString() : defValue;
-        return ret.isNull() ? defValue : ret;
-    };
-
-    d->client->setOSName(cvPropGet("os-name", SystemInfo::instance()->osName()));
-    d->client->setOSVersion(cvPropGet("os-version", SystemInfo::instance()->osVersion()));
-    d->client->setClientName(cvPropGet("client-name", ApplicationInfo::name()));
-    d->client->setClientVersion(cvPropGet("client-version", ApplicationInfo::version()));
-    d->client->setCaps(CapsSpec(cvPropGet("caps-node", ApplicationInfo::capsNode()), QCryptographicHash::Sha1));
+    AccountClientIdentity::apply(*d->client, d->clientVersionInfo,
+                                 { ApplicationInfo::name(), ApplicationInfo::version(), SystemInfo::instance()->osName(),
+                                   SystemInfo::instance()->osVersion(), ApplicationInfo::capsNode() },
+                                 { PsiOptions::instance()->getOption("options.client-info.share-version").toBool(),
+                                   PsiOptions::instance()->getOption("options.client-info.share-os").toBool() });
 }
 
 void PsiAccount::deleteQueueFile()
@@ -1521,42 +2104,43 @@ QString PsiAccount::nameWithJid() const { return (name() + " (" + JIDUtil::toStr
 void PsiAccount::updateFeatures()
 {
     QStringList features = d->psi->xmppFatures();
+    features << QStringLiteral("urn:xmpp:rtt:0");
     // TODO update features depending on account settings
 
     if (d->voiceCaller) {
         features << "http://www.google.com/xmpp/protocol/voice/v1"; // isn't obsoleted?
     }
-#ifdef WHITEBOARDING
-    features << SXENS << WBNS;
-#endif
 
 #ifdef PSI_PLUGINS
     features << PluginManager::instance()->pluginFeatures();
 #endif
 
 #ifdef USE_PEP
-    features << "http://jabber.org/protocol/mood"
-             << "http://jabber.org/protocol/activity";
-    features << "http://jabber.org/protocol/tune"
-             << "http://jabber.org/protocol/geoloc";
-    features << "urn:xmpp:avatar:data"
-             << "urn:xmpp:avatar:metadata";
+    features << QLatin1String("http://jabber.org/protocol/mood") << QLatin1String("http://jabber.org/protocol/activity")
+             << QLatin1String("http://jabber.org/protocol/tune") << QLatin1String("http://jabber.org/protocol/geoloc")
+             << QLatin1String("urn:xmpp:avatar:data") << QLatin1String("urn:xmpp:avatar:metadata");
 #endif
     if (AvCallManager::isSupported()) {
-        features << "urn:xmpp:jingle:transports:ice-udp:1";
-        features << "urn:xmpp:jingle:transports:ice:0";
-        features << "urn:xmpp:jingle:apps:rtp:1";
-        features << "urn:xmpp:jingle:apps:rtp:audio";
-        features << "urn:xmpp:jingle:apps:rtp:video";
+        features << QLatin1String("urn:xmpp:jingle:transports:ice-udp:1");
+        features << QLatin1String("urn:xmpp:jingle:transports:ice:0");
+        features << QLatin1String("urn:xmpp:jingle:apps:rtp:1");
+        features << QLatin1String("urn:xmpp:jingle:apps:rtp:rtcp-fb:0");
+        if (AvCallManager::isAudioSupported())
+            features << QLatin1String("urn:xmpp:jingle:apps:rtp:audio");
+        if (AvCallManager::isVideoSupported())
+            features << QLatin1String("urn:xmpp:jingle:apps:rtp:video");
     }
 
-    features << "jabber:x:conference"; // allow direct invites
+    features << QLatin1String("jabber:x:conference"); // allow direct invites
+    if (PsiOptions::instance()->getOption("options.ui.chat.legacy-formatting").toBool())
+        features << QLatin1String("urn:xmpp:styling:0");
+    features << QLatin1String("urn:xmpp:reply:0") << QStringLiteral("urn:xmpp:message-retract:1")
+             << QStringLiteral("urn:xmpp:reactions:0") << QStringLiteral("urn:xmpp:sfs:0");
+    if (!isServerless())
+        features << PsiDisplayedSync::notificationFeature();
 
-    // TODO reset hash
+    // Iris owns capability hashing and re-announcement.
     d->client->setFeatures(Features(features));
-    if (presenceSent) {
-        setStatusDirect(d->loginStatus, d->loginWithPriority);
-    }
 }
 
 void PsiAccount::autoLogin()
@@ -1589,15 +2173,95 @@ void PsiAccount::reconnectOnce()
     }
 }
 
+void PsiAccount::loginServerless()
+{
+    qCDebug(serverlessLifecycleLog) << "login requested" << "enabled" << enabled()
+                                   << "disconnecting" << isDisconnecting << "service" << bool(d->serverless);
+    if (!enabled() || isDisconnecting || d->serverless)
+        return;
+    clearCurrentConnectionError();
+    v_isActive    = true;
+    rosterDone    = false;
+    presenceSent  = false;
+    auto *service = new LinkLocalService(this);
+    d->serverless = service;
+    d->client->connectToStream(service, d->jid);
+    connect(service, &LinkLocalService::identityChanged, this, [this, service](const Jid &identity) {
+        if (d->serverless != service)
+            return;
+        d->jid = identity;
+        d->self.setJid(identity);
+        profileUpdateEntry(d->self);
+        emit updatedAccount();
+    });
+    connect(service, &LinkLocalService::online, this, [this, service] {
+        qCDebug(serverlessLifecycleLog) << "online signal" << "currentService" << (d->serverless == service)
+                                       << "disconnecting" << isDisconnecting;
+        if (d->serverless != service || isDisconnecting)
+            return;
+        rosterDone = true;
+        setNick(d->acc.serverlessName);
+        setStatusActual(d->loginStatus);
+    });
+    connect(service, &LinkLocalService::error, this, [this, service](int) {
+        if (d->serverless != service)
+            return;
+        d->currentConnectionError = service->errorText();
+        qCDebug(serverlessLifecycleLog) << "service error" << d->currentConnectionError;
+        emit connectionError(d->currentConnectionError);
+    });
+    connect(service, &LinkLocalService::peerError, this, [this](const Jid &peer, const QString &error) {
+        psi()->popupManager()->doPopup(this, peer, IconsetFactory::iconPtr("status/error"),
+                                       tr("Serverless delivery failed"), QPixmap(), nullptr, error, false,
+                                       PopupManager::AlertCustom);
+    });
+    connect(service, &LinkLocalService::connectionClosed, this, [this, service] {
+        qCDebug(serverlessLifecycleLog) << "closed signal" << "currentService" << (d->serverless == service)
+                                       << "enabled" << enabled()
+                                       << "pendingRestart" << d->serverlessRestartStatus.has_value();
+        if (d->serverless != service)
+            return;
+        if (d->client->hasStream())
+            d->client->close(true);
+        d->serverless = nullptr;
+        service->deleteLater();
+        d->localAddress = QHostAddress();
+        v_isActive = presenceSent = rosterDone = isDisconnecting = false;
+        d->loginStatus                                           = Status(Status::Offline);
+        simulateRosterOffline();
+        stateChanged();
+        emit disconnected();
+        if (d->serverlessRestartStatus && enabled()) {
+            const auto status = *d->serverlessRestartStatus;
+            d->serverlessRestartStatus.reset();
+            qCDebug(serverlessLifecycleLog) << "resuming queued status";
+            setStatus(status);
+        }
+    });
+    const auto address = Serverless::addressForInterface(d->acc.serverlessInterface);
+    d->localAddress    = address;
+    service->setStatus(d->loginStatus);
+    const bool started = service->start(d->jid, address, d->acc.serverlessName, d->acc.serverlessPort);
+    qCDebug(serverlessLifecycleLog) << "service start" << "accepted" << started << "port" << d->acc.serverlessPort;
+    stateChanged();
+}
+
 // logs on with the active account settings
 void PsiAccount::login()
 {
-    if (isActive() && !doReconnect)
+    if (isServerless()) {
+        loginServerless();
         return;
+    }
+    // Only cleanupStream() may retire an attempt. Never overwrite its stream,
+    // even if a reconnect timer or a nested event loop asks us to log in again.
+    if (isDisconnecting || d->loginInProgress || d->stream || (isActive() && !doReconnect))
+        return;
+    QScopedValueRollback<bool> starting(d->loginInProgress, true);
 
     const bool tlsSupported             = QCA::isSupported("tls");
     const bool keyStoreManagerAvailable = !QCA::KeyStoreManager().isBusy();
-    if (d->acc.ssl == UserAccount::SSL_Yes || d->acc.ssl == UserAccount::SSL_Legacy) {
+    if (d->acc.ssl == UserAccount::TLS_Yes || d->acc.ssl == UserAccount::Direct_TLS) {
         if (!tlsSupported) {
             QString title;
             if (d->psi->contactList()->enabledAccounts().count() > 1) {
@@ -1625,28 +2289,21 @@ void PsiAccount::login()
         }
     }
 
+    const bool reconnectAttempt = doReconnect;
+    d->reconnectDelayTimer_->stop();
+    d->reconnectTimeoutTimer_->stop();
+    d->reconnectScheduledAt_ = QDateTime();
+    doReconnect              = false;
+    const auto generation    = ++d->connectionGeneration;
+    d->ownAvatar.reset();
+    d->displayedSync->beginSession(d->nextJid);
+
 #ifdef PSI_PLUGINS
     PluginManager::instance()->startLogin(this);
 #endif
     updateClientVersionInfo();
-
-    if (d->acc.legacy_ssl_probe) {
-        // disable the feature and display a notice
-        d->acc.legacy_ssl_probe = false;
-        emit updatedAccount();
-
-        QString title;
-        if (d->psi->contactList()->enabledAccounts().count() > 1) {
-            title = QString("%1: ").arg(name());
-        }
-        title += tr("Feature Removed");
-        QString message = tr("This account was configured to use the \"Probe legacy SSL port\" feature, but this "
-                             "feature is no longer supported. Unless your XMPP server is very outdated, this change "
-                             "should not affect you. If you have trouble connecting, please review your account "
-                             "settings for correctness or contact your XMPP server administrator.");
-
-        psi()->alertManager()->raiseMessageBox(AlertManager::ConnectionError, QMessageBox::Information, title, message);
-    }
+    if (generation != d->connectionGeneration || isDisconnecting)
+        return;
 
     d->jid = d->nextJid;
 
@@ -1657,6 +2314,8 @@ void PsiAccount::login()
     presenceSent    = false;
 
     stateChanged();
+    if (generation != d->connectionGeneration || !v_isActive || isDisconnecting)
+        return;
 
     bool    useHost = false;
     QString host;
@@ -1674,18 +2333,21 @@ void PsiAccount::login()
 
     // stream
     d->conn = new AdvancedConnector;
-    if (d->acc.ssl != UserAccount::SSL_No && tlsSupported && keyStoreManagerAvailable) {
+    if (d->acc.ssl != UserAccount::TLS_No && tlsSupported && keyStoreManagerAvailable) {
         d->tls = new QCA::TLS;
         d->tls->setTrustedCertificates(CertificateHelpers::allCertificates(ApplicationInfo::getCertificateStoreDirs()));
         d->tlsHandler = new QCATLSHandler(d->tls);
         d->tlsHandler->setXMPPCertCheck(true);
-        connect(d->tlsHandler, SIGNAL(tlsHandshaken()), SLOT(tls_handshaken()));
+        const AccountConnectionGuard<QCATLSHandler> guard(d->tlsHandler.data(), d->connectionGeneration);
+        connect(d->tlsHandler, &QCATLSHandler::tlsHandshaken, this, guard.callback(this, &PsiAccount::tls_handshaken));
     }
     d->conn->setProxy(p);
-
+    if (!d->acc.proxyID.isEmpty() && d->acc.opt_remoteSrvLookup)
+        d->conn->setRemoteDns(ProxyManager::instance()->getItem(d->acc.proxyID).settings.dnsServer());
+    d->conn->setOptTlsSrv(d->acc.ssl == UserAccount::TLS_Auto || d->acc.ssl == UserAccount::TLS_Yes);
     if (useHost) {
         d->conn->setOptHostPort(host, quint16(port));
-        d->conn->setOptSSL(d->acc.ssl == UserAccount::SSL_Legacy);
+        d->conn->setOptSSL(d->acc.ssl == UserAccount::Direct_TLS);
     }
 
     d->stream = new ClientStream(d->conn, d->tlsHandler);
@@ -1699,17 +2361,23 @@ void PsiAccount::login()
     } else {
         d->stream->setNoopTime(0);
     }
-    connect(d->stream, SIGNAL(connected()), SLOT(cs_connected()));
-    connect(d->stream, SIGNAL(securityLayerActivated(int)), SLOT(cs_securityLayerActivated(int)));
-    connect(d->stream, SIGNAL(needAuthParams(bool, bool, bool)), SLOT(cs_needAuthParams(bool, bool, bool)));
-    connect(d->stream, SIGNAL(authenticated()), SLOT(cs_authenticated()));
-    connect(d->stream, SIGNAL(connectionClosed()), SLOT(cs_connectionClosed()), Qt::QueuedConnection);
-    connect(d->stream, SIGNAL(delayedCloseFinished()), SLOT(cs_delayedCloseFinished()));
-    connect(d->stream, SIGNAL(warning(int)), SLOT(cs_warning(int)));
-    connect(d->stream, SIGNAL(error(int)), SLOT(cs_error(int)), Qt::QueuedConnection);
+    const AccountConnectionGuard<ClientStream> guard(d->stream.data(), d->connectionGeneration);
+    connect(d->stream, &ClientStream::connected, this, guard.callback(this, &PsiAccount::cs_connected));
+    connect(d->stream, &ClientStream::securityLayerActivated, this,
+            guard.callback(this, &PsiAccount::cs_securityLayerActivated));
+    connect(d->stream, &ClientStream::needAuthParams, this, guard.callback(this, &PsiAccount::cs_needAuthParams));
+    connect(d->stream, &ClientStream::authenticated, this, guard.callback(this, &PsiAccount::cs_authenticated));
+    connect(d->stream, &ClientStream::connectionClosed, this, guard.callback(this, &PsiAccount::cs_connectionClosed),
+            Qt::QueuedConnection);
+    connect(d->stream, &ClientStream::delayedCloseFinished, this,
+            guard.callback(this, &PsiAccount::cs_delayedCloseFinished));
+    connect(d->stream, &ClientStream::warning, this, guard.callback(this, &PsiAccount::cs_warning));
+    connect(d->stream, &ClientStream::error, this, guard.callback(this, &PsiAccount::cs_error), Qt::QueuedConnection);
 
     Jid j = d->jid.withResource((d->acc.opt_automatic_resource ? localHostName() : d->acc.resource));
     d->stream->setSMEnabled(d->acc.opt_sm);
+    if (reconnectAttempt)
+        d->startReconnectTimeout();
     d->client->connectToServer(d->stream, j);
 }
 
@@ -1720,6 +2388,21 @@ void PsiAccount::fastLogout() { logout(true, loggedOutStatus()); }
 //        finalize connection as fast as possible. Even so xmpp connection must be closed properly.
 void PsiAccount::logout(bool fast, const Status &s)
 {
+    if (isServerless()) {
+        qCDebug(serverlessLifecycleLog) << "logout requested" << "service" << bool(d->serverless)
+                                       << "disconnecting" << isDisconnecting
+                                       << "pendingRestart" << d->serverlessRestartStatus.has_value();
+        if (!d->serverless || isDisconnecting)
+            return;
+        isDisconnecting = true;
+        v_isActive      = false;
+        presenceSent    = false;
+        d->loginStatus  = Status(Status::Offline);
+        simulateRosterOffline();
+        d->serverless->close();
+        stateChanged();
+        return;
+    }
     if (!isActive())
         return;
 
@@ -1775,12 +2458,16 @@ bool PsiAccount::loggedIn() const { return (v_isActive && presenceSent); }
 
 void PsiAccount::tls_handshaken()
 {
-    bool certificateOk = CertificateHelpers::checkCertificate(
+    const AccountConnectionGuard<QCATLSHandler> guard(d->tlsHandler.data(), d->connectionGeneration);
+    bool                                        certificateOk = CertificateHelpers::checkCertificate(
         d->tls, d->tlsHandler, d->acc.tlsOverrideDomain, d->acc.tlsOverrideCert, this,
         (d->psi->contactList()->enabledAccounts().count() > 1 ? QString("%1: ").arg(name()) : "")
             + tr("Server Authentication"),
         d->jid.domain());
-    if (certificateOk && !d->tlsHandler.isNull()) {
+    // Certificate approval may run a nested event loop and retire this attempt.
+    if (!guard.isCurrent() || isDisconnecting)
+        return;
+    if (certificateOk) {
         d->tlsHandler->continueAfterHandshake();
     } else {
         logout(false, loggedOutStatus());
@@ -1792,9 +2479,7 @@ void PsiAccount::showCert()
     if (!d->tls || !d->tls->isHandshaken())
         return;
     QCA::Certificate cert = d->tls->peerCertificateChain().primary();
-    int              r    = d->tls->peerIdentityResult();
-    if (r == QCA::TLS::Valid && !d->tlsHandler->certMatchesHostname())
-        r = QCA::TLS::HostMismatch;
+    const auto       r    = CertificateHelpers::identityResult(d->tls, d->tlsHandler);
     QCA::Validity            validity = d->tls->peerCertificateValidity();
     CertificateDisplayDialog dlg(cert, r, validity);
     dlg.exec();
@@ -1807,12 +2492,10 @@ void PsiAccount::cs_connected()
     if (!bs)
         return;
 
-    if (bs->inherits("BSocket") || bs->inherits("XMPP::BSocket")) {
+    // ICE gathers candidates on all interfaces (RFC 8445); the server connection's address is only one of them and
+    // may be a VPN the peer cannot reach.
+    if (bs->inherits("BSocket") || bs->inherits("XMPP::BSocket"))
         d->localAddress = static_cast<BSocket *>(bs)->address();
-
-        if (d->avCallManager)
-            d->avCallManager->setSelfAddress(d->localAddress);
-    }
 }
 
 void PsiAccount::cs_securityLayerActivated(int layer)
@@ -1827,6 +2510,9 @@ void PsiAccount::cs_securityLayerActivated(int layer)
 
 void PsiAccount::cs_needAuthParams(bool user, bool pass, bool realm)
 {
+    const AccountConnectionGuard<ClientStream> guard(d->stream.data(), d->connectionGeneration);
+    if (!guard.isCurrent() || isDisconnecting)
+        return;
     if (user) {
         if (d->acc.customAuth && !d->acc.authid.isEmpty())
             d->stream->setUsername(d->acc.authid);
@@ -1837,7 +2523,7 @@ void PsiAccount::cs_needAuthParams(bool user, bool pass, bool realm)
 
     if (pass) {
         d->stream->setPassword(d->acc.pass);
-        if (d->acc.storeSaltedHashedPassword)
+        if (d->acc.storeSaltedHashedPassword) // TODO can we keep this in keychain too?
             d->stream->setSCRAMStoredSaltedHash(d->acc.scramSaltedHashPassword);
     }
     if (realm) {
@@ -1852,50 +2538,63 @@ void PsiAccount::cs_needAuthParams(bool user, bool pass, bool realm)
     if (d->acc.customAuth)
         d->stream->setAuthzid(d->jid.bare());
 
-    if (pass) {
-        if (d->acc.storeSaltedHashedPassword)
-            d->stream->setSCRAMStoredSaltedHash(d->acc.scramSaltedHashPassword);
-    }
 #ifdef HAVE_KEYCHAIN
-    bool useKeyring = isKeychainEnabled();
+    const bool useKeyring = pass && isKeychainEnabled();
     if (pass) {
         if (useKeyring) {
             auto pwJob = new QKeychain::ReadPasswordJob(QLatin1String("xmpp"),
                                                         this); // qApp is kind of wrong, but "this" is not QObject
             pwJob->setKey(d->jid.bare());
             pwJob->setAutoDelete(true);
-            QObject::connect(pwJob, &QKeychain::ReadPasswordJob::finished, this, [=](QKeychain::Job *job) {
-                if (job->error() == QKeychain::NoError && d->stream) {
-                    d->stream->setPassword(static_cast<QKeychain::ReadPasswordJob *>(job)->textData());
-                    if (d->acc.opt_pass) {
+            QObject::connect(pwJob, &QKeychain::ReadPasswordJob::finished, this, [this, guard](QKeychain::Job *job) {
+                // Unlocking the keyring may finish after logout or another login.
+                if (!guard.isCurrent() || isDisconnecting)
+                    return;
+                if (job->error() == QKeychain::AccessDeniedByUser) {
+                    if (d->stream) {
+                        d->stream->abortAuth();
+                    }
+                    return;
+                }
+                if (job->error() == QKeychain::NoError) {
+                    // REVIEW can we protect from mem dumps?
+                    d->acc.pass = static_cast<QKeychain::ReadPasswordJob *>(job)->textData();
+                }
+                if (d->acc.pass.isEmpty()) {
+                    if (job->error() != QKeychain::EntryNotFound && job->error() != QKeychain::NoError) {
+                        PsiOptions::instance()->setOption("options.keychain.enabled", false);
+                        psi()->popupManager()->doPopup(
+                            this, jid(), IconsetFactory::iconPtr("psi/cancel"), tr("Keychain failure"), QPixmap(),
+                            nullptr,
+                            tr("Psi switched to the internal password storage because system "
+                               "password manager is unavailable (%1).")
+                                .arg(job->errorString()),
+                            false, PopupManager::AlertNone);
+                        qWarning("KeyChain error=%d: %s", job->error(), qPrintable(job->errorString()));
+                    }
+                    if (!guard.isCurrent() || isDisconnecting)
+                        return;
+                    if (!passwordPrompt()) { // this will also save password on success
+                        if (guard.isCurrent() && !isDisconnecting) {
+                            d->stream->abortAuth();
+                        }
+                        return;
+                    }
+                } else if (job->error() == QKeychain::EntryNotFound) {
+                    // the password was already set to stream (see above)
+                    savePassword();
+                }
+                // The password dialog and updatedAccount handlers may reconnect.
+                if (guard.isCurrent() && !isDisconnecting) {
+                    d->stream->setPassword(d->acc.pass);
+                    if (job->error() == QKeychain::NoError && d->acc.opt_pass) {
                         // keychain read success. erase from xml if any
                         d->acc.opt_pass = false;
                         emit updatedAccount();
                     }
-                } else if (job->error() == QKeychain::EntryNotFound && d->acc.opt_pass) {
-                    // the password was already set to stream
-                    savePassword();
-                } else {
-                    if (job->error() > QKeychain::AccessDeniedByUser) { // unrecoverable
-                        PsiOptions::instance()->setOption("options.keychain.enabled", false);
-                    }
-                    bool accepted = false;
-                    if (d->stream) {
-                        qWarning("KeyChain error=%d: %s", job->error(), qPrintable(job->errorString()));
-                        accepted = passwordPrompt();
-                    } else {
-                        // tcp socket reports failure RemoteHostClosedError.
-                        // baically we have to reestablish connection if it's lost here.
-                        qWarning("fixme: stream was unexpectedly cleaned up");
-                        return;
-                    }
-                    if (accepted) {
-                        d->stream->setPassword(d->acc.pass);
-                    } else {
-                        d->stream->abortAuth();
-                    }
+                    if (guard.isCurrent() && !isDisconnecting)
+                        d->stream->continueAfterParams();
                 }
-                d->stream->continueAfterParams();
             });
             pwJob->start();
         } else {
@@ -1915,16 +2614,23 @@ void PsiAccount::cs_needAuthParams(bool user, bool pass, bool realm)
 
 void PsiAccount::cs_authenticated()
 {
+    if (isDisconnecting)
+        return;
     if (d->conn.isNull() || d->stream.isNull()) {
         cs_error(RECONNECT_TIMEOUT_ERROR);
         return;
     }
 
     if (d->acc.storeSaltedHashedPassword) {
-        d->acc.scramSaltedHashPassword = d->stream->getSCRAMStoredSaltedHash();
-        d->acc.pass                    = "";
+        const auto hash = d->stream->getSCRAMStoredSaltedHash();
+        // No new SCRAM credential was negotiated: retain the existing secret.
+        if (!hash.isEmpty()) {
+            d->acc.scramSaltedHashPassword = hash;
+            d->acc.pass.clear();
+        }
     }
 
+    QObject::disconnect(d->reconnectConnection);
     d->reconnectConnection = QMetaObject::Connection();
 
     // printf("PsiAccount: [%s] authenticated\n", name().latin1());
@@ -1941,8 +2647,9 @@ void PsiAccount::cs_authenticated()
 
     d->client->start(d->jid.domain(), d->jid.node(), d->acc.pass, resource);
     if (d->client->isSessionRequired()) {
-        JT_Session *j = new JT_Session(d->client->rootTask());
-        connect(j, SIGNAL(finished()), SLOT(sessionStart_finished()));
+        JT_Session                                *j = new JT_Session(d->client->rootTask());
+        const AccountConnectionGuard<ClientStream> guard(d->stream.data(), d->connectionGeneration);
+        connect(j, &JT_Session::finished, this, guard.callback(this, &PsiAccount::sessionStart_finished));
         j->go(true);
     } else {
         sessionStarted();
@@ -1965,13 +2672,14 @@ void PsiAccount::sessionStarted()
         d->voiceCaller->initialize();
 
     // flag roster for delete
-    for (UserListItem *u : d->userList) {
+    for (UserListItem *u : std::as_const(d->userList)) {
         if (u->inList())
             u->setFlagForDelete(true);
     }
 
-    // ask for roster
-    d->client->rosterRequest();
+    // PsiContact uses the fixed local group delimiter (::), so do not delay
+    // login waiting for an XEP-0083 delimiter that the UI does not consume.
+    d->client->rosterRequest(false);
 }
 
 void PsiAccount::cs_connectionClosed()
@@ -1992,7 +2700,7 @@ void PsiAccount::cs_warning(int w)
     if (w == ClientStream::WarnSMReconnection)
         return;
 
-    bool showNoTlsWarning = w == ClientStream::WarnNoTLS && d->acc.ssl == UserAccount::SSL_Yes;
+    bool showNoTlsWarning = w == ClientStream::WarnNoTLS && d->acc.ssl == UserAccount::TLS_Yes;
     bool doCleanupStream  = !d->stream || showNoTlsWarning;
 
     if (doCleanupStream) {
@@ -2001,7 +2709,7 @@ void PsiAccount::cs_warning(int w)
         v_isActive     = false;
         d->loginStatus = Status(Status::Offline);
         stateChanged();
-        disconnected();
+        emit disconnected();
     }
 
     if (showNoTlsWarning) {
@@ -2210,8 +2918,8 @@ void PsiAccount::cs_error(int err)
     bool    isTemporaryAuthFailure;
     bool    needAlert;
 
-    if (!isActive())
-        return; // all cleaned up already
+    if (!isActive() || isDisconnecting)
+        return; // already cleaned up, or currently retiring this attempt
 
     bool disableAutoConnect;
     getErrorInfo(err, d->conn, d->stream, d->tlsHandler, &str, &reconn, &badPass, &disableAutoConnect,
@@ -2225,13 +2933,14 @@ void PsiAccount::cs_error(int err)
         d->currentConnectionErrorCondition = d->stream->errorCondition();
     }
 
+    // Closing the client emits signals too. Do not allow those handlers to
+    // start a replacement until this attempt has been fully cleaned up.
+    isDisconnecting = true;
     d->client->close();
     cleanupStream();
 
     emit connectionError(d->currentConnectionError);
     // printf("Error: [%s]\n", str.latin1());
-
-    isDisconnecting = true;
 
     if (loggedIn()) { // FIXME: is this condition okay?
         simulateRosterOffline();
@@ -2288,6 +2997,12 @@ int PsiAccount::currentConnectionErrorCondition() const { return d->currentConne
 void PsiAccount::client_rosterRequestFinished(bool success, int, const QString &)
 {
     if (success) {
+        if (d->contactSettings->hasRosterSettings()) {
+            QSet<QString> members;
+            for (const auto &item : std::as_const(d->client->roster()))
+                members.insert(item.jid().bare());
+            d->contactSettings->reconcileRoster(members);
+        }
         // printf("PsiAccount: [%s] roster retrieved ok.  %d entries.\n", name().latin1(), d->client->roster().count());
 
         // delete flagged items
@@ -2318,8 +3033,6 @@ void PsiAccount::client_rosterRequestFinished(bool success, int, const QString &
     // if (PsiOptions::instance()->getOption("options.options-storage.load").toBool())
     //    PsiOptions::instance()->load(d->client);
 
-    // we need to have up-to-date photoHash for initial presence
-    d->vcardChanged(jid());
     setStatusDirect(d->loginStatus, d->loginWithPriority);
 
     emit rosterRequestFinished();
@@ -2327,27 +3040,24 @@ void PsiAccount::client_rosterRequestFinished(bool success, int, const QString &
 
 void PsiAccount::resolveContactName(const Jid &j)
 {
-    VCardFactory::instance()->getVCard(j, client()->rootTask(), this, [this]() { jt_resolveContactName(); });
+    auto req = VCardFactory::instance()->getVCard(this, j, {});
+    connect(req, &VCardRequest::finished, this, [this, req]() {
+        if (req->success() && req->vcard()) {
+            QString nick = req->vcard().nickName().preferred().data.value(0);
+            QString full = req->vcard().fullName().preferred();
+            if (!nick.isEmpty()) {
+                actionRename(req->jid(), nick);
+            } else if (!full.isEmpty()) {
+                actionRename(req->jid(), full);
+            }
+        }
+    });
 }
 
 void PsiAccount::setClientVersionInfoMap(const QVariantMap &info)
 {
     d->clientVersionInfo = info;
     updateClientVersionInfo();
-}
-
-void PsiAccount::jt_resolveContactName()
-{
-    JT_VCard *j = static_cast<JT_VCard *>(sender());
-    if (j->success()) {
-        QString nick = j->vcard().nickName();
-        QString full = j->vcard().fullName();
-        if (!nick.isEmpty()) {
-            actionRename(j->jid(), nick);
-        } else if (!full.isEmpty()) {
-            actionRename(j->jid(), full);
-        }
-    }
 }
 
 void PsiAccount::serverFeaturesChanged()
@@ -2359,55 +3069,17 @@ void PsiAccount::serverFeaturesChanged()
     }
 
     if (d->client->serverInfoManager()->canMessageCarbons()) {
-        JT_MessageCarbons *j = new JT_MessageCarbons(d->client->rootTask());
-        j->enable();
-        j->go(true);
+        d->client->carbonsManager()->setEnabled(true);
     }
 
-    if (d->client->serverInfoManager()->features().hasVCard() && !d->vcardChecked) {
+    if (d->client->serverInfoManager()->serverFeatures().hasVCard() && !d->vcardChecked) {
         // Get the vcard
-        const VCard vcard = VCardFactory::instance()->vcard(d->jid);
-        if (PsiOptions::instance()->getOption("options.vcard.query-own-vcard-on-login").toBool() || vcard.isEmpty()
-            || (vcard.nickName().isEmpty() && vcard.fullName().isEmpty())) {
-            VCardFactory::instance()->getVCard(d->jid, d->client->rootTask(), this, [this]() {
-                if (!isConnected() || !isActive())
-                    return;
-
-                QString   nick  = d->jid.node();
-                JT_VCard *j     = static_cast<JT_VCard *>(sender());
-                VCard     vcard = j->vcard();
-                bool      changeOwn;
-                if (j->success()) {
-                    if (!vcard.nickName().isEmpty()) {
-                        d->nickFromVCard = true;
-                        nick             = vcard.nickName();
-                    } else if (!vcard.fullName().isEmpty()) {
-                        d->nickFromVCard = true;
-                        nick             = vcard.fullName();
-                    }
-                    if (!vcard.photo().isEmpty()) {
-                        d->vcardPhotoUpdate(j->vcard().photo());
-                    }
-                    setNick(nick);
-
-                    changeOwn = vcard.isEmpty();
-                } else {
-                    changeOwn = (j->statusCode() == Task::ErrDisc + 1 || j->statusCode() == 404);
-                }
-
-                if (changeOwn && PsiOptions::instance()->getOption("options.vcard.query-own-vcard-on-login").toBool()) {
-                    changeVCard();
-                }
-            });
-        } else {
-            d->nickFromVCard = true;
-            // if we get here, one of these fields is non-empty
-            if (!vcard.nickName().isEmpty()) {
-                setNick(vcard.nickName());
-            } else {
-                setNick(vcard.fullName());
-            }
-        }
+        const auto vcard = VCardFactory::instance()->vcard(d->jid);
+        d->nickFromVCard = true;
+        if (!vcard.nickName().isEmpty())
+            setNick(vcard.nickName());
+        else if (!vcard.fullName().isEmpty())
+            setNick(vcard.fullName());
         d->vcardChecked = true;
     }
 }
@@ -2438,18 +3110,24 @@ void PsiAccount::bookmarksAvailabilityChanged()
     }
 
 #ifdef GROUPCHAT
-    for (ConferenceBookmark c : d->bookmarkManager->conferences()) {
-        Jid cj = c.jid().withResource(QString());
-        if (!findDialog<GCMainDlg *>(cj) && c.needJoin()) {
-            auto ul = findRelevant(Jid(QString(), cj.domain()));
-            if (ul.isEmpty() || !ul[0]->isTransport()
-                || !ul[0]->resourceList().isEmpty()) { // don't join to MUCs on disconnected transports
-                actionJoin(c, true, false);
-            }
-        }
-    }
+    const auto bookmarks = d->bookmarkManager->conferences();
+    for (const auto &bookmark : bookmarks)
+        autoJoinBookmark(bookmark);
 #endif
 }
+
+#ifdef GROUPCHAT
+void PsiAccount::autoJoinBookmark(const ConferenceBookmark &bookmark)
+{
+    const Jid room(bookmark.jid().bare());
+    // A missing local exclusion after a failed read must not cause a join.
+    if (d->contactSettings->readFailed() || !bookmark.needJoin() || findDialog<GCMainDlg *>(room))
+        return;
+    const auto contacts = findRelevant(Jid(QString(), room.domain()));
+    if (contacts.isEmpty() || !contacts[0]->isTransport() || !contacts[0]->resourceList().isEmpty())
+        actionJoin(bookmark, true, false);
+}
+#endif
 
 void PsiAccount::incomingHttpAuthRequest(const PsiHttpAuthRequest &req)
 {
@@ -2487,6 +3165,7 @@ void PsiAccount::client_rosterItemUpdated(const RosterItem &r)
 
 void PsiAccount::client_rosterItemRemoved(const RosterItem &r)
 {
+    d->contactSettings->rosterRemoved(r.jid().bare());
     UserListItem *u = d->userList.find(r.jid());
     if (!u)
         return;
@@ -2531,9 +3210,10 @@ void PsiAccount::client_resourceAvailable(const Jid &j, const Resource &r)
     if (j.node().isEmpty())
         new BlockTransportPopup(d->blockTransportPopupList, j);
 
-    bool doSound = false;
-    bool doPopup = false;
-    for (UserListItem *u : findRelevant(j)) {
+    bool        doSound = false;
+    bool        doPopup = false;
+    auto const &users   = findRelevant(j);
+    for (UserListItem *u : users) {
         bool doAnim = false;
         bool local  = false;
         if (u->isSelf() && r.name() == d->client->resource())
@@ -2541,7 +3221,7 @@ void PsiAccount::client_resourceAvailable(const Jid &j, const Resource &r)
 
         // add/update the resource
         QString                    oldStatus, oldKey;
-        UserResource *             rp;
+        UserResource              *rp;
         UserResourceList::Iterator rit   = u->userResourceList().find(j.resource());
         bool                       found = !(rit == u->userResourceList().end());
         if (!found) {
@@ -2592,8 +3272,9 @@ void PsiAccount::client_resourceAvailable(const Jid &j, const Resource &r)
             profileAnimateNick(u->jid());
 
 #ifdef GROUPCHAT
-        if (u->isTransport()) {
-            for (ConferenceBookmark c : d->bookmarkManager->conferences()) {
+        if (u->isTransport() && !d->contactSettings->readFailed() && d->bookmarkManager->isAvailable()
+            && PsiOptions::instance()->getOption("options.muc.bookmarks.auto-join").toBool()) {
+            for (const ConferenceBookmark &c : d->bookmarkManager->conferences()) {
                 Jid cj = c.jid().withResource(QString());
                 if (u->jid().domain() == cj.domain() && !findDialog<GCMainDlg *>(cj) && c.needJoin()) {
                     // now join MUCs on connected transport
@@ -2616,7 +3297,7 @@ void PsiAccount::client_resourceAvailable(const Jid &j, const Resource &r)
                    .toBool())) {
         if (notifyOnlineOk && doPopup && !d->blockTransportPopupList->find(j, popupType == PopupOnline)
             && !d->noPopup(IncomingStanza)) {
-            UserListItem *          u  = findFirstRelevant(j);
+            UserListItem           *u  = findFirstRelevant(j);
             PopupManager::PopupType pt = PopupManager::AlertNone;
             if (popupType == PopupOnline)
                 pt = PopupManager::AlertOnline;
@@ -2642,7 +3323,8 @@ void PsiAccount::client_resourceAvailable(const Jid &j, const Resource &r)
         CapsManager *cm = client()->capsManager();
 
         // Update the client version
-        for (UserListItem *u : findRelevant(j)) {
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             UserResourceList::Iterator rit = u->userResourceList().find(j.resource());
             if (rit != u->userResourceList().end()) {
                 if (cm->capsSpec(j).isValid()) {
@@ -2715,7 +3397,12 @@ void PsiAccount::client_resourceUnavailable(const Jid &j, const Resource &r)
     if (j.node().isEmpty())
         new BlockTransportPopup(d->blockTransportPopupList, j);
 
-    for (UserListItem *u : findRelevant(j)) {
+    const auto &items = findRelevant(j);
+    for (UserListItem *u : items) {
+        // Retire a resource even when it has no prior presence entry.
+        // The stable PsiContact remains available for subsequent messages.
+        if (auto *contact = u->isSelf() ? d->selfContact : d->findContact(u->jid()))
+            contact->closeEncryptionSessionsForResource(j.resource());
         userListItemUnavailable(u, j, r, &doSound, &doPopup);
     }
     if (doSound)
@@ -2734,7 +3421,8 @@ void PsiAccount::client_resourceUnavailable(const Jid &j, const Resource &r)
 
 void PsiAccount::client_presenceError(const Jid &j, int, const QString &str)
 {
-    for (UserListItem *u : findRelevant(j)) {
+    const auto &items = findRelevant(j);
+    for (UserListItem *u : items) {
         simulateContactOffline(u);
         u->setPresenceError(str);
         cpUpdate(*u, j.resource(), false);
@@ -2743,42 +3431,125 @@ void PsiAccount::client_presenceError(const Jid &j, int, const QString &str)
 
 void PsiAccount::client_messageReceived(const Message &m)
 {
+    Message                      _m(m);
+    if (_m.decryptionFailure() != Message::DecryptionFailure::None)
+        _m.setBody(HistoryMessageExtras::decryptionFailureText(_m.decryptionFailure()));
+    // Body-only providers can remove the outer EME marker while decrypting.
+    // Record successful decryption independently of sender authentication.
+    const auto *metadata = d->client->currentEncryptionMetadata();
+    if (metadata && !metadata->methodId.isEmpty() && !metadata->protocolOnly
+        && _m.forwarded().type() == Forwarding::ForwardedNone && !_m.wasEncrypted()) {
+        _m.setWasEncrypted(true);
+        _m.setEncryptionProtocol(metadata->methodId);
+    }
+    Message dm = _m.displayMessage();
+    if ((dm.type() == Message::Type::Chat || dm.type() == Message::Type::Normal)
+        && d->selfChatEcho.matches(dm.from(), dm.to(), dm.id())) {
+        if (_m.forwarded().type() == Forwarding::ForwardedNone
+            || _m.forwarded().type() == Forwarding::ForwardedCarbonsReceived)
+            d->noteSelfChatDelivery(dm.from(), dm.id(), SelfChatEcho::Event::Received);
+        return;
+    }
+    AccountIncomingMessage incoming(_m, metadata);
+#ifdef GROUPCHAT
+    // Bind the sender before storage checks or asynchronous OpenPGP work.
+    // A later occupant of the nick must not inherit a queued delivery.
+    if (dm.type() == Message::Type::Groupchat && !dm.from().resource().isEmpty()) {
+        if (auto *room = findDialog<GCMainDlg *>(Jid(dm.from().bare()))) {
+            using Policy = MucMessageAuthor::Policy;
+            const auto policy = room->messageAuthorPolicy();
+            QString *visit = nullptr;
+            if (!dm.spooled() && (policy == Policy::NonAnonymous || policy == Policy::SemiAnonymous)) {
+                auto *contact = findGCContact(dm.from());
+                if (contact && contact->status.isAvailable())
+                    visit = &contact->messageVisit;
+            }
+            incoming.mucAuthor = MucMessageAuthor::identify(policy, dm.occupantId(), visit);
+        }
+    }
+#endif
+
     // check if it's a server message without a from, and set the from appropriately
-    Message _m(m);
-    if (_m.from().isEmpty()) {
-        _m.setFrom(jid().domain());
+    if (dm.from().isEmpty()) {
+        dm.setFrom(jid().domain());
     }
 
+    // if there is no timestamp in the message, forwarded timestamp will be used
+    if (_m.forwarded().isCarbons() && !dm.spooled()) {
+        QDateTime ts = _m.forwarded().timeStamp();
+        if (ts.isValid())
+            dm.setTimeStamp(ts);
+    }
+
+    // Discovery is a live plaintext protocol signal, not a replay or a
+    // decrypted payload. Do not let it alter the selected method or the message.
+    if (d->encryptionController && incoming.isLivePlaintextProtocolMessage()
+        && dm.from().bare() != jid().bare()) {
+        d->encryptionController->observePlaintextDiscovery(dm.from(), dm.body());
+    }
+
+    // Iris keeps encryption metadata scoped to delivery of the decrypted
+    // stanza. Ask Psi's application-level controller to verify a newly seen
+    // identity without delaying or hiding the already authenticated
+    // plaintext message. The prompt itself is queued by the controller.
+    if (d->encryptionController) {
+        if (const auto *metadata = incoming.liveEncryption()) {
+            if (dm.type() == Message::Type::Groupchat)
+                d->encryptionController->adoptIncomingMethod(dm.from(), metadata->methodId,
+                    EncryptionMethod::XmppStanza | EncryptionMethod::Groupchat);
+            d->encryptionController->requestTrustDecision(
+                metadata->methodId, metadata->sender, false, findChatDialog(metadata->sender), {},
+                *metadata);
+        }
+    }
+
+    // Pure RTT is transient, including when an unrelated OpenPGP message is
+    // waiting for decryption or storage. Never retain live drafts in that queue.
+    const auto content = incoming.content();
+    if (rttDeliveryLog().isDebugEnabled() && (dm.rtt() || (incoming.encryption && dm.body().isEmpty())))
+        qCDebug(rttDeliveryLog) << "intake" << bool(dm.rtt()) << content.normal << content.liveRtt
+                                << int(incoming.rttDelivery()) << int(dm.type()) << dm.spooled();
+    if (content.liveRtt && !content.normal && dm.xencrypted().isEmpty()) {
+        processIncomingMessage(incoming);
+        return;
+    }
+
+    // Deliver the live component of a mixed stanza or final body immediately
+    // through the existing transient route. Ordinary payloads still go through
+    // the storage privacy check and cannot replay a stale RTT action later.
+    if (auto live = incoming.takeTransientRtt())
+        processIncomingMessage(*live);
+
     // if the sender is already in the queue, then queue this message also
-    for (Message mi : d->messageQueue) {
-        if (mi.from().compare(_m.from())) {
-            d->messageQueue.append(_m);
+    for (const auto &mi : std::as_const(d->messageQueue)) {
+        if (mi.message.from().compare(dm.from())) {
+            d->messageQueue.append(incoming);
             return;
         }
     }
 
     // check to see if message was forwarded from another resource
-    if (jid().compare(_m.from(), false)) {
-        AddressList oFrom = _m.findAddresses(Address::OriginalFrom);
-        AddressList oTo   = _m.findAddresses(Address::OriginalTo);
+    if (jid().compare(dm.from(), false)) {
+        AddressList oFrom = dm.findAddresses(Address::OriginalFrom);
+        AddressList oTo   = dm.findAddresses(Address::OriginalTo);
         if ((oFrom.count() > 0) && (oTo.count() > 0)) {
             // might want to store current values in MessageEvent object
             // replace out the from and to addresses with the original addresses
-            _m.setFrom(oFrom[0].jid());
-            _m.setTo(oTo[0].jid());
+            dm.setFrom(oFrom.at(0).jid());
+            dm.setTo(oTo.at(0).jid());
         }
     }
 
 #ifdef HAVE_PGPUTIL
     // encrypted message?
-    if (PGPUtil::instance().pgpAvailable() && !_m.xencrypted().isEmpty()) {
-        d->messageQueue.append(_m);
+    if (PGPUtil::instance().pgpAvailable() && !dm.xencrypted().isEmpty()) {
+        d->messageQueue.append(incoming);
         processMessageQueue();
         return;
     }
 #endif
 
-    processIncomingMessage(_m);
+    processIncomingMessage(incoming);
 }
 
 #ifdef WHITEBOARDING
@@ -2790,48 +3561,138 @@ void PsiAccount::wbRequest(const Jid &j, int id)
     m.setFrom(j);
     se->setFrom(j);
     se->setMessage(m);
+
+    // The invitation can be withdrawn or answered on another device before the event is opened.
+    const auto weakEvent  = se.toWeakRef();
+    auto       connection = std::make_shared<QMetaObject::Connection>();
+    *connection
+        = connect(d->wbManager, &WbManager::requestCancelled, this, [this, id, weakEvent, connection](int cancelled) {
+              if (cancelled != id)
+                  return;
+              disconnect(*connection);
+              QTimer::singleShot(0, this, [this, weakEvent] {
+                  if (const auto event = weakEvent.toStrongRef())
+                      eventQueue()->dequeue(event);
+              });
+          });
     handleEvent(se, IncomingStanza);
 }
 #endif
+
+static bool siblingChat(const Message &message, const Jid &owner)
+{
+    const auto dm = message.displayMessage();
+    const auto type = message.forwarded().type();
+    const bool direct = type == Forwarding::ForwardedNone;
+    return (direct || message.forwarded().isCarbons())
+        && (dm.type() == Message::Type::Chat || dm.type() == Message::Type::Normal)
+        && !message.mamResult().isValid() && message.decryptionFailure() == Message::DecryptionFailure::None
+        && dm.decryptionFailure() == Message::DecryptionFailure::None
+        && !dm.hasMUCUser() && (!dm.body().isEmpty() || dm.containsHTML() || MessageFileShares::hasFileShares(dm))
+        && SelfChatEcho::sibling(owner, dm.from(), dm.to(), direct);
+}
 
 /**
  * Handles the passed Message \param m. Also message's type could be modified
  * here, if certain options are set.
  *
- * TODO: Generalize option.incomingAs and EventDlg::messagingEnabled()
+ * TODO: Generalize option.incomingAs and PsiOptions::singleMessagesEnabled()
  * processing in one common function that could be applied to the messages
  * loaded from the event queue, and settings were changed prior to that.
  */
-void PsiAccount::processIncomingMessage(const Message &_m)
+void PsiAccount::checkLocalMessage(const AccountIncomingMessage &incoming, std::function<void(bool)> finished)
 {
-    // skip empty messages, but not if the message contains a data form
-    if (_m.body().isEmpty() && _m.urlList().isEmpty() && _m.invite().isEmpty() && !_m.containsEvents()
-        && _m.chatState() == StateNone && _m.subject().isNull() && _m.rosterExchangeItems().isEmpty()
-        && _m.mucInvites().isEmpty() && _m.getForm().fields().empty() && _m.messageReceipt() == ReceiptNone
-        && _m.getMUCStatuses().isEmpty())
+    if (!edb()) {
+        QTimer::singleShot(1000, this, [this, incoming, finished] { checkLocalMessage(incoming, finished); });
         return;
+    }
+    const auto message = incoming.message.displayMessage();
+    if (!(edb()->features() & EDB::LocalDeletion)
+        || (message.type() != Message::Type::Chat && message.type() != Message::Type::Normal)
+        || findGCContact(message.from()) || message.hasMUCUser()) {
+        finished(false);
+        return;
+    }
+    const bool local = incoming.message.forwarded().type() == Forwarding::ForwardedCarbonsSent
+        || siblingChat(incoming.message, d->client->jid())
+        || (message.from().compare(jid(), false) && !message.to().compare(jid(), false));
+    const auto peer = local && !message.to().isEmpty() ? message.to().bare() : message.from().bare();
+    if (peer.isEmpty()) {
+        finished(false);
+        return;
+    }
+    const HistoryArchive::Key key { id(), jid().bare(), peer, false };
+    edb()->requestLocalSuppression(
+        key, HistoryMessageExtras::identity(message, local), this, [this, incoming, finished](bool hidden, bool ok) {
+            if (!ok) {
+                // Preserve the incoming delivery while storage is unavailable.
+                // Never turn a failed privacy check into permission to display.
+                QTimer::singleShot(1000, this, [this, incoming, finished] { checkLocalMessage(incoming, finished); });
+                return;
+            }
+            finished(hidden);
+        });
+}
+
+void PsiAccount::processIncomingMessage(const AccountIncomingMessage &incoming, bool suppressionChecked)
+{
+    const Message &_m          = incoming.message;
+    bool           selfMessage = _m.forwarded().type() == Forwarding::ForwardedCarbonsSent;
+    Message        dm          = _m.displayMessage();
+    const auto content          = incoming.content();
+    if (!content.normal && !content.liveRtt)
+        return;
+    // Pure RTT is ephemeral and has no history identity to suppress. Do not
+    // queue it behind storage retries; mixed stanzas retain normal privacy checks.
+    if (!suppressionChecked && content.normal) {
+        checkLocalMessage(incoming, [this, incoming](bool hidden) {
+            if (!hidden)
+                processIncomingMessage(incoming, true);
+        });
+        return;
+    }
+
+#ifdef GROUPCHAT
+    if (incoming.isRoomDecline()) {
+        if (auto *room = findDialog<GCMainDlg *>(dm.from())) {
+            const auto decline = dm.mucDecline();
+            const auto contact = decline.from().bare();
+            room->appendSysMsg(decline.reason().isEmpty()
+                                   ? tr("%1 declined your invitation.").arg(contact)
+                                   : tr("%1 declined your invitation. Reason: %2").arg(contact, decline.reason()),
+                               true);
+            return;
+        }
+        if (dm.body().isEmpty())
+            return;
+    }
+#endif
 
     // skip headlines?
-    if (_m.type() == "headline" && PsiOptions::instance()->getOption("options.messages.ignore-headlines").toBool())
+    if (dm.type() == Message::Type::Headline
+        && PsiOptions::instance()->getOption("options.messages.ignore-headlines").toBool())
         return;
 
-    if (_m.getForm().registrarType() == "urn:xmpp:captcha") {
-        CaptchaChallenge challenge(_m);
+    if (dm.type() != Message::Type::Error && dm.getForm().registrarType() == "urn:xmpp:captcha") {
+        CaptchaChallenge challenge(dm);
         if (challenge.isValid()) {
-            QWidget *   pw      = nullptr;
+            if (selfMessage) {
+                return;
+            }
+            QWidget    *pw      = nullptr;
             MUCJoinDlg *joinDlg = nullptr;
-            if (_m.from().resource().isEmpty()) {
-                pw = findDialog<GCMainDlg *>(_m.from());
+            if (dm.from().resource().isEmpty()) {
+                pw = findDialog<GCMainDlg *>(dm.from());
                 if (!pw) {
-                    joinDlg = findDialog<MUCJoinDlg *>(_m.from());
+                    joinDlg = findDialog<MUCJoinDlg *>(dm.from());
                     pw      = joinDlg;
                 }
             }
             if (!pw) {
-                pw = findChatDialog(_m.from());
+                pw = findChatDialog(dm.from());
             }
             // it's possible there is no any related dialog. like registration form?
-            CaptchaDlg *dlg = new CaptchaDlg(pw, challenge, this);
+            CaptchaDlg *dlg = new CaptchaDlg(pw, dm.from(), dm.body(), challenge, this);
             if (joinDlg) {
                 connect(dlg, &CaptchaDlg::rejected, joinDlg, &MUCJoinDlg::reject);
             }
@@ -2842,32 +3703,45 @@ void PsiAccount::processIncomingMessage(const Message &_m)
     }
 
 #ifdef GROUPCHAT
-    if (_m.type() == "groupchat") {
+    if (dm.type() == Message::Type::Groupchat) {
         MessageEvent::Ptr me(new MessageEvent(_m, this));
+        me->setMucAuthor(incoming.mucAuthor);
         me->setOriginLocal(false);
         handleEvent(me, IncomingStanza);
         return;
     }
 #endif
 
-    UserListItem *u = findFirstRelevant(_m.from());
-    if (u) {
-        if (_m.type() == "chat")
-            u->setLastMessageType(1);
-        else
-            u->setLastMessageType(0);
+    const bool sibling = siblingChat(_m, d->client->jid());
+    const auto key = sibling ? SelfChatEcho::siblingKey(dm.from(), dm.originId(), dm.id()) : QString();
+    const bool received = sibling && (d->selfChatEcho.consumeEnvelope(key) || !selfMessage);
+    if (sibling && d->selfChatEcho.seen(key)) {
+        if (received)
+            d->projectDelivery(dm.from(), d->selfChatEcho.takeDelivery(key));
+        return;
+    }
+    Jid                   dj = _m.displayJid();
+    QList<UserListItem *> ul;
+    if (!selfMessage) {
+        ul = findRelevant(dj);
+        if (content.normal && dm.type() != Message::Type::Error && !ul.isEmpty()) {
+            if (dm.type() == Message::Type::Chat)
+                ul.first()->setLastMessageType(1);
+            else
+                ul.first()->setLastMessageType(0);
+        }
     }
 
-    Message m = _m;
+    Message m   = _m;
+    Message dm2 = m.displayMessage();
 
     // smartchat: try to match up the incoming event to an existing chat
     // (prior to 0.9, m.from() always contained a resource)
-    Jid                   j;
-    ChatDlg *             c;
-    QList<UserListItem *> ul = findRelevant(m.from());
+    ChatDlg *c;
 
     // ignore events from non-roster JIDs?
-    if (ul.isEmpty() && PsiOptions::instance()->getOption("options.messages.ignore-non-roster-contacts").toBool()) {
+    if (!selfMessage && ul.isEmpty()
+        && PsiOptions::instance()->getOption("options.messages.ignore-non-roster-contacts").toBool()) {
         if (PsiOptions::instance()->getOption("options.messages.exclude-muc-from-ignore").toBool()) {
 #ifdef GROUPCHAT
             GCMainDlg *w = findDialog<GCMainDlg *>(Jid(_m.from().bare()));
@@ -2880,47 +3754,68 @@ void PsiAccount::processIncomingMessage(const Message &_m)
         }
     }
 
-    if (ul.isEmpty())
-        j = m.from().bare();
-    else
-        j = ul.first()->jid();
+
+    const bool roomPrivate = AccountIncomingMessage::isMarkedRoomPrivate(m) || isRoomPrivatePeer(dj);
+    if (!roomPrivate)
+        dj = ul.isEmpty() ? Jid(dj.bare()) : ul.first()->jid();
 
     /*c = findChatDialog(j);
     if(!c)
         c = findChatDialog(m.from().full());*/
 
-    if (m.type() == "error") {
-        Stanza::Error           err  = m.error();
-        QPair<QString, QString> desc = err.description();
-        QString                 msg  = desc.first + ".\n" + desc.second;
-        if (!err.text.isEmpty())
-            msg += "\n" + err.text;
-
-        m.setBody(msg + "\n------\n" + m.body());
+    if (dm2.type() == Message::Type::Error) {
+        if (selfMessage)
+            return;
+        m = incoming.errorNotice();
+        m.setBody(tr("Message error: %1").arg(m.body()));
     } else {
         // only toggle if not an invite or body is not empty
         if (_m.invite().isEmpty() && !_m.body().isEmpty() && _m.mucInvites().isEmpty()
             && _m.rosterExchangeItems().isEmpty())
-            toggleSecurity(_m.from(), _m.wasEncrypted());
+            toggleSecurity(dj, _m.wasEncrypted());
+
+        // A live direct message can establish or restore the outgoing method.
+        // Base the choice on the successful decryption result.
+        if (d->encryptionController && !roomPrivate && (!selfMessage || sibling)
+            && !groupchats().contains(dj.bare())
+            && _m.invite().isEmpty() && _m.mucInvites().isEmpty() && _m.rosterExchangeItems().isEmpty()) {
+            const bool followPeer
+                = PsiOptions::instance()->getOption(PsiEncryptionController::FollowPeerOption, true).toBool();
+            // A sent carbon may be the only usable copy from our other device.
+            const auto method = selfMessage
+                ? AccountIncomingMessage(dm, incoming.encryption ? &*incoming.encryption : nullptr)
+                      .directReplyMethod(followPeer, d->client->jid())
+                : incoming.directReplyMethod(followPeer, d->client->jid());
+            if (method) {
+                if (method->isEmpty()) {
+                    if (!d->encryptionController->selectedMethod(dj).isEmpty())
+                        d->encryptionController->setSelectedMethod(dj, {});
+                } else if (!dm.hasMUCUser() && !findGCContact(dm.from())) {
+                    d->encryptionController->adoptIncomingMethod(dj, *method, EncryptionMethod::XmppStanza);
+                }
+            }
+        }
 
         // Roster item exchange
-        if (!_m.rosterExchangeItems().isEmpty()) {
-            RosterExchangeEvent::Ptr ree(new RosterExchangeEvent(j, _m.rosterExchangeItems(), _m.body(), this));
+        if (!_m.forwarded().isCarbons() && !_m.rosterExchangeItems().isEmpty()) {
+            RosterExchangeEvent::Ptr ree(new RosterExchangeEvent(dj, _m.rosterExchangeItems(), _m.body(), this));
             handleEvent(ree, IncomingStanza);
             return;
         }
 
         // change the type?
-        if (m.type() != "headline" && m.invite().isEmpty() && m.mucInvites().isEmpty()) {
+        if (content.normal && dm2.type() != Message::Type::Headline && dm2.invite().isEmpty()
+            && dm2.mucInvites().isEmpty()) {
             const QString type
                 = PsiOptions::instance()->getOption("options.messages.force-incoming-message-type").toString();
             if (type == "message")
-                m.setType("");
+                dm2.setType(Message::Type::Normal);
             else if (type == "chat")
-                m.setType("chat");
+                dm2.setType(Message::Type::Chat);
             else if (type == "current-open") {
-                c = nullptr;
-                for (ChatDlg *cl : findChatDialogs(m.from(), false)) {
+                c                = nullptr;
+                const auto &dlgs = findChatDialogs(dj, roomPrivate);
+                for (ChatDlg *cl : dlgs) {
                     if (cl->autoSelectContact() || cl->jid().resource().isEmpty()
                         || m.from().resource() == cl->jid().resource()) {
                         c = cl;
@@ -2928,9 +3823,9 @@ void PsiAccount::processIncomingMessage(const Message &_m)
                     }
                 }
                 if (c != nullptr && !c->isHidden())
-                    m.setType("chat");
+                    dm2.setType(Message::Type::Chat);
                 else
-                    m.setType("");
+                    dm2.setType(Message::Type::Normal);
             }
         }
 
@@ -2938,24 +3833,50 @@ void PsiAccount::processIncomingMessage(const Message &_m)
         // if(m.type() == "chat" && (!m.urlList().isEmpty() || !m.subject().isEmpty()))
         //    m.setType("");
 
-        if (m.messageReceipt() == ReceiptRequest && !m.id().isEmpty()
-            && PsiOptions::instance()->getOption("options.ui.notifications.send-receipts").toBool()) {
-            UserListItem *u;
-            if (j.compare(d->self.jid(), false) || groupchats().contains(j.bare())
-                || (!d->loginStatus.isInvisible() && (u = d->userList.find(j))
-                    && (u->subscription().type() == Subscription::To
-                        || u->subscription().type() == Subscription::Both))) {
-                Message tm(m.from());
-                tm.setMessageReceiptId(m.id());
-                tm.setMessageReceipt(ReceiptReceived);
-                dj_sendMessage(tm, false);
+        if (dm2.messageReceipt() == ReceiptRequest) {
+            QString id;
+            switch (m.forwarded().type()) {
+            case Forwarding::ForwardedNone:
+            case Forwarding::ForwardedMessage:
+            case Forwarding::ForwardedCarbonsReceived:
+                id = dm2.id();
+                break;
+            default:
+                break;
+            }
+            if (!id.isEmpty() && PsiOptions::instance()->getOption("options.ui.notifications.send-receipts").toBool()) {
+                UserListItem *u;
+                if (dj.compare(d->self.jid(), false) || groupchats().contains(dj.bare())
+                    || (!d->loginStatus.isInvisible() && (u = d->userList.find(dj))
+                        && (u->subscription().type() == Subscription::To
+                            || u->subscription().type() == Subscription::Both))) {
+                    incoming.sendReceipt(
+                        d->client, [guard = QPointer<PsiAccount>(this)](const Message &receipt,
+                                                                        const QString &fingerprint) {
+                            if (guard)
+                                guard->finishSentMessage(receipt, true, fingerprint);
+                        });
+                }
             }
         }
+
+        // JMI messages are protocol signalling, not chat events. Process
+        // ordinary message receipts above, but do not put the signalling
+        // stanza itself into the user's message/event queue.
+        if (dm2.jingleMessageInitiation().isValid())
+            return;
     }
 
-    MessageEvent::Ptr me(new MessageEvent(m, this));
-    me->setOriginLocal(false);
-    handleEvent(me, IncomingStanza);
+    const auto ciphertextIdentity = incoming.encryption
+        ? HistoryArchive::ciphertextIdentity(incoming.encryption->methodId, incoming.encryption->ciphertextFingerprint)
+        : QString();
+    MessageEvent::Ptr me(new MessageEvent(m, this, ciphertextIdentity));
+    me->setOriginLocal(selfMessage || sibling);
+    if (sibling)
+        d->selfChatEcho.rememberSibling(key, dm.id());
+    handleEvent(me, IncomingStanza, &incoming, !content.normal);
+    if (received)
+        d->projectDelivery(dm.from(), d->selfChatEcho.takeDelivery(key));
 }
 
 void PsiAccount::client_subscription(const Jid &j, const QString &str, const QString &nick)
@@ -3021,6 +3942,10 @@ void PsiAccount::client_incomingJingle(Jingle::Session *session)
 {
     if (!session)
         return;
+#ifdef WHITEBOARDING
+    if (d->wbManager && d->wbManager->incomingSession(session))
+        return;
+#endif
     QString ns = session->preferredApplication();
 #ifdef FILETRANSFER
     if (ns == Jingle::FileTransfer::NS) {
@@ -3030,16 +3955,7 @@ void PsiAccount::client_incomingJingle(Jingle::Session *session)
             return;
         }
 
-        if (!psi()->fileSharingManager()->jingleAutoAcceptIncomingDownloadRequest(session)) {
-            // make sure there are only file offers
-            for (auto const &a : session->contentList()) {
-                if (a->senders() != Jingle::Origin::Initiator) {
-                    session->terminate(XMPP::Jingle::Reason::FailedApplication,
-                                       "file request failed, so expected only file offer");
-                    return;
-                }
-            }
-
+        if (!psi()->fileSharingManager()->answerFileRequest(session, this)) {
             FileEvent::Ptr fe(new FileEvent(session->peer().full(), session, this));
             fe->setTimeStamp(QDateTime::currentDateTime());
             handleEvent(fe, IncomingStanza);
@@ -3052,12 +3968,13 @@ FileSharingDeviceOpener *PsiAccount::fileSharingDeviceOpener() const { return d-
 
 void PsiAccount::reconnect()
 {
-    if (doReconnect && !isConnected()) {
+    if (doReconnect && !d->stream && !d->loginInProgress && !isDisconnecting) {
         // printf("PsiAccount: [%s] reconnecting...\n", name().latin1());
-        emit reconnecting();
-        v_isActive = false;
-        d->startReconnectTimeout();
-        login();
+        const auto generation = d->connectionGeneration;
+        emit       reconnecting();
+        // A reconnecting handler can cancel the retry or start it itself.
+        if (generation == d->connectionGeneration && doReconnect && !d->stream && !isDisconnecting)
+            login();
     }
 }
 
@@ -3068,6 +3985,10 @@ Status PsiAccount::loggedOutStatus() { return Status(Status::Offline, tr("Logged
 void PsiAccount::setStatus(const Status &_s, bool withPriority, bool isManualStatus)
 {
     Status s = _s;
+    if (isServerless() && (!s.isAvailable() || s.isInvisible())) {
+        d->serverlessRestartStatus.reset();
+        s = Status(Status::Offline);
+    }
     if (!withPriority)
         s.setPriority(d->acc.defaultPriority(s));
 
@@ -3083,12 +4004,9 @@ void PsiAccount::setStatus(const Status &_s, bool withPriority, bool isManualSta
 
     // Block all transports' contacts' status change popups from popping
     {
-        Roster::ConstIterator rit = d->acc.roster.constBegin();
-        for (; rit != d->acc.roster.constEnd(); ++rit) {
-            const RosterItem &i = *rit;
-            if (i.jid()
-                    .node()
-                    .isEmpty() /*&& i.jid().resource() == "registered"*/) // it is very likely then, that it's transport
+        for (const auto &i : std::as_const(d->acc.roster)) {
+            if (i.jid().node().isEmpty() /*&& i.jid().resource() == "registered"*/) // it is very likely then,
+                                                                                    // that it's transport
                 new BlockTransportPopup(d->blockTransportPopupList,
                                         i.jid()); // FIXME this code looks like a source for memory leak
         }
@@ -3101,8 +4019,13 @@ void PsiAccount::setStatus(const Status &_s, bool withPriority, bool isManualSta
         // if we are in the process of disconnecting, then do nothing.
         //   the desired status will be noted in loginStatus for
         //   reconnect
-        if (isDisconnecting)
+        if (isDisconnecting) {
+            if (isServerless()) {
+                d->serverlessRestartStatus = s;
+                qCDebug(serverlessLifecycleLog) << "queued online status while disconnecting";
+            }
             return;
+        }
 
         // if client is not active then attempt to login
         if (!isActive()) {
@@ -3116,8 +4039,13 @@ void PsiAccount::setStatus(const Status &_s, bool withPriority, bool isManualSta
 
         // change status
         else {
+            if (isServerless() && d->serverless) {
+                setStatusActual(s);
+                return;
+            }
             if (!isConnected()) {
                 cleanupStream();
+                v_isActive = false;
                 login();
             }
             if (rosterDone) {
@@ -3125,9 +4053,9 @@ void PsiAccount::setStatus(const Status &_s, bool withPriority, bool isManualSta
             }
 
             if (s.isInvisible()) { //&&Pass invis to transports KEVIN
-                // this is a nasty hack to let the transports know we're invisible, since they get an offline packet
-                // when we go invisible
-                for (UserListItem *u : d->userList) {
+                // this is a nasty hack to let the transports know we're invisible, since they get an offline
+                // packet when we go invisible
+                for (UserListItem *u : std::as_const(d->userList)) {
                     if (u->isTransport()) {
                         JT_Presence *j = new JT_Presence(d->client->rootTask());
                         j->pres(u->jid(), s);
@@ -3149,7 +4077,7 @@ void PsiAccount::showStatusDialog(const QString &presetName)
     Status        status(preset.status(), preset.message(),
                   preset.priority().hasValue() ? preset.priority().value() : this->status().priority());
     StatusSetDlg *w = new StatusSetDlg(this, status, preset.priority().hasValue());
-    connect(w, SIGNAL(set(const XMPP::Status &, bool, bool)), SLOT(setStatus(const XMPP::Status &, bool, bool)));
+    connect(w, &StatusSetDlg::set, this, &PsiAccount::setStatus);
     w->show();
 }
 
@@ -3161,10 +4089,11 @@ int PsiAccount::defaultPriority(const XMPP::Status &s) { return d->acc.defaultPr
  */
 bool PsiAccount::passwordPrompt()
 {
+    const auto generation = d->connectionGeneration;
     PassDialog dialog(d->jid.full());
     dialog.setSavePassword(d->acc.opt_pass);
 
-    if (dialog.exec() == QDialog::Accepted && !dialog.password().isEmpty()) {
+    if (dialog.exec() == QDialog::Accepted && generation == d->connectionGeneration && !dialog.password().isEmpty()) {
         d->acc.pass     = dialog.password();
         d->acc.opt_pass = dialog.savePassword();
         savePassword();
@@ -3238,20 +4167,28 @@ void PsiAccount::setStatusDirect(const Status &_s, bool withPriority)
 
 void PsiAccount::setStatusActual(const Status &_s)
 {
-    Status s = _s;
-
-    if (!presenceSent) {
+    if (isServerless()) {
+        if (!_s.isAvailable() || _s.isInvisible()) {
+            logout(false, loggedOutStatus());
+            return;
+        }
+        d->loginStatus = _s;
+        d->client->setPresence(_s);
+        if (isConnected()) {
+            const bool initial = !presenceSent;
+            presenceSent       = true;
+            stateChanged();
+            if (initial)
+                sentInitialPresence();
+        }
+        return;
+    }
+    const Status s = _s;
+    if (!presenceSent)
         simulateRosterOffline();
-    }
 
-    // Add vcard photo hash if available
-    if (!d->photoHash.isEmpty()) {
-        s.setPhotoHash(d->photoHash);
-    }
-
-    // Set the status
     d->loginStatus = s;
-    d->client->setPresence(s);
+    d->client->setPresence(d->ownAvatar.forPresence(s));
     if (presenceSent) {
         stateChanged();
     } else {
@@ -3265,7 +4202,11 @@ void PsiAccount::setStatusActual(const Status &_s)
 
 bool PsiAccount::noPopup() const { return d->noPopup(UserAction); }
 
-void PsiAccount::sentInitialPresence() { QTimer::singleShot(15000, this, SLOT(enableNotifyOnline())); }
+void PsiAccount::sentInitialPresence()
+{
+    QTimer::singleShot(15000, this, SLOT(enableNotifyOnline()));
+    d->displayedSync->start();
+}
 
 void PsiAccount::capsChanged(const Jid &j)
 {
@@ -3282,7 +4223,8 @@ void PsiAccount::capsChanged(const Jid &j)
         os      = cm->osVersion(j);
     }
 
-    for (UserListItem *u : findRelevant(j)) {
+    const auto &items = findRelevant(j);
+    for (UserListItem *u : items) {
         UserResourceList::Iterator rit   = u->userResourceList().find(j.resource());
         bool                       found = !(rit == u->userResourceList().end());
         if (!found)
@@ -3322,7 +4264,7 @@ void PsiAccount::publishTune(const Tune &tune)
         t.appendChild(textTag(doc, "length", QString::number(tune.time())));
 
     d->lastTune = tune;
-    d->pepManager->publish("http://jabber.org/protocol/tune", PubSubItem("current", t));
+    publishPep(t);
 }
 
 void PsiAccount::setAutoAwayStatus(AutoAway status) { d->setAutoAway(status); }
@@ -3368,6 +4310,12 @@ void PsiAccount::playSound(PsiAccount::SoundType _onevent)
         break;
     case eFTComplete:
         str = PsiOptions::instance()->getOption("options.ui.notifications.sounds.completed-file-transfer").toString();
+        break;
+    case eIncomingCall:
+        str = PsiOptions::instance()->getOption("options.ui.notifications.sounds.incoming-call").toString();
+        break;
+    case eOutgoingCall:
+        str = PsiOptions::instance()->getOption("options.ui.notifications.sounds.outgoing-call").toString();
         break;
     default:
         Q_ASSERT(false);
@@ -3427,23 +4375,16 @@ ChatDlg *PsiAccount::findChatDialog(const Jid &jid, bool compareResource) const
     return findDialog<ChatDlg *>(jid, compareResource);
 }
 
-ChatDlg *PsiAccount::findChatDialogEx(const Jid &jid, bool ignoreResource) const
+ChatDlg *PsiAccount::findChatDialogEx(const Jid &jid) const
 {
-    ChatDlg *cm1 = nullptr;
-    ChatDlg *cm2 = nullptr;
-    for (ChatDlg *cl : findChatDialogs(jid, false)) {
-        if (cl->autoSelectContact() || ignoreResource)
-            return cl;
-        if (!cm1 && jid.resource() == cl->jid().resource()) {
-            cm1 = cl;
-            continue;
-        }
-        if (!cm2 && cl->jid().resource().isEmpty())
-            cm2 = cl;
+    // Room resources are different people, including for sent carbons.
+    if (d->groupchats.contains(jid.bare()) || isRoomPrivatePeer(jid))
+        return findChatDialog(jid);
+    for (auto *chat : findChatDialogs(jid, false)) {
+        if (!isRoomPrivatePeer(chat->jid()))
+            return chat;
     }
-    if (cm1)
-        return cm1;
-    return cm2;
+    return nullptr;
 }
 
 QList<ChatDlg *> PsiAccount::findChatDialogs(const Jid &jid, bool compareResource) const
@@ -3523,11 +4464,13 @@ void PsiAccount::changePW()
     }
 }
 
-void PsiAccount::showXmlConsole()
+void PsiAccount::showXmlConsole(const QString &filterJid)
 {
     if (!d->xmlConsole) {
         d->xmlConsole = new XmlConsole(this);
     }
+    if (!filterJid.isEmpty())
+        d->xmlConsole->showForJid(filterJid);
     bringToFront(d->xmlConsole);
 }
 
@@ -3537,7 +4480,7 @@ void PsiAccount::openAddUserDlg(const Jid &jid, const QString &nick, const QStri
 {
     QStringList gl, services, names;
     UserListIt  it(d->userList);
-    for (UserListItem *u : d->userList) {
+    for (UserListItem *u : std::as_const(d->userList)) {
         if (u->isTransport()) {
             services += u->jid().full();
             names += JIDUtil::nickOrJid(u->name(), u->jid().full());
@@ -3554,8 +4497,7 @@ void PsiAccount::openAddUserDlg(const Jid &jid, const QString &nick, const QStri
     } else {
         w = new AddUserDlg(jid, nick, group, gl, this);
     }
-    connect(w, SIGNAL(add(const XMPP::Jid &, const QString &, const QStringList &, bool)),
-            SLOT(dj_add(const XMPP::Jid &, const QString &, const QStringList &, bool)));
+    connect(w, &AddUserDlg::add, this, &PsiAccount::dj_add);
     w->show();
 }
 
@@ -3578,7 +4520,7 @@ void PsiAccount::doWakeup()
 void PsiAccount::actionDisco(const Jid &j, const QString &node)
 {
     DiscoDlg *w = new DiscoDlg(this, j, node);
-    connect(w, SIGNAL(featureActivated(QString, Jid, QString)), SLOT(featureActivated(QString, Jid, QString)));
+    connect(w, &DiscoDlg::featureActivated, this, &PsiAccount::featureActivated);
     w->show();
 }
 
@@ -3615,7 +4557,12 @@ void PsiAccount::actionSendStatus(const Jid &jid)
 {
     StatusSetDlg *w = new StatusSetDlg(psi(), makeLastStatus(status().type()), lastPriorityNotEmpty());
     w->setJid(jid);
-    connect(w, SIGNAL(setJid(const Jid &, const Status &)), SLOT(setStatusFromDialog(const Jid &, const Status &)));
+    connect(w, qOverload<const Jid &, const Status &>(&StatusSetDlg::setJid), this,
+            [this](const Jid &j, const Status &s) {
+                JT_Presence *p = new JT_Presence(client()->rootTask());
+                p->pres(j, s);
+                p->go(true);
+            });
     w->show();
 }
 
@@ -3645,7 +4592,7 @@ void PsiAccount::actionJoin(const ConferenceBookmark &bookmark, bool connectImme
         || !PsiOptions::instance()->getOption("options.ui.muc.hide-on-autojoin").toBool())
         w->show();
     w->setJid(bookmark.jid());
-    w->setNick(bookmark.nick().isEmpty() ? JIDUtil::nickOrJid(this->nick(), d->jid.node()) : bookmark.nick());
+    w->setNick(bookmark.nick().isEmpty() ? this->nick() : bookmark.nick());
     w->setPassword(bookmark.password());
     if (connectImmediately) {
         w->doJoin(reason);
@@ -3673,7 +4620,8 @@ void PsiAccount::stateChanged()
 
 void PsiAccount::simulateContactOffline(const XMPP::Jid &contact)
 {
-    for (UserListItem *u : findRelevant(contact)) {
+    const auto &items = findRelevant(contact);
+    for (UserListItem *u : items) {
         simulateContactOffline(u);
     }
 }
@@ -3683,9 +4631,8 @@ void PsiAccount::simulateContactOffline(UserListItem *u)
     UserResourceList rl = u->userResourceList();
     u->setPresenceError("");
     if (!rl.isEmpty()) {
-        for (UserResourceList::ConstIterator rit = rl.begin(); rit != rl.end(); ++rit) {
-            const UserResource &r = *rit;
-            Jid                 j = u->jid();
+        for (const auto &r : rl) {
+            Jid j = u->jid();
             if (u->isConference()) {
                 userListItemUnavailable(u, j, r);
             } else {
@@ -3706,12 +4653,12 @@ void PsiAccount::simulateRosterOffline()
     emit beginBulkContactUpdate();
 
     notifyOnlineOk = false;
-    for (UserListItem *u : d->userList)
+    for (UserListItem *u : std::as_const(d->userList))
         simulateContactOffline(u);
 
     // self
     {
-        UserListItem *   u  = &d->self;
+        UserListItem    *u  = &d->self;
         UserResourceList rl = u->userResourceList();
         for (auto rit = rl.constBegin(); rit != rl.constEnd(); ++rit) {
             Jid j = u->jid();
@@ -3739,13 +4686,13 @@ void PsiAccount::enableNotifyOnline()
         notifyOnlineOk = true;
 }
 
-void PsiAccount::itemRetracted(const Jid &j, const QString &n, const PubSubRetraction &item)
+void PsiAccount::itemRetracted(const Jid &j, const QString &n)
 {
-    Q_UNUSED(item);
     // User Tune
     if (n == "http://jabber.org/protocol/tune") {
         // Parse tune
-        for (UserListItem *u : findRelevant(j)) {
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             // FIXME: try to find the right resource using XEP-33 'replyto'
             // UserResourceList::Iterator rit = u->userResourceList().find(<resource>);
             // bool found = (rit == u->userResourceList().end()) ? false: true;
@@ -3755,19 +4702,22 @@ void PsiAccount::itemRetracted(const Jid &j, const QString &n, const PubSubRetra
             cpUpdate(*u);
         }
     } else if (n == "http://jabber.org/protocol/mood") {
-        for (UserListItem *u : findRelevant(j)) {
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             u->setMood(Mood());
             cpUpdate(*u);
         }
     } else if (n == "http://jabber.org/protocol/activity") {
-        for (UserListItem *u : findRelevant(j)) {
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             u->setActivity(Activity());
             cpUpdate(*u);
         }
     } else if (n == "http://jabber.org/protocol/geoloc") {
         // FIXME: try to find the right resource using XEP-33 'replyto'
         // see tune case above
-        for (UserListItem *u : findRelevant(j)) {
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             u->setGeoLocation(GeoLocation());
             cpUpdate(*u);
         }
@@ -3791,7 +4741,8 @@ void PsiAccount::itemPublished(const Jid &j, const QString &n, const PubSubItem 
         if (!e.isNull())
             tune += e.text();
 
-        for (UserListItem *u : findRelevant(j)) {
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             // FIXME: try to find the right resource using XEP-33 'replyto'
             // UserResourceList::Iterator rit = u->userResourceList().find(<resource>);
             // bool found = (rit == u->userResourceList().end()) ? false: true;
@@ -3801,14 +4752,16 @@ void PsiAccount::itemPublished(const Jid &j, const QString &n, const PubSubItem 
             cpUpdate(*u);
         }
     } else if (n == "http://jabber.org/protocol/mood") {
-        Mood mood(item.payload());
-        for (UserListItem *u : findRelevant(j)) {
+        Mood        mood(item.payload());
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             u->setMood(mood);
             cpUpdate(*u);
         }
     } else if (n == "http://jabber.org/protocol/activity") {
-        Activity activity(item.payload());
-        for (UserListItem *u : findRelevant(j)) {
+        Activity    activity(item.payload());
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             u->setActivity(activity);
             cpUpdate(*u);
         }
@@ -3816,11 +4769,36 @@ void PsiAccount::itemPublished(const Jid &j, const QString &n, const PubSubItem 
         // FIXME: try to find the right resource using XEP-33 'replyto'
         // see tune case above
         GeoLocation geoloc(item.payload());
-        for (UserListItem *u : findRelevant(j)) {
+        const auto &items = findRelevant(j);
+        for (UserListItem *u : items) {
             u->setGeoLocation(geoloc);
             cpUpdate(*u);
         }
+    } else if (VCardFactory::isVCard4Item(n, item.payload())) {
+        // we are interested only in our own at the moment
+        if (j.compare(d->jid, false)) {
+            VCard4::VCard vcard(item.payload());
+            QString       nick = d->jid.node();
+            if (vcard) {
+                if (!vcard.nickName().isEmpty()) {
+                    d->nickFromVCard = true;
+                    nick             = vcard.nickName();
+                } else if (!vcard.fullName().isEmpty()) {
+                    d->nickFromVCard = true;
+                    nick             = vcard.fullName();
+                }
+                setNick(nick);
+            }
+        }
     }
+}
+
+Jid PsiAccount::occupantIdentity(const Jid &address) const
+{
+    const auto *occupant = findGCContact(address);
+    if (!occupant || !occupant->status.isAvailable() || !occupant->status.hasMUCItem())
+        return {};
+    return occupant->status.mucItem().jid();
 }
 
 Jid PsiAccount::realJid(const Jid &j) const
@@ -3845,7 +4823,7 @@ QList<UserListItem *> PsiAccount::findRelevant(const Jid &j) const
     if (j.compare(d->self.jid(), false))
         list.append(&d->self);
     else {
-        for (UserListItem *u : d->userList) {
+        for (UserListItem *u : std::as_const(d->userList)) {
             if (!u->jid().compare(j, false))
                 continue;
 
@@ -3855,7 +4833,7 @@ QList<UserListItem *> PsiAccount::findRelevant(const Jid &j) const
             } else {
                 // skip status changes from muc participants
                 // if the MUC somehow got into userList.
-                if (!j.resource().isEmpty() && d->groupchats.contains(j.bare()))
+                if (isRoomPrivatePeer(j))
                     continue;
             }
             list.append(u);
@@ -3916,22 +4894,19 @@ void PsiAccount::cpUpdate(const UserListItem &u, const QString &rname, bool from
 EventDlg *PsiAccount::createEventDlg(const Jid &j)
 {
     EventDlg *w = new EventDlg(j, this, true);
-    connect(w, SIGNAL(aReadNext(const Jid &)), SLOT(processReadNext(const Jid &)));
-    connect(w, SIGNAL(aChat(const Jid &)), SLOT(actionOpenChat2(const Jid &)));
-    connect(w, SIGNAL(aReply(const Jid &, const QString &, const QString &, const QString &)),
-            SLOT(dj_replyMessage(const Jid &, const QString &, const QString &, const QString &)));
-    connect(w, SIGNAL(aAuth(const Jid &)), SLOT(ed_addAuth(const Jid &)));
-    connect(w, SIGNAL(aDeny(const Jid &)), SLOT(ed_deny(const Jid &)));
-    connect(w, SIGNAL(aHttpConfirm(const PsiHttpAuthRequest &)), SLOT(dj_confirmHttpAuth(const PsiHttpAuthRequest &)));
-    connect(w, SIGNAL(aHttpDeny(const PsiHttpAuthRequest &)), SLOT(dj_denyHttpAuth(const PsiHttpAuthRequest &)));
-    connect(w, SIGNAL(aRosterExchange(const RosterExchangeItems &)),
-            SLOT(dj_rosterExchange(const RosterExchangeItems &)));
-    connect(d->psi, SIGNAL(emitOptionsUpdate()), w, SLOT(optionsUpdate()));
-    connect(this, SIGNAL(updateContact(const Jid &)), w, SLOT(updateContact(const Jid &)));
-    connect(w, SIGNAL(aFormSubmit(const XData &, const QString &, const Jid &)),
-            SLOT(dj_formSubmit(const XData &, const QString &, const Jid &)));
-    connect(w, SIGNAL(aFormCancel(const XData &, const QString &, const Jid &)),
-            SLOT(dj_formCancel(const XData &, const QString &, const Jid &)));
+    connect(w, &EventDlg::aReadNext, this, qOverload<const Jid &>(&PsiAccount::processReadNext));
+    connect(w, &EventDlg::aChat, this, &PsiAccount::actionOpenChat2);
+    connect(w, &EventDlg::aReply, this,
+            qOverload<const Jid &, const QString &, const QString &, const QString &>(&PsiAccount::dj_replyMessage));
+    connect(w, &EventDlg::aAuth, this, &PsiAccount::ed_addAuth);
+    connect(w, &EventDlg::aDeny, this, &PsiAccount::ed_deny);
+    connect(w, &EventDlg::aHttpConfirm, this, &PsiAccount::dj_confirmHttpAuth);
+    connect(w, &EventDlg::aHttpDeny, this, &PsiAccount::dj_denyHttpAuth);
+    connect(w, &EventDlg::aRosterExchange, this, &PsiAccount::dj_rosterExchange);
+    connect(d->psi, &PsiCon::emitOptionsUpdate, w, &EventDlg::optionsUpdate);
+    connect(this, qOverload<const Jid &>(&PsiAccount::updateContact), w, &EventDlg::updateContact);
+    connect(w, &EventDlg::aFormSubmit, this, &PsiAccount::dj_formSubmit);
+    connect(w, &EventDlg::aFormCancel, this, &PsiAccount::dj_formCancel);
     return w;
 }
 
@@ -3942,12 +4917,20 @@ ChatDlg *PsiAccount::ensureChatDlg(const Jid &j)
     if (!c) {
         // create the chatbox
         c = ChatDlg::create(j, this, d->tabManager);
-        connect(c, &ChatDlg::aSend, this, [this](XMPP::Message &msg) { dj_sendMessage(msg); });
+        connect(c, &ChatDlg::aSend, this, [this, c](XMPP::Message &msg, const MessageEvent::Ptr &delivery) {
+            dj_sendMessage(msg, true, c->encryptionSession(), c->encryptionMethodId(), delivery);
+        });
         connect(c, &ChatDlg::messagesRead, this, &PsiAccount::chatMessagesRead);
         connect(c, &ChatDlg::aInfo, this, [this](const XMPP::Jid &jid) { actionInfo(jid); });
         connect(c, &ChatDlg::aHistory, this, &PsiAccount::actionHistory);
         connect(c, &ChatDlg::aFile, this, [this](const XMPP::Jid &jid) { sendFiles(jid); });
-        connect(c, &ChatDlg::aVoice, this, &PsiAccount::actionVoice);
+        // A resource chosen in the chat is called as is; otherwise all of the contact's devices ring.
+        connect(c, &ChatDlg::aVoice, this, [this, c](const XMPP::Jid &jid) {
+            c->autoSelectContact() ? actionVoice(jid) : actionVoiceSpecific(jid);
+        });
+        connect(c, &ChatDlg::aWhiteboard, this, [this, c](const XMPP::Jid &jid) {
+            c->autoSelectContact() ? actionOpenWhiteboard(jid) : actionOpenWhiteboardSpecific(jid);
+        });
         connect(d->psi, &PsiCon::emitOptionsUpdate, c, &ChatDlg::optionsUpdate);
         connect(this, static_cast<void (PsiAccount::*)(const XMPP::Jid &, bool)>(&PsiAccount::updateContact), c,
                 &ChatDlg::updateContact);
@@ -3991,7 +4974,7 @@ void PsiAccount::changeStatus(int x, bool forceDialog)
     if (forceDialog
         || (!optionName.isEmpty() && o->getOption("options.status.ask-for-message-on-" + optionName).toBool())) {
         StatusSetDlg *w = new StatusSetDlg(this, makeLastStatus(x), lastPriorityNotEmpty());
-        connect(w, SIGNAL(set(const XMPP::Status &, bool, bool)), SLOT(setStatus(const XMPP::Status &, bool, bool)));
+        connect(w, &StatusSetDlg::set, this, &PsiAccount::setStatus);
         w->show();
     } else {
         Status status;
@@ -4016,14 +4999,62 @@ void PsiAccount::changeStatus(int x, bool forceDialog)
     }
 }
 
-void PsiAccount::actionVoice(const Jid &j)
+static bool callCapable(const XMPP::Features &features)
 {
-    Jid j2 = j;
-    if (j.resource().isEmpty()) {
-        UserListItem *u = find(j);
-        if (u && u->isAvailable())
-            j2 = j2.withResource((*u->userResourceList().priority()).name());
-    }
+    return features.test(QStringLiteral("urn:xmpp:jingle:1"))
+        && features.test(QStringLiteral("urn:xmpp:jingle:transports:ice-udp:1"))
+        && features.test(QStringLiteral("urn:xmpp:jingle:apps:rtp:1"))
+        && features.test(QStringLiteral("urn:xmpp:jingle:apps:dtls:0"))
+        && features.test(QStringLiteral("urn:xmpp:jingle:apps:rtp:audio"));
+}
+
+// Calls \a test for the full JID, or for every available resource of a bare JID.
+template <typename Test> static bool anyResource(const PsiAccount *account, const Jid &jid, Test test)
+{
+    if (!jid.resource().isEmpty())
+        return test(jid);
+    const UserListItem *u = account->find(jid);
+    if (!u)
+        return false;
+    for (const auto &resource : u->userResourceList())
+        if (test(jid.withResource(resource.name())))
+            return true;
+    return false;
+}
+
+bool PsiAccount::canCall(const Jid &jid) const
+{
+    return anyResource(this, jid,
+                       [this](const Jid &full) { return callCapable(d->client->capsManager()->features(full)); });
+}
+
+bool PsiAccount::canWhiteboard(const Jid &jid) const
+{
+    return d->wbManager && anyResource(this, jid, [this](const Jid &full) { return d->wbManager->checkSupport(full); });
+}
+
+bool PsiAccount::callUsesMedia(const Jid &jid) const
+{
+    // Without a media backend, or for a contact that has whiteboards but no calls, the action opens a whiteboard.
+    // Contacts with unknown capabilities are called as before.
+    return AvCallManager::isSupported() && (canCall(jid) || !canWhiteboard(jid));
+}
+
+Jid PsiAccount::sessionTarget(const Jid &jid) const
+{
+    // A call or whiteboard to a contact rings all of its devices; the window sends a proposal to the bare JID
+    // or picks a resource when the devices cannot take proposals. A group chat occupant has only its full JID.
+    if (!jid.resource().isEmpty() && d->groupchats.contains(jid.bare()))
+        return jid;
+    return jid.withResource(QString());
+}
+
+void PsiAccount::actionVoice(const Jid &j) { actionVoiceSpecific(sessionTarget(j)); }
+
+void PsiAccount::actionVoiceSpecific(const Jid &j)
+{
+    // Without media for this contact the call window starts a whiteboard (CallDlg decides).
+    const Jid j2 = j;
 
     CallDlg *w = new CallDlg(this, nullptr);
     w->setAttribute(Qt::WA_DeleteOnClose);
@@ -4068,7 +5099,7 @@ void PsiAccount::sendFiles(const Jid &j, const QStringList &fileList)
         if (u && u->isAvailable())
             j2 = j2.withResource((*u->userResourceList().priority()).name());
     }
-    //#if 0
+    // #if 0
     Features f = client()->capsManager()->features(j2);
 
     if (f.hasJingleFT()) { // we have to check supported transprts as well. but s5b is mandatory
@@ -4077,9 +5108,9 @@ void PsiAccount::sendFiles(const Jid &j, const QStringList &fileList)
         w->show();
         return;
     }
-    //#endif
-    // Create a dialog for each file in the list. Once the xfer dialog itself
-    // supports multiple files, only the 'else' branch needs to stay.
+    // #endif
+    //  Create a dialog for each file in the list. Once the xfer dialog itself
+    //  supports multiple files, only the 'else' branch needs to stay.
     if (!fileList.isEmpty()) {
         for (auto const &f : fileList) {
             FileRequestDlg *w = new FileRequestDlg(j2, d->psi, this, QStringList(f));
@@ -4100,7 +5131,7 @@ void PsiAccount::actionQueryVersion(const Jid &j)
 {
     JT_ClientVersion *task = new JT_ClientVersion(d->client->rootTask());
     task->get(j);
-    connect(task, SIGNAL(finished()), SLOT(queryVersionFinished()));
+    connect(task, &JT_ClientVersion::finished, this, &PsiAccount::queryVersionFinished);
     task->go(true);
 }
 
@@ -4188,7 +5219,7 @@ void PsiAccount::actionDefault(const Jid &j)
             tab->bringToFront();
         }
     } else {
-        if (PsiOptions::instance()->getOption("options.messages.default-outgoing-message-type").toString() == "message")
+        if (PsiOptions::defaultToSingleMessage())
             actionSendMessage(u->jid());
         else
             actionOpenChat(u->jid());
@@ -4221,12 +5252,12 @@ void PsiAccount::actionSendMessage(const QList<XMPP::Jid> &j)
 {
     QString str;
     bool    first = true;
-    for (QList<Jid>::ConstIterator it = j.begin(); it != j.end(); ++it) {
+    for (const auto &jid : j) {
         if (!first)
             str += ", ";
         first = false;
 
-        str += (*it).full();
+        str += jid.full();
     }
 
     EventDlg *w = d->psi->createMessageDlg(str, this);
@@ -4246,7 +5277,8 @@ void PsiAccount::actionSendUrl(const Jid &j)
 
 void PsiAccount::actionRemove(const Jid &j)
 {
-    avatarFactory()->removeManualAvatar(j);
+    // Custom pictures belong to the profile. Removing one roster entry
+    // must not clear another account's picture, even on a rejected request.
     dj_remove(j);
 }
 
@@ -4255,7 +5287,7 @@ void PsiAccount::actionRename(const Jid &j, const QString &name) { dj_rename(j, 
 void PsiAccount::actionGroupRename(const QString &oldname, const QString &newname)
 {
     QList<UserListItem *> nu;
-    for (UserListItem *u : d->userList) {
+    for (UserListItem *u : std::as_const(d->userList)) {
         if (u->inGroup(oldname)) {
             u->removeGroup(oldname);
             u->addGroup(newname);
@@ -4289,27 +5321,27 @@ void PsiAccount::actionHistory(const Jid &j)
 
 void PsiAccount::actionHistoryBox(const PsiEvent::Ptr &e)
 {
-    if (!EventDlg::messagingEnabled())
+    if (!PsiOptions::singleMessagesEnabled())
         return;
 
     EventDlg *w = new EventDlg(e->from(), this, false);
-    connect(w, SIGNAL(aChat(const Jid &)), SLOT(actionOpenChat2(const Jid &)));
-    connect(w, SIGNAL(aReply(const Jid &, const QString &, const QString &, const QString &)),
-            SLOT(dj_replyMessage(const Jid &, const QString &, const QString &, const QString &)));
-    connect(w, SIGNAL(aAuth(const Jid &)), SLOT(ed_addAuth(const Jid &)));
-    connect(w, SIGNAL(aDeny(const Jid &)), SLOT(ed_deny(const Jid &)));
-    connect(w, SIGNAL(aRosterExchange(const RosterExchangeItems &)),
-            SLOT(dj_rosterExchange(const RosterExchangeItems &)));
-    connect(d->psi, SIGNAL(emitOptionsUpdate()), w, SLOT(optionsUpdate()));
+    connect(w, &EventDlg::aChat, this, &PsiAccount::actionOpenChat2);
+    connect(
+        w, &EventDlg::aReply, this,
+        qOverload<const XMPP::Jid &, const QString &, const QString &, const QString &>(&PsiAccount::dj_replyMessage));
+    connect(w, &EventDlg::aAuth, this, &PsiAccount::ed_addAuth);
+    connect(w, &EventDlg::aDeny, this, &PsiAccount::ed_deny);
+    connect(w, &EventDlg::aRosterExchange, this, &PsiAccount::dj_rosterExchange);
+    connect(d->psi, &PsiCon::emitOptionsUpdate, w, &EventDlg::optionsUpdate);
 
-    connect(this, SIGNAL(updateContact(const Jid &)), w, SLOT(updateContact(const Jid &)));
+    connect(this, qOverload<const Jid &>(&PsiAccount::updateContact), w, &EventDlg::updateContact);
     w->updateEvent(e);
     w->show();
 }
 
 ChatDlg *PsiAccount::actionOpenChat(const Jid &j)
 {
-    UserListItem *u = (findGCContact(j)) ? find(j) : find(j.bare());
+    UserListItem *u = isRoomPrivatePeer(j) ? find(j) : find(j.bare());
     if (!u) {
         qWarning("[%s] not in userlist\n", qPrintable(j.full()));
         return nullptr;
@@ -4348,7 +5380,7 @@ ChatDlg *PsiAccount::actionOpenChat(const Jid &j)
 
 // unlike actionOpenChat(), this function will work on jids that aren't
 //   necessarily in the userlist.
-void PsiAccount::actionOpenChat2(const Jid &_j)
+ChatDlg *PsiAccount::actionOpenChat2(const Jid &_j)
 {
     Jid           j = _j;
     UserListItem *u = findFirstRelevant(j);
@@ -4360,8 +5392,7 @@ void PsiAccount::actionOpenChat2(const Jid &_j)
         GCContact *c = findGCContact(j);
         if (c) {
             // if the contact is from a groupchat, use invokeGCChat
-            invokeGCChat(j);
-            return;
+            return invokeGCChat(j);
         } else {
             // otherwise, make an item
             u = new UserListItem;
@@ -4374,7 +5405,7 @@ void PsiAccount::actionOpenChat2(const Jid &_j)
             cpUpdate(*u);
         }
     }
-    actionOpenChat(j);
+    return actionOpenChat(j);
 }
 
 void PsiAccount::actionOpenSavedChat(const Jid &j) { openChat(j, FromXml); }
@@ -4384,28 +5415,7 @@ void PsiAccount::actionOpenChatSpecific(const Jid &j) { openChat(j, UserAction);
 void PsiAccount::actionOpenPassiveChatSpecific(const Jid &j) { openChat(j, UserPassiveAction); }
 
 #ifdef WHITEBOARDING
-void PsiAccount::actionOpenWhiteboard(const Jid &j)
-{
-    UserListItem *u = find(j);
-    if (!u)
-        return;
-
-    // if 'j' is bare, we might want to switch to a specific resource
-    QString res;
-    if (j.resource().isEmpty()) {
-        if (u->isAvailable()) {
-            QString pr = (*u->userResourceList().priority()).name();
-            if (!pr.isEmpty())
-                res = pr;
-        }
-    }
-
-    if (!res.isEmpty()) {
-        actionOpenWhiteboardSpecific(j.withResource(res));
-    } else {
-        actionOpenWhiteboardSpecific(j);
-    }
-}
+void PsiAccount::actionOpenWhiteboard(const Jid &j) { actionOpenWhiteboardSpecific(sessionTarget(j)); }
 
 /*! \brief Opens a whiteboard to \a target.
  *  \a ownJid and \a groupChat should be specified in the case of a group chat session.
@@ -4413,10 +5423,15 @@ void PsiAccount::actionOpenWhiteboard(const Jid &j)
 
 void PsiAccount::actionOpenWhiteboardSpecific(const Jid &target, Jid ownJid, bool groupChat)
 {
-    if (ownJid.isEmpty())
-        ownJid = jid();
-
-    d->wbManager->openWhiteboard(target, ownJid, groupChat, true);
+    Q_UNUSED(ownJid)
+    if (groupChat) {
+        QMessageBox::information(nullptr, tr("Unsupported"), tr("Group chat whiteboards are not supported yet."));
+        return;
+    }
+    CallDlg *w = new CallDlg(this, nullptr);
+    w->setAttribute(Qt::WA_DeleteOnClose);
+    w->setOutgoingWhiteboard(target);
+    w->show();
 }
 #endif
 
@@ -4433,12 +5448,16 @@ void PsiAccount::actionAgentSetStatus(const Jid &j, const Status &s)
 void PsiAccount::actionInfo(const Jid &_j, bool showStatusInfo)
 {
     bool isMucMember = false;
+    bool isSelf      = _j.compare(d->jid, false);
+    bool isMuc       = false;
     Jid  j;
-    if (findGCContact(_j)) {
+    if (!isSelf && findGCContact(_j)) {
         isMucMember = true;
         j           = _j;
     } else {
-        j = _j.bare();
+        auto js = _j.bare();
+        j       = js;
+        isMuc   = d->groupchats.contains(js);
     }
 
     InfoDlg *w = findDialog<InfoDlg *>(j);
@@ -4447,23 +5466,23 @@ void PsiAccount::actionInfo(const Jid &_j, bool showStatusInfo)
         w->infoWidget()->setStatusVisibility(showStatusInfo);
         bringToFront(w);
     } else {
-        VCard vcard;
+        VCard4::VCard vcard;
         if (isMucMember) {
             vcard = VCardFactory::instance()->mucVcard(j);
         } else {
             vcard = VCardFactory::instance()->vcard(j);
         }
-
-        w = new InfoDlg(j.compare(d->jid) ? InfoWidget::Self
+        w = new InfoDlg(isSelf            ? InfoWidget::Self
                             : isMucMember ? InfoWidget::MucContact
+                            : isMuc       ? InfoWidget::MucView
                                           : InfoWidget::Contact,
-                        j, vcard, this, nullptr, true);
+                        j, vcard, this, nullptr);
 
         w->infoWidget()->setStatusVisibility(showStatusInfo);
         w->show();
 
-        // automatically retrieve info if it doesn't exist
-        if (!vcard && loggedIn())
+        // The local cache can predate profile changes made on another device.
+        if ((isSelf || !vcard) && loggedIn())
             w->infoWidget()->doRefresh();
     }
 }
@@ -4558,9 +5577,8 @@ void PsiAccount::actionSearch(const Jid &j)
         bringToFront(w);
     else {
         w = new SearchDlg(j, this);
-        connect(w, SIGNAL(add(const XMPP::Jid &, const QString &, const QStringList &, bool)),
-                SLOT(dj_add(const XMPP::Jid &, const QString &, const QStringList &, bool)));
-        connect(w, SIGNAL(aInfo(const Jid &)), SLOT(actionInfo(const Jid &)));
+        connect(w, &SearchDlg::add, this, &PsiAccount::dj_add);
+        connect(w, &SearchDlg::aInfo, this, [this](const XMPP::Jid &jid) { actionInfo(jid); });
         w->show();
     }
 }
@@ -4572,11 +5590,12 @@ void PsiAccount::actionInvite(const Jid &j, const QString &gc)
     m.setTo(room);
     m.addMUCInvite(MUCInvite(j));
 
-    QString password = d->client->groupChatPassword(room.node(), room.domain());
+    QString password = d->client->groupChatPassword(room.domain(), room.node());
     if (!password.isEmpty())
         m.setMUCPassword(password);
     m.setTimeStamp(QDateTime::currentDateTime());
-    dj_sendMessage(m);
+    // A mediated invitation is addressed to the room but is not a chat message.
+    dj_sendMessage(m, false);
 }
 
 void PsiAccount::actionAssignPgpKey(const Jid &j)
@@ -4664,10 +5683,11 @@ void PsiAccount::openUri(const QUrl &uriToOpen)
         // TODO: default case - be more smart!! ;-)
 
         // if (QMessageBox::question(0, tr("Hmm.."), QString(tr("So, you'd like to open %1 URI, right?\n"
-        //    "Unfortunately, this URI only identifies an entity, but it doesn't say what action to perform (or at least
-        //    Psi cannot understand it). " "So it's pretty much like if I said \"John\" to you - you'd immediately ask
-        //    \"But what about John?\".\n" "So... What about %1??\n" "At worst, you may send a message to %2 to ask what
-        //    to do (and maybe complain about this URI ;)) " "Would you like to do this
+        //    "Unfortunately, this URI only identifies an entity, but it doesn't say what action to perform (or
+        //    at least Psi cannot understand it). " "So it's pretty much like if I said \"John\" to you - you'd
+        //    immediately ask
+        //    \"But what about John?\".\n" "So... What about %1??\n" "At worst, you may send a message to %2 to
+        //    ask what to do (and maybe complain about this URI ;)) " "Would you like to do this
         //    now?")).arg(uri).arg(entity.full()), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) ==
         //    QMessageBox::Yes)
         actionSendMessage(entity);
@@ -4676,6 +5696,103 @@ void PsiAccount::openUri(const QUrl &uriToOpen)
 
 void PsiAccount::dj_sendMessage(Message &m, bool log)
 {
+    const QString methodId = usesAutomaticContactEncryption(m) && d->encryptionController
+        ? d->encryptionController->selectedMethod(m.to())
+        : QString();
+    sendMessageInternal(m, log, nullptr, methodId, true);
+}
+
+void PsiAccount::sendRttMessage(const Jid &peer, const XMPP::Rtt::Packet &packet, const QString &methodId,
+                                std::function<bool()> allowed, std::function<void(bool)> completed)
+{
+    const auto selected = d->encryptionController ? d->encryptionController->selectedMethod(peer) : QString();
+    if (!isConnected() || !loggedIn() || peer.resource().isEmpty() || peer.bare() == jid().bare()
+        || findGCContact(peer) || groupchats().contains(peer.bare()) || !allowed()
+        || (!selected.isEmpty() && selected != methodId)
+        || (!methodId.isEmpty() && (!d->encryptionController
+                                    || !d->encryptionController->fullContentAvailable(peer, methodId)))) {
+        completed(false);
+        return;
+    }
+    Message message(peer);
+    message.setRtt(packet.event, packet.sequence, packet.actions, packet.id);
+    if (!message.rtt()) {
+        completed(false);
+        return;
+    }
+    message.setId(d->client->genUniqueId());
+    message.setType(Message::Type::Chat);
+    message.setProcessingHints(Message::NoStore | Message::NoCopy);
+    message.setCarbonsPrivate(true);
+    const QPointer<XMPP::Stream> stream = d->client->hasStream() ? &d->client->stream() : nullptr;
+    const auto authorize = [this, peer, selected, stream, allowed = std::move(allowed)] {
+        return isConnected() && loggedIn() && d->encryptionController
+            && d->encryptionController->selectedMethod(peer) == selected && allowed()
+            && stream && d->client->hasStream() && &d->client->stream() == stream;
+    };
+    if (!authorize()) {
+        completed(false);
+        return;
+    }
+    const auto stanza = message.toStanza(stream.data());
+    if (stanza.isNull()) {
+        completed(false);
+        return;
+    }
+    if (methodId.isEmpty()) {
+        completed(authorize() && d->client->sendStanza(stanza.element()));
+        return;
+    }
+
+    // RTT is encrypted by the same contact session as ordinary messages,
+    // but the application decides whether its asynchronous result is still relevant.
+    bool transient = false;
+    auto *session = outgoingEncryptionSession(methodId, peer, transient);
+    if (!session || !authorize()) {
+        if (transient && session)
+            session->close();
+        completed(false);
+        return;
+    }
+    XMPP::EncryptionContext operation;
+    operation.recipients = { peer };
+    operation.requireFullContent = true;
+    auto *job = session->encrypt(stanza.element(), operation);
+    if (transient)
+        session->close();
+    const auto finish = [this, job, authorize, completed] {
+        const auto encrypted = job->success() ? job->stanza() : QDomElement();
+        job->deleteLater();
+        completed(!encrypted.isNull() && authorize() && d->client->sendStanza(encrypted));
+    };
+    if (job->isFinished()) {
+        finish();
+    } else {
+        const auto destroyed = connect(job, &QObject::destroyed, this, [completed] { completed(false); });
+        connect(job, &XMPP::EncryptionJob::finished, this, [finish, destroyed] {
+            QObject::disconnect(destroyed);
+            finish();
+        });
+    }
+}
+
+void PsiAccount::dj_sendMessage(Message &m, bool log, XMPP::EncryptedSession *session, const QString &methodId,
+                                const MessageEvent::Ptr &delivery)
+{
+    sendMessageInternal(m, log, session, methodId, false, delivery);
+}
+
+void PsiAccount::sendMessageInternal(Message &m, bool log, XMPP::EncryptedSession *session, const QString &methodId,
+                                     bool allowTransientSession, const MessageEvent::Ptr &delivery)
+{
+    const bool protectedShare = MessageFileShares::requiresEncryption(m);
+    if (protectedShare && methodId.isEmpty()) {
+        if (d->encryptionController)
+            d->encryptionController->reportError(m.to(), tr("The encrypted file key was not sent without encryption."));
+        if (delivery)
+            delivery->finishHistoryCommit(0);
+        return;
+    }
     UserListItem *u = findFirstRelevant(m.to());
 
     if (PsiOptions::instance()->getOption("options.messages.force-incoming-message-type").toString()
@@ -4683,22 +5800,26 @@ void PsiAccount::dj_sendMessage(Message &m, bool log)
         if (u) {
             switch (u->lastMessageType()) {
             case 0:
-                m.setType("");
+                m.setType(Message::Type::Normal);
                 break;
             case 1:
-                m.setType("chat");
+                m.setType(Message::Type::Chat);
                 break;
             }
         }
     }
 
 #ifdef PSI_PLUGINS
-    if (!m.body().isEmpty()) {
+    // A text transformation must not invalidate the complete encrypted URL fallback.
+    if (!protectedShare && !m.body().isEmpty()) {
         QString body    = m.body();
         QString subject = m.subject();
 
-        if (PluginManager::instance()->processOutgoingMessage(this, m.to().full(), body, m.type(), subject))
+        if (PluginManager::instance()->processOutgoingMessage(this, m.to().full(), body, m.typeStr(), subject)) {
+            if (delivery)
+                delivery->finishHistoryCommit(0);
             return;
+        }
         if (body != m.body()) {
             m.setBody(body);
         }
@@ -4717,43 +5838,221 @@ void PsiAccount::dj_sendMessage(Message &m, bool log)
         }
     }
 
-    d->client->sendMessage(m);
-
-    // only toggle if not an invite or body is not empty
-    if (m.invite().isEmpty() && !m.body().isEmpty())
-        toggleSecurity(m.to(), m.wasEncrypted());
-
-    // don't log groupchat or encrypted messages
-    if (log) {
-        if (m.type() != "groupchat" && m.xencrypted().isEmpty()) {
-            int               type = findGCContact(m.to()) ? EDB::GroupChatContact : EDB::Contact;
-            MessageEvent::Ptr me(new MessageEvent(m, this));
-            me->setOriginLocal(true);
-            me->setTimeStamp(QDateTime::currentDateTime());
-            const AddressList al = m.addresses();
-            if (al.isEmpty())
-                logEvent(m.to(), me, type);
-            else {
-                for (const Address &a : al) {
-                    logEvent(a.jid(), me, type);
-                }
-            }
-        }
+    if (!methodId.isEmpty()) {
+        // The legacy OpenPGP chat path submits an already wrapped message
+        // with no method ID. Never send plaintext for an explicit method.
+        sendEncryptedMessage(m, log, methodId, session, allowTransientSession, delivery);
+        return;
     }
 
+    // Use the final body after outgoing plugins have transformed it.
+    MessageFileShares::addMediaLinkOob(m);
+    d->client->sendMessage(m);
+    finishSentMessage(m, log, {}, delivery);
+}
+
+void PsiAccount::finishSentMessage(const Message &sent, bool log, const QString &ciphertextIdentity,
+                                   const MessageEvent::Ptr &delivery)
+{
+    // Let the chat show whether this message actually went out encrypted.
+    if (sent.type() != Message::Type::Groupchat && !sent.id().isEmpty() && !sent.body().isEmpty())
+        if (ChatDlg *chat = findChatDialogEx(sent.to()))
+            chat->outgoingMessageSecurity(sent.id(), sent.wasEncrypted(), sent.encryptionProtocol());
+    // only toggle if not an invite or body is not empty
+    if (sent.invite().isEmpty() && !sent.body().isEmpty())
+        toggleSecurity(sent.to(), sent.wasEncrypted());
+
+    // don't log groupchat or OpenPGP-wrapped messages
+    if (log && sent.type() != Message::Type::Groupchat && sent.xencrypted().isEmpty()) {
+        int     type     = isRoomPrivatePeer(sent.to()) ? EDB::GroupChatContact : EDB::Contact;
+        Message recorded = sent;
+        if (recorded.from().isEmpty())
+            recorded.setFrom(d->client->jid().isEmpty() ? jid() : d->client->jid());
+        if (!recorded.timeStamp().isValid())
+            recorded.setTimeStamp(QDateTime::currentDateTime());
+        MessageEvent::Ptr me(new MessageEvent(recorded, this, ciphertextIdentity));
+        me->setOriginLocal(true);
+        me->setTimeStamp(recorded.timeStamp());
+        const AddressList al = sent.addresses();
+        if (al.isEmpty())
+            logEvent(sent.to(), me, type, delivery);
+        else {
+            // An echo has only one peer. Never attach an arbitrary recipient's
+            // local history ID to it when sending one stanza to many peers.
+            if (delivery)
+                delivery->finishHistoryCommit(0);
+            for (const Address &a : al)
+                logEvent(a.jid(), me, type);
+        }
+    } else if (delivery) {
+        delivery->finishHistoryCommit(0);
+    }
+
+    if (sent.messageReceipt() == ReceiptRequest && sent.to().compare(d->client->jid(), false))
+        d->noteSelfChatDelivery(sent.to(), sent.id(), SelfChatEcho::Event::ReceiptRequested);
+
     // don't sound when sending groupchat messages or message events
-    if (m.type() != "groupchat" && !m.body().isEmpty() && log)
+    if (sent.type() != Message::Type::Groupchat && !sent.body().isEmpty() && log)
         playSound(eSend);
 
     // auto close an open messagebox (if non-chat)
-    if (m.type() != "chat" && !m.body().isEmpty()) {
-        UserListItem *u = findFirstRelevant(m.to());
-        if (u) {
-            EventDlg *e = findDialog<EventDlg *>(u->jid());
+    if (sent.type() != Message::Type::Chat && !sent.body().isEmpty()) {
+        UserListItem *item = findFirstRelevant(sent.to());
+        if (item) {
+            EventDlg *e = findDialog<EventDlg *>(item->jid());
             if (e)
                 e->closeAfterReply();
         }
     }
+}
+
+XMPP::EncryptedSession *PsiAccount::outgoingEncryptionSession(const QString &methodId, const Jid &peer,
+                                                               bool &transient)
+{
+    transient = false;
+    if (auto *session = encryptionSession(methodId, peer))
+        return session;
+    XMPP::EncryptionContext context;
+    context.recipients = { peer };
+    auto *session = d->client->encryptionManager()->startSession(methodId, XMPP::EncryptionMethod::XmppStanza, context);
+    transient = session != nullptr;
+    return session;
+}
+
+void PsiAccount::sendEncryptedMessage(const Message &message, bool log, const QString &methodId,
+                                      XMPP::EncryptedSession *session, bool allowTransientSession,
+                                      const MessageEvent::Ptr &delivery)
+{
+    const auto fail = [&](const QString &reason) {
+        if (delivery)
+            delivery->finishHistoryCommit(0);
+        if (d->encryptionController)
+            d->encryptionController->reportError(message.to(), reason);
+    };
+    if (!d->encryptionController) {
+        fail({});
+        return;
+    }
+
+    auto *method = d->client->encryptionManager()->method(methodId);
+    if (!method || !method->capabilities().testFlag(XMPP::EncryptionMethod::XmppStanza)) {
+        fail(tr("The selected encryption method '%1' is not available.").arg(methodId));
+        return;
+    }
+
+    const bool                       boundToChatSession = session != nullptr;
+    QPointer<XMPP::EncryptedSession> sessionGuard(session);
+    bool transient = false;
+    Message                          sent = message;
+    XMPP::EncryptionContext operation;
+    const auto trustPeer = d->encryptionController->prepareMessageRoute(methodId, sent.to(), operation);
+    if (!trustPeer.isValid()) {
+        fail(tr("Cannot encrypt a private message without a verified real JID for this room participant."));
+        return;
+    }
+    if (MessageFileShares::requiresEncryption(sent)) {
+        // An SFS-only message has no key in the body. Never silently drop its
+        // encrypted source when selecting a body-only encryption provider.
+        if (!sent.fileSharings().isEmpty() && !AesGcmUrl::parse(QUrl(sent.body().trimmed()))
+            && !MessageFileShares::hasJingleFallback(sent))
+            operation.requireFullContent = true;
+        else
+            operation.setBodyOnlyFallback();
+    }
+    if (!session && allowTransientSession)
+        session = outgoingEncryptionSession(methodId, d->encryptionController->capabilityJid(sent.to()), transient);
+    if (!session || session->methodId() != methodId || session->isClosing()) {
+        fail(tr("The selected encryption session is unavailable."));
+        return;
+    }
+    QElapsedTimer sendTimer;
+    sendTimer.start();
+    // Iris messages are explicitly shared. Remove the generated extension
+    // after synchronous serialization so a trust retry starts from the body.
+    const bool addedOob = !d->encryptionController->fileExtensionFallbackNeeded(trustPeer, methodId)
+        && MessageFileShares::addMediaLinkOob(sent);
+    if (addedOob)
+        operation.setBodyOnlyFallback();
+    auto *job = d->client->sendMessageEncrypted(sent, session, operation);
+    if (addedOob)
+        sent.urlsClear();
+    qCDebug(chatSendTiming) << "synchronousSendMs" << sendTimer.elapsed() << "finished" << job->isFinished();
+    if (transient)
+        session->close();
+    const Jid  recipient       = sent.to();
+    const auto finishEncrypted = [this, job, recipient, trustPeer, sent, log, methodId, sessionGuard,
+                                  boundToChatSession, delivery, sendTimer] {
+        qCDebug(chatSendTiming) << "encryptAndSendMs" << sendTimer.elapsed();
+        // The Client convenience API consumes the encryption result before
+        // notifying this caller. Success means encryption, not delivery.
+        job->deleteLater();
+        if (job->success()) {
+            finishSentMessage(sent, log,
+                              HistoryArchive::ciphertextIdentity(job->metadata().methodId,
+                                                                 job->metadata().ciphertextFingerprint), delivery);
+            return;
+        }
+
+        if (job->error() == XMPP::EncryptionJob::Error::NetworkError
+            || job->error() == XMPP::EncryptionJob::Error::Cancelled) {
+            if (delivery)
+                delivery->finishHistoryCommit(0);
+            d->encryptionController->reportError(recipient, tr("Message NOT sent: %1").arg(job->errorString()));
+            return;
+        }
+
+        if (job->error() == XMPP::EncryptionJob::Error::UntrustedIdentity && d->encryptionController) {
+            auto *parent = findChatDialogEx(recipient);
+            // Reuse the filtered stanza and its original echo. Sending through
+            // the composer again would also consume the user's next draft.
+            const auto resume = [account = QPointer<PsiAccount>(this), chat = QPointer<ChatDlg>(parent),
+                                 sent, log, methodId, sessionGuard, boundToChatSession, delivery, trustPeer] {
+                if (!account || !account->d->encryptionController)
+                    return false;
+                const bool changed = delivery
+                    && (!chat || !chat->jid().compare(sent.to(), !chat->autoSelectContact())
+                        || chat->encryptionMethodId() != methodId || chat->encryptionSession() != sessionGuard.data());
+                EncryptionContext operation;
+                const auto currentPeer = account->d->encryptionController->prepareMessageRoute(methodId, sent.to(), operation);
+                if (!account->isAvailable() || changed || currentPeer != trustPeer
+                    || (boundToChatSession && (!sessionGuard || sessionGuard->isClosing()))) {
+                    account->d->encryptionController->reportError(
+                        sent.to(), tr("Message NOT sent: the original encrypted chat session is unavailable."));
+                    return false;
+                }
+                if (delivery)
+                    delivery->beginHistoryCommit();
+                account->sendEncryptedMessage(sent, log, methodId, sessionGuard.data(), !boundToChatSession, delivery);
+                return true;
+            };
+            const bool hasContent = !sent.body().isEmpty() || MessageFileShares::hasFileShares(sent);
+            const bool requested = d->encryptionController->requestTrustDecision(
+                methodId, trustPeer, true, parent,
+                [this, recipient, delivery, resume, hasContent](bool retry) {
+                    if (retry && resume())
+                        return;
+                    if (delivery) {
+                        delivery->finishHistoryCommit(0);
+                        if (delivery->offerSendRetry(resume))
+                            return;
+                    }
+                    if (!retry && (delivery || hasContent) && d->encryptionController)
+                        d->encryptionController->reportError(
+                            recipient, tr("Message NOT sent: device verification is incomplete."));
+                },
+                job->metadata());
+            if (requested)
+                return;
+        }
+
+        if (delivery)
+            delivery->finishHistoryCommit(0);
+        d->encryptionController->reportError(recipient, tr("Encryption failed: %1").arg(job->errorString()));
+    };
+    if (job->isFinished())
+        finishEncrypted();
+    else
+        connect(job, &XMPP::EncryptionJob::finished, this, finishEncrypted);
 }
 
 void PsiAccount::dj_newMessage(const Jid &jid, const QString &body, const QString &subject, const QString &thread)
@@ -4776,6 +6075,11 @@ void PsiAccount::dj_newMessage(const Jid &jid, const QString &body, const QStrin
 
 void PsiAccount::dj_replyMessage(const Jid &jid, const QString &body, const QString &subject, const QString &thread)
 {
+    if (!PsiOptions::singleMessagesEnabled()) {
+        if (auto *chat = actionOpenChat2(jid); chat && !body.isEmpty())
+            chat->insertQuote(body);
+        return;
+    }
     QString re = (!subject.isEmpty() && subject.left(3) != "Re:") ? "Re: " : QString();
     dj_newMessage(jid, !body.isEmpty() ? TextUtil::quote(body) : body, re + subject, thread);
 }
@@ -4915,7 +6219,7 @@ void PsiAccount::dj_remove(const Jid &j)
 
 void PsiAccount::dj_rosterExchange(const RosterExchangeItems &items)
 {
-    for (RosterExchangeItem item : items) {
+    for (const RosterExchangeItem &item : items) {
         if (!validRosterExchangeItem(item))
             continue;
 
@@ -4931,14 +6235,27 @@ void PsiAccount::dj_rosterExchange(const RosterExchangeItems &items)
     }
 }
 
-void PsiAccount::eventFromXml(const PsiEvent::Ptr &e) { handleEvent(e, FromXml); }
+void PsiAccount::eventFromXml(const PsiEvent::Ptr &e)
+{
+    if (e && e->type() == PsiEvent::Message) {
+        checkLocalMessage(AccountIncomingMessage(e.staticCast<MessageEvent>()->message()), [this, e](bool hidden) {
+            if (!hidden)
+                handleEvent(e, FromXml);
+        });
+    } else {
+        handleEvent(e, FromXml);
+    }
+}
 
 #ifdef PSI_PLUGINS
 void PsiAccount::createNewPluginEvent(int account, const QString &jid, const QString &descr, QObject *receiver,
                                       const char *slot)
 {
     PluginEvent::Ptr pe(new PluginEvent(account, jid, descr, this));
-    connect(pe.data(), SIGNAL(activated(QString, int)), receiver, slot);
+    connect(pe.data(), &PluginEvent::activated, [receiver, slot](const QString &jid, int account) {
+        QMetaObject::invokeMethod(receiver, slot, Qt::DirectConnection, Q_ARG(const QString &, jid),
+                                  Q_ARG(int, account));
+    });
     handleEvent(pe, IncomingStanza);
 }
 
@@ -4948,12 +6265,13 @@ void PsiAccount::createNewMessageEvent(const QDomElement &element)
 
     XMPP::Message message;
     message.fromStanza(stanza, client()->manualTimeZoneOffset(), client()->timeZoneOffset());
-    processIncomingMessage(message);
+    processIncomingMessage(AccountIncomingMessage(message));
 }
 #endif
 
 // handle an incoming event
-void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationType)
+void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationType,
+                             const AccountIncomingMessage *incoming, bool transient)
 {
     PsiOptions *o = PsiOptions::instance();
     if (e && activationType != FromXml) {
@@ -4965,10 +6283,16 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
     PopupManager::PopupType popupType  = PopupManager::AlertNone;
     SoundType               soundType  = eNone;
 
-    // find someone to accept the event
+    // The occupant may have left before delivery. A MUC private chat
+    // still belongs to the full JID, even if the room is in the roster.
+    const bool roomPrivate = e->type() == PsiEvent::Message
+        && (AccountIncomingMessage::isMarkedRoomPrivate(e.staticCast<MessageEvent>()->message())
+            || isRoomPrivatePeer(e->from()));
     Jid                   j;
     QList<UserListItem *> ul = findRelevant(e->from());
-    if (ul.isEmpty()) {
+    if (roomPrivate) {
+        j = e->from();
+    } else if (ul.isEmpty()) {
         // if groupchat, then we want the full JID
         if (findGCContact(e->from())) {
             j = e->from();
@@ -5008,58 +6332,81 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
         return;
     }
 
-    if (activationType != FromXml) {
-        if (e->type() == PsiEvent::Message || e->type() == PsiEvent::Auth) {
-            bool found = false;
+    MessageEvent::Ptr me = nullptr;
+    if (e->type() == PsiEvent::Message)
+        me = e.staticCast<MessageEvent>();
 
-            // don't log private messages
-            if (!found
-                && !(e->type() == PsiEvent::Message && e.staticCast<MessageEvent>()->message().body().isEmpty())) {
+    if (activationType != FromXml && !transient) {
+        if (e->type() == PsiEvent::Message || e->type() == PsiEvent::Auth) {
+            if (!me || !me->message().displayMessage().body().isEmpty()
+                || MessageFileShares::hasFileShares(me->message().displayMessage())
+                || me->message().displayMessage().containsHTML()
+                || me->message().displayMessage().messageReceipt() == ReceiptReceived
+                || !me->message().displayMessage().displayedMarkerId().isEmpty()
+                || !me->message().displayMessage().reactions().targetId.isEmpty()
+                || !me->message().displayMessage().retraction().isEmpty()) {
                 bool isMuc = false;
 #ifdef GROUPCHAT
-                if (e->type() == PsiEvent::Message) {
-                    MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-                    if (me->message().type() == "groupchat")
-                        isMuc = true;
-                }
+                if (me && me->message().displayMessage().type() == Message::Type::Groupchat)
+                    isMuc = true;
 #endif
                 if (!isMuc) {
                     Jid chatJid = e->from();
-                    if (e->type() == PsiEvent::Message) {
-                        MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-                        const Message &   m  = me->message();
-                        if (m.carbonDirection() == Message::Sent) {
-                            chatJid = m.to();
-                        }
-                    }
-
-                    int type = findGCContact(chatJid) ? EDB::GroupChatContact : EDB::Contact;
-                    logEvent(chatJid, e, type);
+                    int type    = roomPrivate ? EDB::GroupChatContact : EDB::Contact;
+                    logEvent(chatJid, e, type, me);
+                } else {
+                    // Live messages and the history delivered at room join use
+                    // the same opt-in local history policy. A stanza ID helps
+                    // reconcile with MAM but is not required for local history.
+                    const auto message = me->message().displayMessage();
+                    const auto room = message.from().withResource({});
+                    if (!(message.processingHints() & (Message::NoStore | Message::NoPermanentStore)))
+                        logEvent(room, e, EDB::GroupChat, me);
+                    else
+                        me->finishHistoryCommit(0, true);
                 }
             }
         }
     }
 
-    if (e->type() == PsiEvent::Message) {
-        MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-        const Message &   m  = me->message();
+    if (me) {
+        const Message &m           = me->message();
+        const Message  dm          = m.displayMessage();
+        const bool     selfMessage = me->originLocal() || m.forwarded().type() == Forwarding::ForwardedCarbonsSent;
+        auto rtt = incoming ? incoming->rttDelivery() : RttDelivery::None;
+        if (rtt != RttDelivery::None
+            && (!isConnected() || !loggedIn() || dm.from().resource().isEmpty()
+                || dm.from().bare() == jid().bare() || findGCContact(dm.from())
+                || groupchats().contains(dm.from().bare())))
+            rtt = RttDelivery::None;
+        if (transient && rtt == RttDelivery::None)
+            return;
 
 #ifdef PSI_PLUGINS
         // TODO(mck): clean up
         // UserListItem *ulItem=nullptr;
         // if ( !ul.isEmpty() )
         //    ulItem=ul.first();
-        if (PluginManager::instance()->processMessage(this, e->from().full(), m.body(), m.subject())) {
-            return;
+        if (!selfMessage) {
+            if (PluginManager::instance()->processMessage(this, e->from().full(), dm.body(), dm.subject())) {
+                return;
+            }
+            if (incoming && activationType == IncomingStanza && !transient)
+                PluginManager::instance()->notifyDirectMessage(this, *incoming);
         }
-        // PluginManager::instance()->message(this,e->from(),ulItem,((MessageEvent*)e)->message().body());
 #endif
-        if (m.messageReceipt() == ReceiptReceived) {
-            if (o->getOption("options.ui.notifications.request-receipts").toBool()) {
-                for (ChatDlg *c : findChatDialogs(e->from(), false)) {
+        // Receipts and transient chat events address existing matching dialogs;
+        // neither opens a window or changes its selected resource.
+        if (transient || dm.messageReceipt() == ReceiptReceived || !dm.displayedMarkerId().isEmpty()) {
+            if (transient || rtt != RttDelivery::None
+                || o->getOption("options.ui.notifications.request-receipts").toBool()) {
+                const auto &dialogs = findChatDialogs(e->from(), roomPrivate);
+                if (rtt != RttDelivery::None)
+                    qCDebug(rttDeliveryLog) << "transient route" << int(rtt) << dialogs.size();
+                for (ChatDlg *c : dialogs) {
                     if (c->autoSelectContact() || c->jid().resource().isEmpty()
                         || e->from().resource() == c->jid().resource()) {
-                        c->incomingMessage(m);
+                        c->incomingMessage(m, rtt);
                     }
                 }
             }
@@ -5067,18 +6414,19 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
         }
 
         // Pass message events to chat window
-        if ((m.containsEvents() || m.chatState() != StateNone) && m.body().isEmpty() && m.type() != "groupchat") {
-            if (m.carbonDirection() == Message::Sent) {
+        if ((dm.containsEvents() || dm.chatState() != StateNone) && dm.body().isEmpty()
+            && dm.type() != Message::Type::Groupchat) {
+            if (selfMessage) {
                 return; // ignore own composing for carbon. TODO should we?
             }
-            if (o->getOption("options.messages.send-composing-events").toBool()) {
-                ChatDlg *c = findChatDialogEx(e->from());
+            if (rtt != RttDelivery::None || o->getOption("options.messages.send-composing-events").toBool()) {
+                ChatDlg *c = roomPrivate ? findChatDialog(e->from()) : findChatDialogEx(e->from());
                 if (c) {
                     c->setJid(e->from());
-                    c->incomingMessage(m);
+                    c->incomingMessage(m, rtt);
                 }
             }
-            if (m.chatState() == StateComposing) {
+            if (dm.chatState() == StateComposing) {
                 doPopup    = true;
                 putToQueue = false;
                 popupType  = PopupManager::AlertComposing;
@@ -5088,28 +6436,21 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
         }
 
         // pass chat messages directly to a chat window if possible (and deal with sound)
-        else if (m.type() == "chat") {
-            Jid chatJid = m.carbonDirection() == Message::Sent ? m.to() : m.from();
-
-            if (m.carbonDirection() == Message::Sent) {
+        else if (dm.type() == Message::Type::Chat) {
+            Jid chatJid = m.displayJid();
+            if (selfMessage)
                 e->setOriginLocal(true);
-                doPopup = false;
-            }
-            // throw away carbons sent for MUC private messages
-            // server sends them to all resources so we have to explicitly skip them or we'll have a lot of duplicates
-            if (m.carbonDirection() == Message::Received && m.hasMUCUser()) {
-                return;
-            }
-            ChatDlg *c = findChatDialogEx(chatJid, m.carbonDirection() == Message::Sent);
+
+            ChatDlg *c = roomPrivate ? findChatDialog(chatJid) : findChatDialogEx(chatJid);
             if (c && c->jid().resource().isEmpty())
                 c->setJid(chatJid);
 
             // if the chat exists, and is either open in a tab,
             // or in a window
             if (c && (d->tabManager->isChatTabbed(c) || !c->isHidden())) {
-                c->incomingMessage(m);
+                c->incomingMessage(m, rtt, me);
                 soundType = eChat2;
-                if (m.carbonDirection() != Message::Sent
+                if (!selfMessage
                     && ((o->getOption("options.ui.chat.alert-for-already-open-chats").toBool() && !c->isActiveTab())
                         || (c->isTabbed() && c->getManagingTabDlg()->isHidden()))) {
 
@@ -5123,32 +6464,36 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
                 soundType      = firstChat ? eChat1 : eChat2;
             }
 
-            if (putToQueue && m.carbonDirection() != Message::Sent) {
+            if (putToQueue && !selfMessage) {
                 doPopup   = true;
                 popupType = PopupManager::AlertChat;
             }
         } // /chat
-        else if (m.type() == "headline") {
+        else if (dm.type() == Message::Type::Headline) {
             soundType = eHeadline;
             doPopup   = true;
             popupType = PopupManager::AlertHeadline;
         } // /headline
 #ifdef GROUPCHAT
-        else if (m.type() == "groupchat") {
-            putToQueue          = false;
-            bool allowMucEvents = o->getOption("options.ui.muc.allow-highlight-events").toBool();
+        else if (dm.type() == Message::Type::Groupchat) {
+            putToQueue = false;
             if (activationType != FromXml) {
                 GCMainDlg *c = findDialog<GCMainDlg *>(e->from());
                 if (c) {
                     c->message(m, e);
-                    if (!c->isActiveTab() && c->isLastMessageAlert() && !m.spooled() && allowMucEvents)
+                    // Unread highlights feed the same EventNotifier/tray queue
+                    // as other unread messages. The dialog owns alert matching.
+                    if (!c->isActiveTab() && c->isLastMessageAlert() && !dm.spooled()
+                        && !dm.from().resource().isEmpty() && dm.from().resource() != c->nick())
                         putToQueue = true;
                 }
-            } else if (allowMucEvents)
+            } else {
+                // Only previously queued MUC events are restored from profile.
                 putToQueue = true;
+            }
         } // /groupchat
 #endif
-        else if (m.type().isEmpty()) {
+        else if (dm.type() == Message::Type::Normal) {
             soundType = eMessage;
             doPopup   = true;
             popupType = PopupManager::AlertMessage;
@@ -5157,23 +6502,30 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
             soundType = eSystem;
         }
 
-        if (m.carbonDirection() == Message::Sent) {
+        if (selfMessage) {
             doPopup    = false;
             soundType  = eNone;
             putToQueue = false;
         }
-        if (m.type() == "error") {
-            // FIXME: handle message errors
-            // msg.text = QString(tr("<big>[Error Message]</big><br>%1").arg(plain2rich(msg.text)));
+        if (dm.type() == Message::Type::Error && !selfMessage && activationType == IncomingStanza) {
+            auto *chat = roomPrivate ? findChatDialog(e->from()) : findChatDialogEx(e->from());
+            if (chat && (chat->autoSelectContact() || chat->jid().resource().isEmpty()
+                         || chat->jid().resource() == e->from().resource())
+                && (d->tabManager->isChatTabbed(chat) || !chat->isHidden())) {
+                chat->appendSysMsg(dm.body());
+                putToQueue = !chat->isActiveTab();
+            }
+            doPopup   = putToQueue;
+            popupType = PopupManager::AlertMessage;
         }
     } else if (e->type() == PsiEvent::HttpAuth) {
         soundType = eSystem;
     }
 #ifdef WHITEBOARDING
     else if (e->type() == PsiEvent::Sxe) {
-        soundType = eHeadline;
+        soundType = eNone; // rings, see Private::updateRinging()
         doPopup   = true;
-        popupType = PopupManager::AlertHeadline;
+        popupType = PopupManager::AlertAvCall;
     }
 #endif
     else if (e->type() == PsiEvent::File) {
@@ -5181,13 +6533,13 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
         doPopup   = true;
         popupType = PopupManager::AlertFile;
     } else if (e->type() == PsiEvent::AvCallType) {
-        soundType = eIncomingFT;
+        soundType = eNone; // rings, see Private::updateRinging()
         doPopup   = true;
         popupType = PopupManager::AlertAvCall;
     } else if (e->type() == PsiEvent::RosterExchange) {
         RosterExchangeEvent::Ptr re = e.staticCast<RosterExchangeEvent>();
         RosterExchangeItems      items;
-        for (RosterExchangeItem item : re->rosterExchangeItems()) {
+        for (const RosterExchangeItem &item : re->rosterExchangeItems()) {
             if (validRosterExchangeItem(item))
                 items += item;
         }
@@ -5233,10 +6585,15 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
     }
 
     if (doPopup && !d->noPopup(activationType)) {
-        Resource      r;
-        UserListItem *u = findFirstRelevant(j);
-        if (u && u->priority() != u->userResourceList().end()) {
-            r = *(u->priority());
+        // The roster JID is for grouping events, not the sender of this event.
+        const Jid popupJid = e->from().isEmpty() ? j : e->from();
+        Resource r;
+        UserListItem *u = findFirstRelevant(popupJid);
+        if (u) {
+            const auto resource = popupJid.resource().isEmpty() ? u->priority()
+                                                                : u->userResourceList().find(popupJid.resource());
+            if (resource != u->userResourceList().end())
+                r = *resource;
         }
 
         if ((popupType == PopupManager::AlertChat
@@ -5254,7 +6611,7 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
 #ifdef PSI_PLUGINS
             if (e->type() != PsiEvent::Plugin) {
 #endif
-                psi()->popupManager()->doPopup(this, popupType, j, r, u, e, false);
+                psi()->popupManager()->doPopup(this, popupType, popupJid, r, u, e, false);
 #ifdef PSI_PLUGINS
             } else {
                 psi()->popupManager()->doPopup(this, j, IconsetFactory::iconPtr("psi/headline"), tr("Headline"),
@@ -5270,10 +6627,14 @@ void PsiAccount::handleEvent(const PsiEvent::Ptr &e, ActivationType activationTy
     }
 
     if (putToQueue)
-        queueEvent(e, activationType);
+        queueEvent(e, activationType, roomPrivate);
+    if (putToQueue && activationType != FromXml && (e->type() == PsiEvent::AvCallType || e->type() == PsiEvent::Sxe)) {
+        d->ringingEvents.append(e.toWeakRef());
+        d->updateRinging();
+    }
 }
 
-UserListItem *PsiAccount::addUserListItem(const Jid &jid, const QString &nick)
+UserListItem *PsiAccount::addUserListItem(const Jid &jid, const QString &nick, bool roomPrivate)
 {
     // create item
     UserListItem *u = new UserListItem;
@@ -5286,10 +6647,11 @@ UserListItem *PsiAccount::addUserListItem(const Jid &jid, const QString &nick)
     // is it a private groupchat?
     Jid        j = u->jid();
     GCContact *c = findGCContact(j);
-    if (c) {
+    if (c || roomPrivate) {
         u->setName(j.resource());
         u->setPrivate(true);
-
+    }
+    if (c) {
         // make a resource so the contact appears online
         UserResource ur;
         ur.setName(j.resource());
@@ -5301,7 +6663,7 @@ UserListItem *PsiAccount::addUserListItem(const Jid &jid, const QString &nick)
         // make a resource so the contact appears online
         QString      name = j.node();
         UserResource ur;
-        for (ConferenceBookmark c : d->bookmarkManager->conferences()) {
+        for (const ConferenceBookmark &c : d->bookmarkManager->conferences()) {
             if (c.jid().full() == j.bare())
                 name = c.name();
         }
@@ -5342,7 +6704,7 @@ void PsiAccount::addMucItem(const Jid &jid)
 }
 
 // put an event into the event queue, and update the related alerts
-void PsiAccount::queueEvent(const PsiEvent::Ptr &e, ActivationType activationType)
+void PsiAccount::queueEvent(const PsiEvent::Ptr &e, ActivationType activationType, bool roomPrivate)
 {
     // do we have roster item for this?
     UserListItem *u = find(e->jid());
@@ -5353,11 +6715,11 @@ void PsiAccount::queueEvent(const PsiEvent::Ptr &e, ActivationType activationTyp
             nick              = ae->nick();
         } else if (e->type() == PsiEvent::Message) {
             MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-            if (me->message().type() != "error")
+            if (me->message().displayMessage().type() != Message::Type::Error)
                 nick = me->nick();
         }
 
-        u = addUserListItem(e->jid(), nick);
+        u = addUserListItem(e->jid(), nick, roomPrivate);
     }
 
     // printf("queuing message from [%s] for [%s].\n", e->from().full().latin1(), e->jid().full().latin1());
@@ -5382,10 +6744,10 @@ void PsiAccount::queueEvent(const PsiEvent::Ptr &e, ActivationType activationTyp
         // Check to see if we need to popup
         if (e->type() == PsiEvent::Message) {
             MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-            const Message &   m  = me->message();
-            if (m.type() == "chat")
+            const Message     dm = me->message().displayMessage();
+            if (dm.type() == Message::Type::Chat)
                 doPopup = PsiOptions::instance()->getOption("options.ui.chat.auto-popup").toBool();
-            else if (m.type() == "headline")
+            else if (dm.type() == Message::Type::Headline)
                 doPopup = PsiOptions::instance()->getOption("options.ui.message.auto-popup-headlines").toBool();
             else
                 doPopup = PsiOptions::instance()->getOption("options.ui.message.auto-popup").toBool();
@@ -5424,7 +6786,7 @@ void PsiAccount::openNextEvent(const UserListItem &u, ActivationType activationT
         PluginEvent::Ptr pe = e.staticCast<PluginEvent>();
         pe->activate();
         eventQueue()->dequeue(e);
-        queueChanged();
+        emit          queueChanged();
         UserListItem *u = e->account()->find(e->jid());
         if (u)
             e->account()->cpUpdate(*u);
@@ -5460,9 +6822,11 @@ int PsiAccount::forwardPendingEvents(const Jid &jid)
 {
     QList<PsiEvent::Ptr> chatList;
     d->eventQueue->extractMessages(&chatList);
-    for (const PsiEvent::Ptr &e : chatList) {
+    for (const PsiEvent::Ptr &e : std::as_const(chatList)) {
         MessageEvent::Ptr me = e.staticCast<MessageEvent>();
         Message           m  = me->message();
+        if (m.forwarded().isCarbons())
+            continue;
 
         AddressList oFrom = m.findAddresses(Address::OriginalFrom);
         AddressList oTo   = m.findAddresses(Address::OriginalTo);
@@ -5503,7 +6867,7 @@ void PsiAccount::updateReadNext(const Jid &j)
         w->updateReadNext(nextAnim, nextAmount);
     }
 
-    queueChanged();
+    emit queueChanged();
 }
 
 void PsiAccount::processReadNext(const Jid &j)
@@ -5532,11 +6896,11 @@ void PsiAccount::processReadNext(const UserListItem &u)
 #endif
     if (e->type() == PsiEvent::Message) {
         MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-        const Message &   m  = me->message();
-        if (m.type() == "chat" && m.getForm().fields().empty())
+        const Message    &dm = me->message().displayMessage();
+        if (dm.type() == Message::Type::Chat && dm.getForm().fields().empty())
             isChat = true;
 #ifdef GROUPCHAT
-        else if (m.type() == "groupchat")
+        else if (dm.type() == Message::Type::Groupchat)
             isMuc = true;
 #endif
     }
@@ -5579,7 +6943,8 @@ void PsiAccount::processChatsHelper(const Jid &j, bool removeEvents)
         return;
     // extract the chats
     QList<PsiEvent::Ptr> chatList;
-    bool                 compareResources = !c->autoSelectContact();
+    const bool compareResources = !c->autoSelectContact() || isRoomPrivatePeer(j)
+        || d->groupchats.contains(j.bare());
 
     d->eventQueue->extractChats(&chatList, j, compareResources, removeEvents);
 
@@ -5593,14 +6958,12 @@ void PsiAccount::processChatsHelper(const Jid &j, bool removeEvents)
         // 15:15 *mblsha is Offline
         // 15:10 <mblsha> hello!
 
-        for (const PsiEvent::Ptr &e : chatList) {
+        for (const PsiEvent::Ptr &e : std::as_const(chatList)) {
             if (e->type() == PsiEvent::Message) {
                 MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-                const Message &   m  = me->message();
-
                 // process the message
                 if (!me->sentToChatWindow()) {
-                    c->incomingMessage(m);
+                    c->incomingMessage(me->message(), RttDelivery::None, me);
                     me->setSentToChatWindow(true);
                 }
             }
@@ -5657,42 +7020,64 @@ void PsiAccount::groupChatMessagesRead(const Jid &j)
 }
 #endif
 
-void PsiAccount::logEvent(const Jid &j, const PsiEvent::Ptr &e, int type)
+void PsiAccount::logEvent(const Jid &j, const PsiEvent::Ptr &e, int type, const MessageEvent::Ptr &delivery)
 {
-    if (!d->acc.opt_log)
+    const auto notStored = [&delivery] {
+        if (delivery)
+            delivery->finishHistoryCommit(0, true);
+    };
+    if (e->type() == PsiEvent::Message) {
+        const auto message = e.staticCast<MessageEvent>()->message().displayMessage();
+        // Respect no-store hints on body-bearing messages. Existing receipt
+        // and marker persistence policy is not changed here.
+        if ((!message.body().isEmpty() || message.containsHTML() || MessageFileShares::hasFileShares(message))
+            && (message.processingHints() & (Message::NoStore | Message::NoPermanentStore))) {
+            notStored();
+            return;
+        }
+    }
+    if (!(type == EDB::Contact ? directHistoryEnabled(j) : d->acc.opt_log)) {
+        notStored();
         return;
+    }
+
+    if (type == EDB::GroupChat
+        && (!mucHistoryLoggingEnabled(j) || !(edb()->features() & EDB::ArchiveCache))) {
+        notStored();
+        return;
+    }
 
     if (type == EDB::GroupChatContact) {
-        if (!PsiOptions::instance()->getOption("options.history.store-muc-private").toBool())
+        if (!PsiOptions::instance()->getOption("options.history.store-muc-private").toBool()
+            || (edb()->features() & EDB::PrivateContacts) == 0) {
+            notStored();
             return;
-        if ((edb()->features() & EDB::PrivateContacts) == 0)
-            return;
+        }
     }
 
     EDBHandle *h = new EDBHandle(d->psi->edb());
-    connect(h, SIGNAL(finished()), SLOT(edb_finished()));
+    const auto commit = delivery ? delivery->beginHistoryCommit() : MessageHistoryCommit::Ptr();
+    connect(h, &EDBHandle::finished, h, [h, commit] {
+        // The handle retires even if the account disconnected while SQL
+        // owned the serialized append.
+        h->deleteLater();
+        if (commit)
+            commit->finish(h->writtenPayloadMatches() ? h->writtenEventId() : 0);
+    });
     h->append(id(), j, e, type);
 }
 
-void PsiAccount::edb_finished()
-{
-    EDBHandle *h = static_cast<EDBHandle *>(sender());
-    delete h;
-}
-
 bool PsiAccount::groupChatJoin(const QString &host, const QString &room, const QString &nick, const QString &pass,
-                               bool nohistory)
+                               bool nohistory, const QDateTime &localHistoryTime)
 {
+    Status s = d->ownAvatar.forPresence(d->loginStatus);
+    s.setXSigned("");
     if (nohistory)
-        return d->client->groupChatJoin(host, room, nick, pass, 0);
+        return d->client->groupChatJoin(host, room, nick, pass, 0, -1, -1, {}, s);
     else {
-        QDateTime  since;
-        GCMainDlg *w = findDialog<GCMainDlg *>(Jid(room, host));
-        if (w)
-            since = w->lastMsgTime();
-
-        Status s = d->loginStatus;
-        s.setXSigned("");
+        const auto *w = findDialog<GCMainDlg *>(Jid(room, host));
+        const auto last = w && w->lastMsgTime().isValid() ? w->lastMsgTime() : localHistoryTime;
+        const auto since = MucJoinHistory::irisSince(last, QDateTime::currentDateTimeUtc());
 
         return d->client->groupChatJoin(
             host, room, nick, pass, PsiOptions::instance()->getOption("options.muc.context.maxchars").toInt(),
@@ -5703,12 +7088,12 @@ bool PsiAccount::groupChatJoin(const QString &host, const QString &room, const Q
 
 void PsiAccount::groupChatChangeNick(const QString &host, const QString &room, const QString &nick, const Status &s)
 {
-    d->client->groupChatChangeNick(host, room, nick, s);
+    d->client->groupChatChangeNick(host, room, nick, d->ownAvatar.forPresence(s));
 }
 
 void PsiAccount::groupChatSetStatus(const QString &host, const QString &room, const Status &s)
 {
-    d->client->groupChatSetStatus(host, room, s);
+    d->client->groupChatSetStatus(host, room, d->ownAvatar.forPresence(s));
 }
 
 void PsiAccount::groupChatLeave(const QString &host, const QString &room)
@@ -5725,13 +7110,20 @@ void PsiAccount::groupChatLeave(const QString &host, const QString &room)
     }
 }
 
-void PsiAccount::setLocalMucBookmarks(const QStringList &sl) { d->acc.localMucBookmarks = sl; }
+bool PsiAccount::directHistoryEnabled(const Jid &peer) const
+{
+    return d->contactSettings->logDirect(peer.bare(), d->acc.opt_log);
+}
 
-void PsiAccount::setIgnoreMucBookmarks(const QStringList &sl) { d->acc.ignoreMucBookmarks = sl; }
+bool PsiAccount::mucHistoryEnabled(const Jid &room) const
+{
+    return d->contactSettings->historyEnabled(room.bare());
+}
 
-QStringList PsiAccount::localMucBookmarks() const { return d->acc.localMucBookmarks; }
-
-QStringList PsiAccount::ignoreMucBookmarks() const { return d->acc.ignoreMucBookmarks; }
+bool PsiAccount::mucHistoryLoggingEnabled(const Jid &room) const
+{
+    return d->acc.opt_log && mucHistoryEnabled(room);
+}
 
 void PsiAccount::shareImage(const Jid &target, const QImage &image, const QString &description,
                             std::function<void(const QString &getUrl)> callback)
@@ -5739,7 +7131,8 @@ void PsiAccount::shareImage(const Jid &target, const QImage &image, const QStrin
     Q_UNUSED(target)
     Q_UNUSED(description)
 
-    // this method is intended to use xep-0385. But let's do something simple first. xep-0385 will be implemented later
+    // this method is intended to use xep-0385. But let's do something simple first. xep-0385 will be
+    // implemented later
     auto buffer = new QBuffer();
     buffer->open(QIODevice::ReadWrite);
     image.save(buffer, "PNG");
@@ -5762,9 +7155,19 @@ void PsiAccount::shareImage(const Jid &target, const QImage &image, const QStrin
     });
 }
 
+bool PsiAccount::isRoomPrivatePeer(const Jid &j) const
+{
+    if (j.resource().isEmpty())
+        return false;
+    if (d->groupchats.contains(j.bare()) || findGCContact(j))
+        return true;
+    const auto *item = find(j);
+    return item && item->isPrivate();
+}
+
 GCContact *PsiAccount::findGCContact(const Jid &j) const
 {
-    for (GCContact *c : d->gcbank) {
+    for (GCContact *c : std::as_const(d->gcbank)) {
         if (c->jid.compare(j))
             return c;
     }
@@ -5802,9 +7205,18 @@ void PsiAccount::client_groupChatJoined(const Jid &j)
 
     GCMainDlg *chat = new GCMainDlg(this, j, d->tabManager);
     chat->setPassword(d->client->groupChatPassword(j.domain(), j.node()));
-    connect(chat, SIGNAL(aSend(Message &)), SLOT(dj_sendMessage(Message &)));
-    connect(chat, SIGNAL(messagesRead(const Jid &)), SLOT(groupChatMessagesRead(const Jid &)));
-    connect(d->psi, SIGNAL(emitOptionsUpdate()), chat, SLOT(optionsUpdate()));
+    connect(chat, &GCMainDlg::aSend, this, [chat](Message &msg) { chat->sendMessage(msg); });
+    connect(chat, &GCMainDlg::messagesRead, this, &PsiAccount::groupChatMessagesRead);
+    connect(chat, &GCMainDlg::unreadStateChanged, this, &PsiAccount::mucUnreadChanged);
+    connect(chat, &QObject::destroyed, this, [this] {
+        // Let PsiAccount's dialog registry finish removing the destroyed room.
+        QTimer::singleShot(0, this, [this] { emit mucUnreadChanged(); });
+    });
+    emit mucUnreadChanged();
+    connect(d->psi, &PsiCon::emitOptionsUpdate, chat, &GCMainDlg::optionsUpdate);
+    // This window did not exist when groupChatJoined was emitted. Complete
+    // the same transition as a rejoined window, including archive readiness.
+    chat->joined();
 
     if (r != MUCJoinDlg::MucAutoJoin
         || !PsiOptions::instance()->getOption("options.ui.muc.hide-on-autojoin").toBool()) {
@@ -5826,13 +7238,8 @@ void PsiAccount::client_groupChatLeft(const Jid &j)
             ++it;
             continue;
         }
-        UserListItem *u = find(c->jid);
-        if (!u) {
-            ++it;
-            continue;
-        }
-
-        simulateContactOffline(u);
+        if (auto *u = find(c->jid))
+            simulateContactOffline(u);
         it = d->gcbank.erase(it);
         delete c;
     }
@@ -5842,11 +7249,9 @@ void PsiAccount::client_groupChatPresence(const Jid &j, const Status &s)
 {
 #ifdef GROUPCHAT
     GCMainDlg *w = findDialog<GCMainDlg *>(Jid(j.bare()));
-    if (!w)
-        return;
-
     if (j.resource().isEmpty()) {
-        w->gcSelfPresence(s);
+        if (w)
+            w->gcSelfPresence(s);
         return;
     }
     GCContact *c = findGCContact(j);
@@ -5855,8 +7260,12 @@ void PsiAccount::client_groupChatPresence(const Jid &j, const Status &s)
         c->jid = j;
         d->gcbank.append(c);
     }
-    c->status = s;
+    c->updateStatus(s);
 
+    // Even a joined room without an open GC dialog needs an occupant identity
+    // and an owner for its encrypted groupchat session.
+    if (!w)
+        return;
     w->presence(j.resource(), s);
 
     // pass through the core presence handling also (so that roster items
@@ -5890,7 +7299,8 @@ QStringList PsiAccount::hiddenChats(const Jid &j) const
 {
     QStringList list;
 
-    for (ChatDlg *chat : findDialogs<ChatDlg *>(j, false))
+    const auto &chats = findDialogs<ChatDlg *>(j, false);
+    for (ChatDlg *chat : chats)
         list += chat->jid().resource();
 
     return list;
@@ -5900,10 +7310,10 @@ void PsiAccount::setNick(const QString &nick)
 {
     d->self.setName(nick);
     cpUpdate(d->self);
-    nickChanged();
+    emit nickChanged();
 }
 
-QString PsiAccount::nick() const { return d->self.name(); }
+QString PsiAccount::nick() const { return JIDUtil::nickOrJid(d->self.name(), d->jid.node()); }
 
 const Activity &PsiAccount::activity() const { return d->self.activity(); }
 
@@ -5929,8 +7339,9 @@ void PsiAccount::pgp_verifyFinished()
 #ifdef HAVE_PGPUTIL
     GpgTransaction *transaction = static_cast<GpgTransaction *>(sender());
 
-    const Jid &j = transaction->jid();
-    for (UserListItem *u : findRelevant(j)) {
+    const Jid  &j     = transaction->jid();
+    const auto &items = findRelevant(j);
+    for (UserListItem *u : items) {
         UserResourceList::Iterator rit   = u->userResourceList().find(j.resource());
         bool                       found = !(rit == u->userResourceList().end());
         if (!found)
@@ -5942,11 +7353,7 @@ void PsiAccount::pgp_verifyFinished()
 
             ur.setPublicKeyID(signature.publicKeyId);
             ur.setPgpVerifyStatus(signature.identityResult);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 8, 0)
             ur.setSigTimestamp(QDateTime::fromSecsSinceEpoch(signature.sigTimestamp));
-#else
-            ur.setSigTimestamp(QDateTime::fromMSecsSinceEpoch(signature.sigTimestamp * 1000));
-#endif
 
             if (u->publicKeyID().isEmpty() && PsiOptions::instance()->getOption("options.pgp.auto-assign").toBool()) {
                 if (!signature.publicKeyId.isEmpty()) {
@@ -5963,35 +7370,7 @@ void PsiAccount::pgp_verifyFinished()
 #endif
 }
 
-bool PsiAccount::isPgpEnabled(const Jid &jid) const
-{
-    bool       out              = false;
-    const bool enabledByDefault = PsiOptions::instance()->getOption("options.pgp.enabled-by-default").toBool();
-    if (enabledByDefault) {
-        out = !d->acc.pgpDisabledChats.contains(jid.bare());
-    } else {
-        out = d->acc.pgpEnabledChats.contains(jid.bare());
-    }
-    return out;
-}
-
-void PsiAccount::setPgpEnabled(const Jid &jid, const bool value)
-{
-    const bool enabledByDefault = PsiOptions::instance()->getOption("options.pgp.enabled-by-default").toBool();
-    if (enabledByDefault) {
-        if (value)
-            d->acc.pgpDisabledChats.removeAll(jid.bare());
-        else
-            d->acc.pgpDisabledChats.append(jid.bare());
-    } else {
-        if (value)
-            d->acc.pgpEnabledChats.append(jid.bare());
-        else
-            d->acc.pgpEnabledChats.removeAll(jid.bare());
-    }
-}
-
-int PsiAccount::sendPgpEncryptedMessage(const Message &m)
+int PsiAccount::sendPgpEncryptedMessage(const Message &m, const MessageEvent::Ptr &delivery)
 {
 #ifdef HAVE_PGPUTIL
     if (!ensureKey(m.to()))
@@ -6002,7 +7381,9 @@ int PsiAccount::sendPgpEncryptedMessage(const Message &m)
         return -1;
 
     GpgTransaction *transaction = new GpgTransaction(GpgTransaction::Type::Encrypt, keyID);
-    connect(transaction, &GpgTransaction::transactionFinished, this, &PsiAccount::pgp_encryptFinished);
+    connect(transaction, &GpgTransaction::transactionFinished, this, [this, transaction, delivery] {
+        pgp_encryptFinished(transaction, delivery);
+    });
 
     transaction->setOrigMessage(m);
     transaction->setStdInString(m.body());
@@ -6014,10 +7395,9 @@ int PsiAccount::sendPgpEncryptedMessage(const Message &m)
 #endif
 }
 
-void PsiAccount::pgp_encryptFinished()
+void PsiAccount::pgp_encryptFinished(GpgTransaction *transaction, const MessageEvent::Ptr &delivery)
 {
 #ifdef HAVE_PGPUTIL
-    GpgTransaction *transaction = dynamic_cast<GpgTransaction *>(sender());
     if (!transaction)
         return;
 
@@ -6029,7 +7409,7 @@ void PsiAccount::pgp_encryptFinished()
             MessageEvent::Ptr me(new MessageEvent(origMsg, this));
             me->setOriginLocal(true);
             me->setTimeStamp(QDateTime::currentDateTime());
-            logEvent(origMsg.to(), me, EDB::Contact);
+            logEvent(origMsg.to(), me, EDB::Contact, delivery);
         }
 
         Message mwrap;
@@ -6056,11 +7436,16 @@ void PsiAccount::pgp_encryptFinished()
         mwrap.setChatState(origMsg.chatState());
         mwrap.setId(origMsg.id());
         dj_sendMessage(mwrap);
+    } else if (delivery) {
+        delivery->finishHistoryCommit(0);
     }
 
     emit encryptedMessageSent(transaction->id(), transaction->success(), transaction->exitCode(),
                               transaction->errorString());
     transaction->deleteLater();
+#else
+    Q_UNUSED(transaction);
+    Q_UNUSED(delivery);
 #endif
 }
 
@@ -6071,7 +7456,7 @@ void PsiAccount::processPgpEncryptedMessage(const Message &m)
     connect(transaction, &GpgTransaction::transactionFinished, this, &PsiAccount::pgp_decryptFinished);
 
     transaction->setOrigMessage(m);
-    transaction->setStdInString(PGPUtil::instance().addHeaderFooter(m.xencrypted(), 0));
+    transaction->setStdInString(PGPUtil::instance().addHeaderFooter(m.displayMessage().xencrypted(), 0));
     transaction->start();
 #endif
 }
@@ -6082,24 +7467,28 @@ void PsiAccount::pgp_decryptFinished()
     GpgTransaction *transaction = dynamic_cast<GpgTransaction *>(sender());
     if (!transaction)
         return;
-
+    Message m  = transaction->origMessage();
+    Message dm = m.displayMessage();
     if (transaction->success()) {
-        Message m = transaction->origMessage();
-        m.setBody(transaction->stdOutString());
-        m.setXEncrypted("");
-        m.setWasEncrypted(true);
-        m.setEncryptionProtocol("Legacy OpenPGP");
-        processIncomingMessage(m);
+        dm.setBody(transaction->stdOutString());
+        dm.setXEncrypted({});
+        dm.setWasEncrypted(true);
+        dm.setEncryptionProtocol("Legacy OpenPGP");
+        AccountIncomingMessage decrypted(m);
+        if (!d->messageQueue.isEmpty())
+            decrypted.mucAuthor = d->messageQueue.first().mucAuthor;
+        processIncomingMessage(decrypted);
     } else {
-        if (loggedIn()) {
+        if (loggedIn() && m.forwarded().type() != Forwarding::ForwardedCarbonsSent) {
             Message m;
-            m.setTo(transaction->origMessage().from());
-            m.setType("error");
-            if (!transaction->origMessage().id().isEmpty())
-                m.setId(transaction->origMessage().id());
-            m.setBody(transaction->origMessage().body());
+            m.setTo(dm.displayJid());
+            m.setType(Message::Type::Error);
+            if (!dm.id().isEmpty())
+                m.setId(dm.id());
+            m.setBody(dm.body());
 
-            m.setError(Stanza::Error(Stanza::Error::Modify, Stanza::Error::NotAcceptable, "Unable to decrypt"));
+            m.setError(Stanza::Error(Stanza::Error::ErrorType::Modify, Stanza::Error::ErrorCond::NotAcceptable,
+                                     "Unable to decrypt"));
             d->client->sendMessage(m);
         }
     }
@@ -6112,29 +7501,45 @@ void PsiAccount::pgp_decryptFinished()
 void PsiAccount::processMessageQueue()
 {
     while (!d->messageQueue.isEmpty()) {
-        Message mp = d->messageQueue.first();
+        const auto incoming = d->messageQueue.first();
 
 #ifdef HAVE_PGPUTIL
         // encrypted?
-        if (PGPUtil::instance().pgpAvailable() && !mp.xencrypted().isEmpty()) {
+        if (PGPUtil::instance().pgpAvailable() && !incoming.message.displayMessage().xencrypted().isEmpty()) {
             processPgpEncryptedMessageNext();
             break;
         }
 #endif
 
-        processIncomingMessage(mp);
-        d->messageQueue.removeAll(mp);
+        processIncomingMessage(incoming);
+        d->messageQueue.removeFirst();
     }
 }
 
 void PsiAccount::processPgpEncryptedMessageNext()
 {
+    if (d->pgpDecryptPending || d->messageQueue.isEmpty())
+        return;
+    // Reserve the queue head across both the asynchronous privacy check and
+    // decryption. A message from another peer must not start this head twice.
+    d->pgpDecryptPending = true;
     // 'peek' and try to process it
-    processPgpEncryptedMessage(d->messageQueue.first());
+    const auto incoming = d->messageQueue.first();
+    checkLocalMessage(incoming, [this, incoming](bool hidden) {
+        if (d->messageQueue.isEmpty()) {
+            d->pgpDecryptPending = false;
+            return;
+        }
+        if (hidden)
+            processPgpEncryptedMessageDone();
+        else
+            processPgpEncryptedMessage(incoming.message);
+    });
 }
 
 void PsiAccount::processPgpEncryptedMessageDone()
 {
+    d->pgpDecryptPending = false;
     // 'pop' the message
     if (!d->messageQueue.isEmpty())
         d->messageQueue.removeFirst();
@@ -6169,15 +7574,20 @@ void PsiAccount::optionsUpdate()
     // Caps manager
     d->client->capsManager()->setEnabled(o->getOption("options.service-discovery.enable-entity-capabilities").toBool());
 
-    updateFeatures();
-
-    if (isConnected()) {
-        setStatusActual(d->loginStatus);
+    bool ok;
+    int  ftPort = o->getOption(QString::fromLatin1("options.p2p.bytestreams.listen-port")).toInt(&ok);
+    if (ok && ftPort > 0 && ftPort < 65536) {
+        d->client->jingleICEManager()->setBasePort(quint16(ftPort));
     }
+
+    updateFeatures();
 }
 
 void PsiAccount::setRCEnabled(bool b)
 {
+    // DNS-SD identities are not authenticated. Do not inherit remote-control
+    // permissions intended for authenticated server accounts.
+    b = b && !isServerless();
     if (b && !d->rcSetStatusServer) {
         d->rcSetStatusServer  = new RCSetStatusServer(d->ahcManager);
         d->rcForwardServer    = new RCForwardServer(d->ahcManager);
@@ -6221,11 +7631,11 @@ void PsiAccount::invokeGCMessage(const Jid &j)
     delete u;
 }
 
-void PsiAccount::invokeGCChat(const Jid &j)
+ChatDlg *PsiAccount::invokeGCChat(const Jid &j)
 {
     GCContact *c = findGCContact(j);
     if (!c)
-        return;
+        return nullptr;
 
     // create dummy item, open chat, then destroy item.  HORRIBLE HACK!
     // note: we no longer destroy the item (commented out below)
@@ -6243,10 +7653,9 @@ void PsiAccount::invokeGCChat(const Jid &j)
     u->userResourceList().append(ur);
 
     d->userList.append(u);
-    actionOpenChat(j);
+    auto *chat = actionOpenChat(j);
     cpUpdate(*u);
-    // d->userList.removeAll(u);
-    // delete u;
+    return chat;
 }
 
 void PsiAccount::invokeGCInfo(const Jid &j) { actionInfo(j); }
@@ -6311,8 +7720,7 @@ bool PsiAccount::ensureKey(const Jid &j)
         // does the user have any presence signed with a key?
         QString                 akey;
         const UserResourceList &rl = u->userResourceList();
-        for (UserResourceList::ConstIterator it = rl.begin(); it != rl.end(); ++it) {
-            const UserResource &r = *it;
+        for (const auto &r : rl) {
             if (!r.publicKeyID().isEmpty()) {
                 akey = r.publicKeyID();
                 break;
@@ -6320,21 +7728,19 @@ bool PsiAccount::ensureKey(const Jid &j)
         }
 
         if (akey.isEmpty()) {
-            int n = QMessageBox::information(
-                nullptr, CAP(tr("No key")),
-                tr("<p>Psi was unable to locate the OpenPGP key to use for <b>%1</b>.<br>"
-                   "<br>"
-                   "This can happen if you do not have the key that the contact is advertising "
-                   "via signed presence, or if the contact is not advertising any key at all.</p>")
-                    .arg(JIDUtil::toString(u->jid(), true)),
-                tr("&Choose key manually"), tr("Do &nothing"));
-            if (n != 0)
-                return false;
+            QMessageBox::information(nullptr, CAP(tr("No key")),
+                                     tr("<p>Psi was unable to locate the OpenPGP key to use for <b>%1</b>.<br>"
+                                        "<br>"
+                                        "This can happen if you do not have the key that the contact is advertising "
+                                        "via signed presence, or if the contact is not advertising any key at all.</p>")
+                                         .arg(JIDUtil::toString(u->jid(), true)),
+                                     QMessageBox::Ok);
+            return false;
         }
 
         // Select a key
         const QString &&title = tr("Public Key: %1").arg(JIDUtil::toString(j, true));
-        QString &&      keyId = PGPUtil::chooseKey(PGPKeyDlg::Public, akey, title);
+        QString       &&keyId = PGPUtil::chooseKey(PGPKeyDlg::Public, akey, title);
         if (keyId.isEmpty())
             return false;
         u->setPublicKeyID(keyId);
@@ -6349,7 +7755,19 @@ bool PsiAccount::ensureKey(const Jid &j)
 
 ServerInfoManager *PsiAccount::serverInfoManager() { return d->client->serverInfoManager(); }
 
-PEPManager *PsiAccount::pepManager() { return d->pepManager; }
+XMPP::Task *PsiAccount::publishPep(const QDomElement &payload, const QString &node)
+{
+    if (!serverInfoManager()->hasPEP() || payload.isNull())
+        return nullptr;
+    const auto target = node.isEmpty() ? payload.namespaceURI() : node;
+    auto *task = d->client->pubSubManager()->publish({}, target, PubSubItem(QStringLiteral("current"), payload));
+    connect(task, &Task::finished, this, [task, target] {
+        if (!task->success())
+            qWarning() << "PEP publish failed" << target << task->statusString();
+    });
+    task->go(true);
+    return task;
+}
 
 BookmarkManager *PsiAccount::bookmarkManager() { return d->bookmarkManager; }
 
@@ -6414,7 +7832,7 @@ void PsiAccount::ed_addAuth(const Jid &j)
     if (static_cast<EventDlg *>(sender())->isForAll()) {
         QList<PsiEvent::Ptr> events;
         d->eventQueue->extractByType(PsiEvent::Auth, &events);
-        for (PsiEvent::Ptr e : events) {
+        for (const PsiEvent::Ptr &e : std::as_const(events)) {
             dj_addAuth(e->jid());
         }
     }
@@ -6426,28 +7844,10 @@ void PsiAccount::ed_deny(const Jid &j)
     if (static_cast<EventDlg *>(sender())->isForAll()) {
         QList<PsiEvent::Ptr> events;
         d->eventQueue->extractByType(PsiEvent::Auth, &events);
-        for (PsiEvent::Ptr e : events) {
+        for (const PsiEvent::Ptr &e : std::as_const(events)) {
             dj_deny(e->jid());
         }
     }
-}
-
-bool PsiAccount::decryptMessageElement(QDomElement &element)
-{
-#ifdef PSI_PLUGINS
-    return PluginManager::instance()->decryptMessageElement(this, element);
-#else
-    return false;
-#endif
-}
-
-bool PsiAccount::encryptMessageElement(QDomElement &element)
-{
-#ifdef PSI_PLUGINS
-    return PluginManager::instance()->encryptMessageElement(this, element);
-#else
-    return false;
-#endif
 }
 
 #include "psiaccount.moc"

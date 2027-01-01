@@ -20,7 +20,6 @@
 
 #include "psimedia.h"
 
-#include "pluginmanager.h"
 #include "psimediaprovider.h"
 
 #include <QCoreApplication>
@@ -63,7 +62,7 @@ signals:
 
 #endif
 
-Provider *         provider();
+Provider          *provider();
 QList<Device>      importDevices(const QList<PDevice> &in);
 QList<AudioParams> importAudioModes(const QList<PAudioParams> &in);
 QList<VideoParams> importVideoModes(const QList<PVideoParams> &in);
@@ -72,7 +71,7 @@ class Features::Private : public QObject {
     Q_OBJECT
 
 public:
-    Features *       q;
+    Features        *q;
     FeaturesContext *c = nullptr;
 
     QList<Device>      audioOutputDevices;
@@ -88,15 +87,16 @@ public:
     void setup()
     {
         auto p = provider();
-        if (!p)
+        if (!p || c)
             return;
         c = p->createFeatures();
-        c->qobject()->setParent(p->qobject());
+        if (!c)
+            return;
         connect(c->qobject(), SIGNAL(destroyed()), this, SLOT(cleanup()));
-        c->qobject()->setParent(provider()->qobject()); // avoid using invalid context
+        c->qobject()->setParent(p->qobject());
+        emit q->availibityChanged();
         c->lookup(0xff, this, [this](const PFeatures &in) { importResults(in); });
         c->monitor(0xff, this, [this](const PFeatures &in) { importResults(in); });
-        emit q->availibityChanged();
     }
 
     void importResults(const PFeatures &in)
@@ -128,7 +128,7 @@ class RtpChannelPrivate : public QObject {
     Q_OBJECT
 
 public:
-    RtpChannel *       q;
+    RtpChannel        *q;
     RtpChannelContext *c;
     bool               enabled;
     int                readyReadListeners;
@@ -178,14 +178,38 @@ class RtpSessionPrivate : public QObject {
     Q_OBJECT
 
 public:
-    RtpSession *       q;
-    RtpSessionContext *c;
-    RtpChannel         audioRtpChannel;
-    RtpChannel         videoRtpChannel;
+    RtpSession              *q;
+    RtpSessionContext       *c          = nullptr;
+    SecureRtpSessionContext *secureC    = nullptr; // same QObject as c in secure mode
+    bool                     secureMode = false;
+    RtpChannel               audioRtpChannel;
+    RtpChannel               videoRtpChannel;
 
-    RtpSessionPrivate(RtpSession *_q) : QObject(_q), q(_q)
+    RtpSessionPrivate(RtpSession *_q, bool secure) : QObject(_q), q(_q), secureMode(secure)
     {
-        c = provider()->createRtpSession();
+        auto *p = provider();
+        if (!p)
+            return;
+
+        if (secureMode) {
+            auto secureProvider = qobject_cast<SecureRtpProvider *>(p->qobject());
+            if (!secureProvider)
+                return;
+            secureC = secureProvider->createSecureRtpSession();
+            if (!secureC)
+                return;
+            c = qobject_cast<RtpSessionContext *>(secureC->qobject());
+            if (!c) {
+                delete secureC;
+                secureC = nullptr;
+                return;
+            }
+        } else {
+            c = p->createRtpSession();
+        }
+
+        if (!c)
+            return;
         c->qobject()->setParent(this);
         connect(c->qobject(), SIGNAL(started()), SLOT(c_started()));
         connect(c->qobject(), SIGNAL(preferencesUpdated()), SLOT(c_preferencesUpdated()));
@@ -197,7 +221,19 @@ public:
         connect(c->qobject(), SIGNAL(error()), SLOT(c_error()));
     }
 
-    ~RtpSessionPrivate() { delete c; }
+    ~RtpSessionPrivate()
+    {
+        if (secureC) {
+            secureC->setProtectedPacketHandler({});
+            secureC->setRuntimeErrorHandler({});
+            delete secureC;
+            secureC = nullptr;
+            c       = nullptr;
+        } else {
+            delete c;
+            c = nullptr;
+        }
+    }
 
 private slots:
     void c_started()

@@ -33,6 +33,7 @@ public:
 
     PsiAccount *account() const;
     void        setAccount(PsiAccount *account);
+    void        setSendingAccount(PsiAccount *account);
 
     PsiCon *controller() const;
     void    setController(PsiCon *controller);
@@ -42,15 +43,17 @@ public:
 
 signals:
     void activated(PsiAccount *account);
+    void senderAvailable(bool available);
 
 private slots:
     void changeAccount();
     void updateAccounts();
 
 private:
-    PsiCon *    controller_;
+    PsiCon     *controller_;
     PsiAccount *account_;
     bool        onlineOnly_;
+    bool        preserveSender_ = false;
 
     QList<PsiAccount *> accounts() const;
 };

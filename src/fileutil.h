@@ -43,18 +43,20 @@ public:
     static QString     getSaveFileName(QWidget *parent = nullptr, const QString &caption = QString(),
                                        const QString &defaultFileName = QString(), const QString &filter = QString(),
                                        QString *selectedFilter = nullptr);
-    static QString     getSaveDirName(QWidget *parent, const QString &caption);
+    static QString     saveDialogDirectory(bool directoryOnly);
 
     static QString mimeToFileExt(const QString &mime);
     static QString cleanFileName(const QString &s);
     static void    openFolder(const QString &path);
 
     /**
-     * @brief setModificationTime sets file mofication and access time
+     * @brief setModificationTime sets file modification and access time
      * @param filename - relative or absolute file name
      * @param mtime - new file modification time
      */
-    static void setModificationTime(const QString &filename, const QDateTime &mtime);
+    static void        setModificationTime(const QString &filename, const QDateTime &mtime);
+    static QString     readFileText(const QString &filename);
+    static QStringList readFileLines(const QString &filename);
 };
 
 #endif // FILEUTIL_H

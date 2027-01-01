@@ -125,28 +125,32 @@ QStringList OptionsTree::getChildOptionNames(const QString &parent, bool direct,
 
 bool OptionsTree::isValidName(const QString &name)
 {
-    for (const QString &part : name.split('.')) {
+    const auto &parts = name.split('.');
+    for (const QString &part : parts) {
         if (!VariantTree::isValidNodeName(part))
             return false;
     }
     return true;
 }
 
-QString OptionsTree::mapLookup(const QString &basename, const QVariant &key) const
+std::optional<QString> OptionsTree::mapLookup(const QString &basename, const QVariant &key) const
 {
     QStringList children = getChildOptionNames(basename, true, true);
-    for (const QString &path : children) {
-        if (getOption(path + ".key") == key) {
+    for (const QString &path : std::as_const(children)) {
+        if (getOption(path + QLatin1String(".key")) == key) {
             return path;
         }
     }
-    qWarning("Accessing missing key '%s' in option map '%s'", qPrintable(key.toString()), qPrintable(basename));
-    return basename + "XXX";
+    return {};
 }
 
 QVariant OptionsTree::mapGet(const QString &basename, const QVariant &key, const QString &node) const
 {
-    return getOption(mapLookup(basename, key) + '.' + node);
+    auto opt = mapLookup(basename, key);
+    if (opt) {
+        return getOption(*opt + QLatin1Char('.') + node);
+    }
+    return {};
 }
 
 QVariant OptionsTree::mapGet(const QString &basename, const QVariant &key, const QString &node,
@@ -154,7 +158,7 @@ QVariant OptionsTree::mapGet(const QString &basename, const QVariant &key, const
 {
     QVariantList keys = mapKeyList(basename);
     if (keys.contains(key)) {
-        return getOption(mapLookup(basename, key) + '.' + node);
+        return getOption(*mapLookup(basename, key) + '.' + node);
     } else {
         return def;
     }
@@ -163,7 +167,7 @@ QVariant OptionsTree::mapGet(const QString &basename, const QVariant &key, const
 QString OptionsTree::mapPut(const QString &basename, const QVariant &key)
 {
     QStringList children = getChildOptionNames(basename, true, true);
-    for (const QString &path : children) {
+    for (const QString &path : std::as_const(children)) {
         if (getOption(path + ".key") == key) {
             return path;
         }
@@ -189,11 +193,11 @@ void OptionsTree::mapPut(const QString &basename, const QVariant &key, const QSt
 bool mapKeyListLessThanByNumber(const QString &s1, const QString &s2)
 {
     int dotpos = s1.lastIndexOf('.');
-    if (s1.leftRef(dotpos + 1).compare(s2.leftRef(dotpos + 1)) == 0) {
+    if (QStringView { s1 }.left(dotpos + 1).compare(QStringView { s2 }.left(dotpos + 1)) == 0) {
         QString name1 = s1.mid(dotpos + 1), name2 = s2.mid(dotpos + 1);
         if (name1[0] == 'm' && name2[0] == 'm') {
             bool         ok1 = false, ok2 = false;
-            unsigned int n1 = name1.mid(1).toUInt(&ok1), n2 = name2.mid(1).toUInt(&ok2);
+            unsigned int n1 = QStringView { name1 }.mid(1).toUInt(&ok1), n2 = QStringView { name2 }.mid(1).toUInt(&ok2);
             if (ok1 && ok2) {
                 return n1 < n2;
             }
@@ -210,7 +214,7 @@ QVariantList OptionsTree::mapKeyList(const QString &basename, bool sortedByNumbe
     if (sortedByNumbers) {
         std::sort(children.begin(), children.end(), mapKeyListLessThanByNumber);
     }
-    for (const QString &path : children) {
+    for (const QString &path : std::as_const(children)) {
         ret << getOption(path + ".key");
     }
     return ret;

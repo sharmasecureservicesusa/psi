@@ -26,6 +26,7 @@
 
 #include <QAction>
 #include <QFile>
+#include <QItemSelectionModel>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStandardItemModel>
@@ -52,25 +53,50 @@ BookmarkManageDlg::BookmarkManageDlg(PsiAccount *account) : QDialog(), account_(
     connect(ui_.pb_import, SIGNAL(clicked()), SLOT(importBookmarks()));
     connect(ui_.pb_export, SIGNAL(clicked()), SLOT(exportBookmarks()));
 
-    addButton_    = ui_.bookmarkButtonBox->addButton(tr("&Add"), QDialogButtonBox::ActionRole);
-    removeButton_ = ui_.bookmarkButtonBox->addButton(tr("&Remove"), QDialogButtonBox::DestructiveRole);
-    joinButton_   = ui_.bookmarkButtonBox->addButton(tr("&Join"), QDialogButtonBox::ActionRole);
-    connect(addButton_, SIGNAL(clicked()), SLOT(addBookmark()));
+    auto *addButton  = new QPushButton(tr("&Add"), this);
+    editButton_      = new QPushButton(tr("E&dit"), this);
+    removeButton_    = new QPushButton(tr("&Remove"), this);
+    auto *sortButton = new QPushButton(tr("A–Z"), this);
+    joinButton_      = new QPushButton(tr("&Join"), this);
+    ui_.bookmarkActions->addWidget(addButton);
+    ui_.bookmarkActions->addWidget(editButton_);
+    ui_.bookmarkActions->addWidget(removeButton_);
+    ui_.bookmarkActions->addWidget(sortButton);
+    ui_.bookmarkActions->addStretch();
+    ui_.bookmarkActions->addWidget(joinButton_);
+
+    connect(addButton, &QPushButton::clicked, this, &BookmarkManageDlg::addBookmark);
+    connect(editButton_, &QPushButton::clicked, this, [this]() {
+        ui_.mucName->setFocus();
+        ui_.mucName->selectAll();
+    });
     connect(removeButton_, SIGNAL(clicked()), SLOT(removeBookmark()));
     connect(joinButton_, SIGNAL(clicked()), SLOT(joinCurrentRoom()));
 
     model_ = new QStandardItemModel(this);
     ui_.listView->setModel(model_);
+    // Sort only on request, since the list also supports manual ordering.
+    sortButton->setToolTip(tr("Sort bookmarks by name"));
+    connect(sortButton, &QPushButton::clicked, this, [this]() {
+        for (int row = 0; row < model_->rowCount(); ++row) {
+            auto *item = model_->item(row);
+            item->setData(item->text().toCaseFolded(), SortNameRole);
+        }
+        model_->setSortRole(SortNameRole);
+        model_->sort(0);
+    });
     connect(ui_.listView->itemDelegate(), SIGNAL(closeEditor(QWidget *, QAbstractItemDelegate::EndEditHint)),
             SLOT(closeEditor(QWidget *, QAbstractItemDelegate::EndEditHint)));
     connect(ui_.listView->selectionModel(), SIGNAL(selectionChanged(const QItemSelection &, const QItemSelection &)),
             SLOT(selectionChanged(const QItemSelection &, const QItemSelection &)));
 
+    connect(ui_.mucName, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
     connect(ui_.host, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
     connect(ui_.room, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
     connect(ui_.nickname, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
     connect(ui_.password, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
-    connect(ui_.autoJoin, SIGNAL(currentIndexChanged(int)), SLOT(updateCurrentItem()));
+    connect(ui_.autoJoin, SIGNAL(activated(int)), SLOT(updateCurrentItem()));
+    connect(ui_.storeHistory, &QCheckBox::clicked, this, &BookmarkManageDlg::updateCurrentItem);
 
     loadBookmarks();
 
@@ -90,33 +116,38 @@ void BookmarkManageDlg::accept()
             item->setData(QVariant(item->data(JidRole)), Qt::DisplayRole);
 
     if (account_->checkConnected(this)) {
-        saveBookmarks();
-        QDialog::accept();
+        if (saveBookmarks())
+            QDialog::accept();
     }
 }
 
 void BookmarkManageDlg::loadBookmarks()
 {
     model_->clear();
+    baseline_ = account_->bookmarkManager()->conferences();
 
-    for (ConferenceBookmark c : account_->bookmarkManager()->conferences()) {
-        QStandardItem *item = new QStandardItem(c.name());
+    for (const ConferenceBookmark &c : baseline_) {
+        QStandardItem *item = new QStandardItem(c.name().isEmpty() ? c.jid().bare() : c.name());
+        item->setData(QVariant(c.name()), MucNameRole);
         item->setData(QVariant(c.jid().full()), JidRole);
         item->setData(QVariant(c.autoJoin()), AutoJoinRole);
         item->setData(QVariant(c.nick()), NickRole);
         item->setData(QVariant(c.password()), PasswordRole);
+        item->setData(c.storeHistory(), StoreHistoryRole);
         appendItem(item);
     }
 }
 
 ConferenceBookmark BookmarkManageDlg::bookmarkFor(const QModelIndex &index) const
 {
-    return ConferenceBookmark(index.data(Qt::DisplayRole).toString(), index.data(JidRole).toString(),
-                              ConferenceBookmark::JoinType(index.data(AutoJoinRole).toInt()),
-                              index.data(NickRole).toString(), index.data(PasswordRole).toString());
+    ConferenceBookmark bookmark(index.data(MucNameRole).toString(), index.data(JidRole).toString(),
+                                ConferenceBookmark::JoinType(index.data(AutoJoinRole).toInt()),
+                                index.data(NickRole).toString(), index.data(PasswordRole).toString());
+    bookmark.setStoreHistory(index.data(StoreHistoryRole).toBool());
+    return bookmark;
 }
 
-void BookmarkManageDlg::saveBookmarks()
+bool BookmarkManageDlg::saveBookmarks()
 {
     QList<ConferenceBookmark> conferences;
     for (int row = 0; row < model_->rowCount(); ++row) {
@@ -124,7 +155,18 @@ void BookmarkManageDlg::saveBookmarks()
         conferences += bookmarkFor(index);
     }
 
-    account_->bookmarkManager()->setBookmarks(conferences);
+    QString error;
+    auto *manager = account_->bookmarkManager();
+    const auto errorConnection = connect(manager, &BookmarkManager::syncError,
+                                         this, [&error](const QString &message) { error = message; });
+    const bool accepted = manager->applyConferenceEdits(baseline_, conferences);
+    disconnect(errorConnection);
+    if (!accepted) {
+        QMessageBox::warning(this, tr("Bookmark error"),
+                             error.isEmpty() ? tr("The bookmark changes could not be submitted.") : error);
+        return false;
+    }
+    return true;
 }
 
 void BookmarkManageDlg::addBookmark()
@@ -136,7 +178,25 @@ void BookmarkManageDlg::addBookmark()
     ui_.listView->edit(item->index());
 }
 
-void BookmarkManageDlg::removeBookmark() { model_->removeRow(currentIndex().row()); }
+void BookmarkManageDlg::removeBookmark()
+{
+    const QModelIndex index = currentIndex();
+    if (!index.isValid())
+        return;
+    const int row = index.row();
+    if (!model_->removeRow(row))
+        return;
+
+    // Removing a row can shift the selection without emitting selectionChanged.
+    // Keep the next bookmark selected (or the previous one when removing the last).
+    if (model_->rowCount() > 0) {
+        const QModelIndex next = model_->index(qMin(row, model_->rowCount() - 1), 0);
+        ui_.listView->selectionModel()->setCurrentIndex(next, QItemSelectionModel::ClearAndSelect);
+    } else {
+        ui_.listView->selectionModel()->clear();
+    }
+    showCurrentBookmark();
+}
 
 void BookmarkManageDlg::closeEditor(QWidget *editor, QAbstractItemDelegate::EndEditHint hint)
 {
@@ -145,7 +205,7 @@ void BookmarkManageDlg::closeEditor(QWidget *editor, QAbstractItemDelegate::EndE
     if (hint == QAbstractItemDelegate::SubmitModelCache) {
         QList<QLineEdit *> lineEdits;
         lineEdits << ui_.host << ui_.room << ui_.nickname;
-        for (QLineEdit *lineEdit : lineEdits) {
+        for (QLineEdit *lineEdit : std::as_const(lineEdits)) {
             if (lineEdit->text().isEmpty()) {
                 lineEdit->setFocus();
                 break;
@@ -156,45 +216,65 @@ void BookmarkManageDlg::closeEditor(QWidget *editor, QAbstractItemDelegate::EndE
 
 void BookmarkManageDlg::selectionChanged(const QItemSelection &selected, const QItemSelection &deselected)
 {
-    QModelIndex current;
-    if (!selected.indexes().isEmpty())
-        current = selected.indexes().first();
+    Q_UNUSED(selected);
 
     if (!deselected.isEmpty()) {
-        QStandardItem *item = model_->item(deselected.indexes().first().row());
-        if (item)
-            if (item->data(Qt::DisplayRole).toString().isEmpty())
-                item->setData(QVariant(item->data(JidRole)), Qt::DisplayRole);
+        QStandardItem *item = model_->itemFromIndex(deselected.indexes().first());
+        if (item && item->data(Qt::DisplayRole).toString().isEmpty())
+            item->setData(QVariant(item->data(JidRole)), Qt::DisplayRole);
     }
 
+    showCurrentBookmark();
+}
+
+void BookmarkManageDlg::showCurrentBookmark()
+{
+    const QModelIndex current = currentIndex();
     XMPP::Jid jid = XMPP::Jid(current.data(JidRole).toString());
+    ui_.mucName->setText(current.data(MucNameRole).toString());
+    ui_.mucName->setCursorPosition(0);
     ui_.host->setText(jid.domain());
+    ui_.host->setCursorPosition(0);
     ui_.room->setText(jid.node());
+    ui_.room->setCursorPosition(0);
     ui_.nickname->setText(current.data(NickRole).toString());
+    ui_.nickname->setCursorPosition(0);
     ui_.password->setText(current.data(PasswordRole).toString());
+    ui_.password->setCursorPosition(0);
     ui_.autoJoin->setCurrentIndex(current.data(AutoJoinRole).toInt());
+    ui_.storeHistory->setChecked(current.data(StoreHistoryRole).toBool());
     QList<QWidget *> editors;
-    editors << ui_.host << ui_.room << ui_.nickname << ui_.password << ui_.autoJoin;
-    for (QWidget *w : editors) {
+    editors << ui_.mucName << ui_.host << ui_.room << ui_.nickname << ui_.password << ui_.autoJoin << ui_.storeHistory;
+    for (QWidget *w : std::as_const(editors)) {
         w->setEnabled(current.isValid());
     }
 
+    editButton_->setEnabled(current.isValid());
     removeButton_->setEnabled(current.isValid());
-    updateCurrentItem();
+    updateJoinButton();
 }
 
 XMPP::Jid BookmarkManageDlg::jid() const { return XMPP::Jid(ui_.room->text(), ui_.host->text()); }
 
+void BookmarkManageDlg::updateJoinButton()
+{
+    joinButton_->setEnabled(currentIndex().isValid() && !jid().domain().isEmpty()
+                            && !jid().node().isEmpty() && !ui_.nickname->text().isEmpty());
+}
+
 void BookmarkManageDlg::updateCurrentItem()
 {
-    joinButton_->setEnabled(!jid().domain().isEmpty() && !jid().node().isEmpty() && !ui_.nickname->text().isEmpty());
+    updateJoinButton();
 
-    QStandardItem *item = model_->item(currentIndex().row());
+    QStandardItem *item = model_->itemFromIndex(currentIndex());
     if (item) {
+        item->setData(ui_.mucName->text().isEmpty() ? jid().full() : ui_.mucName->text(), Qt::DisplayRole);
+        item->setData(ui_.mucName->text(), MucNameRole);
         item->setData(QVariant(jid().full()), JidRole);
         item->setData(QVariant(ui_.autoJoin->currentIndex()), AutoJoinRole);
         item->setData(QVariant(ui_.nickname->text()), NickRole);
         item->setData(QVariant(ui_.password->text()), PasswordRole);
+        item->setData(ui_.storeHistory->isChecked(), StoreHistoryRole);
     }
 }
 
@@ -224,7 +304,13 @@ void BookmarkManageDlg::importBookmarks()
     if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QDomDocument doc;
         QString      error;
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
         if (doc.setContent(&file, &error)) {
+#else
+        auto result = doc.setContent(&file);
+        error       = result.errorMessage;
+        if (result) {
+#endif
             QDomElement root = doc.firstChildElement("bookmarks");
             if (root.isNull())
                 return;
@@ -232,7 +318,8 @@ void BookmarkManageDlg::importBookmarks()
             while (!elem.isNull()) {
                 ConferenceBookmark c(elem);
 
-                QStandardItem *item = new QStandardItem(c.name());
+                QStandardItem *item = new QStandardItem(c.name().isEmpty() ? c.jid().bare() : c.name());
+                item->setData(QVariant(c.name()), MucNameRole);
                 item->setData(QVariant(c.jid().full()), JidRole);
                 item->setData(QVariant(c.autoJoin()), AutoJoinRole);
                 item->setData(QVariant(c.nick()), NickRole);

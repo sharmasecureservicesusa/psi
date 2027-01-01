@@ -29,6 +29,7 @@ QWidget *OptionsTabStatusGeneral::widget()
     w                     = new OptStatusGeneralUI();
     OptStatusGeneralUI *d = static_cast<OptStatusGeneralUI *>(w);
 
+    d->te_sp->removeSoundRecButton(); // Delete sound rec button
     connect(d->lw_presets, SIGNAL(currentItemChanged(QListWidgetItem *, QListWidgetItem *)),
             SLOT(currentItemChanged(QListWidgetItem *, QListWidgetItem *)));
     connect(d->lw_presets, SIGNAL(doubleClicked(const QModelIndex &)), SLOT(presetDoubleClicked(const QModelIndex &)));
@@ -74,7 +75,7 @@ QWidget *OptionsTabStatusGeneral::widget()
     d->le_sp_priority->setToolTip(tr("Fill in the priority that will be assigned to this preset."
                                      " If no priority is given, the default account priority will be used."));
 
-    d->ck_askOnline->setToolTip(tr("Jabber allows you to put extended status messages on"
+    d->ck_askOnline->setToolTip(tr("XMPP allows you to put extended status messages on"
                                    " all status types.  Normally, Psi does not prompt you for"
                                    " an extended message when you set your status to \"online\"."
                                    "  Check this option if you want to have this prompt."));
@@ -88,7 +89,7 @@ void OptionsTabStatusGeneral::applyOptions()
         return;
 
     OptStatusGeneralUI *d = static_cast<OptStatusGeneralUI *>(w);
-    OptionsTree *       o = PsiOptions::instance();
+    OptionsTree        *o = PsiOptions::instance();
 
     if (d->gbSelectedPreset->isEnabled()) {
         statusPresetRejected();
@@ -98,7 +99,8 @@ void OptionsTabStatusGeneral::applyOptions()
     d->lw_presets->setCurrentRow(-1);
 
     // Delete all presets
-    for (QString key : o->getChildOptionNames("options.status.presets", true, true)) {
+    const auto &keys = o->getChildOptionNames("options.status.presets", true, true);
+    for (const QString &key : keys) {
         o->removeOption(key, true);
     }
 
@@ -132,19 +134,20 @@ void OptionsTabStatusGeneral::restoreOptions()
         return;
 
     OptStatusGeneralUI *d = static_cast<OptStatusGeneralUI *>(w);
-    OptionsTree *       o = PsiOptions::instance();
+    OptionsTree        *o = PsiOptions::instance();
 
     // TODO: Restore function is calling 3 times! Do something with it! Or maybe it's normal?
     d->lw_presets->clear();
     presets.clear();
 
-    for (QVariant name : o->mapKeyList("options.status.presets", true)) {
+    const auto &names = o->mapKeyList("options.status.presets", true);
+    for (const QVariant &name : names) {
         StatusPreset sp;
         sp.fromOptions(o, name.toString());
         sp.filterStatus();
 
         presets[name.toString()] = sp;
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
         QListWidgetItem *item = new QListWidgetItem(sp.name(), d->lw_presets);
 #else
         QListWidgetItem *item
@@ -228,7 +231,7 @@ void OptionsTabStatusGeneral::saveStatusPreset()
         presets.remove(oldName);
         item->setText(sp.name());
     }
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     item->setIcon(PsiIconset::instance()->status(sp.status()).icon());
 #endif
     presets[sp.name()] = sp;
@@ -282,7 +285,7 @@ void OptionsTabStatusGeneral::statusMenusIndexChanged(int index)
 void OptionsTabStatusGeneral::showMenuForPreset(const QPoint &point)
 {
     OptStatusGeneralUI *d    = static_cast<OptStatusGeneralUI *>(w);
-    QListWidgetItem *   item = d->lw_presets->itemAt(point);
+    QListWidgetItem    *item = d->lw_presets->itemAt(point);
     if (item) {
         // paranoia: we must be sure item is selected
         d->lw_presets->setCurrentItem(item);
@@ -316,7 +319,7 @@ void OptionsTabStatusGeneral::cleanupSelectedPresetGroup()
 void OptionsTabStatusGeneral::statusPresetAccepted()
 {
     OptStatusGeneralUI *d    = static_cast<OptStatusGeneralUI *>(w);
-    QListWidgetItem *   item = d->lw_presets->currentItem();
+    QListWidgetItem    *item = d->lw_presets->currentItem();
     if (!item)
         return;
 

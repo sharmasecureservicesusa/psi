@@ -39,7 +39,7 @@ QStringList VarList::varsToStringList()
 void VarList::fromOptions(OptionsTree *o, QString base)
 {
     QStringList bases = o->getChildOptionNames(base, true, true);
-    for (const QString &ibase : bases) {
+    for (const QString &ibase : std::as_const(bases)) {
         QString var = o->getOption(ibase + ".key").toString();
         QString val = o->getOption(ibase + ".data").toString();
         set(var, val);
@@ -49,7 +49,7 @@ void VarList::fromOptions(OptionsTree *o, QString base)
 void VarList::toOptions(OptionsTree *o, QString base)
 {
     o->removeOption(base, true);
-    for (VarListItem item : *this) {
+    for (const VarListItem &item : std::as_const(*this)) {
         QString ibase = o->mapPut(base, item.key());
         o->setOption(ibase + ".data", item.data());
     }

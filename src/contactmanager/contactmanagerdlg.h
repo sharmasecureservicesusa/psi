@@ -42,20 +42,15 @@ protected:
     void changeEvent(QEvent *e) override;
 
 private:
-    void changeDomain(QList<UserListItem *> &users);
-    void changeGroup(QList<UserListItem *> &users);
-    void exportRoster(QList<UserListItem *> &users);
-    void importRoster();
+    void                          exportRoster(const ContactManagerModel::UserList &users);
+    void                          importRoster();
+    void                          setupActions();
+    void                          editContacts(const ContactManagerModel::UserList &users);
+    ContactManagerModel::UserList selectedUsers() const;
 
     Ui::ContactManagerDlg ui_;
-    PsiAccount *          pa_;
-    ContactManagerModel * um;
-
-private slots:
-    void doSelect();
-    void executeCurrent();
-    void showParamField(int index);
-    void client_rosterUpdated(bool, int, QString);
+    PsiAccount           *pa_;
+    ContactManagerModel  *um;
 };
 
 #endif // CONTACTMANAGERDLG_H

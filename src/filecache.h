@@ -20,7 +20,8 @@
 #ifndef FILECACHE_H
 #define FILECACHE_H
 
-#include "xmpp_hash.h"
+#include "filecachememory.h"
+#include "iris/xmpp_hash.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -28,17 +29,16 @@
 #include <QHash>
 #include <QObject>
 #include <QVariantMap>
-#include <memory>
+#include <limits>
+#include <optional>
 
 class FileCache;
-class OptionsTree;
+class MediaChunkStore;
 class QTimer;
 
 class FileCacheItem : public QObject {
     Q_OBJECT
 public:
-    using Ptr = std::shared_ptr<FileCacheItem>;
-
     enum Flags {
         OnDisk             = 0x1,
         Registered         = 0x2,
@@ -46,29 +46,11 @@ public:
         // Unloadable  = 0x8 // another good idea
     };
 
-    FileCacheItem(FileCache *parent, const QList<XMPP::Hash> &sums, const QVariantMap &metadata, const QDateTime &dt,
-                  unsigned int maxAge, qint64 size, const QByteArray &data = QByteArray());
-    inline FileCacheItem(FileCache *parent, const XMPP::Hash &id, const QVariantMap &metadata, const QDateTime &dt,
-                         unsigned int maxAge, qint64 size, const QByteArray &data = QByteArray()) :
-        FileCacheItem(parent, QList<XMPP::Hash>() << id, metadata, dt, maxAge, size, data)
-    {
-    }
-
-    void
-    flushToDisk(); // put data to disk, but not to registry. don't call this directly. FileCache will care about it.
-    bool              remove() const; // remove file from disk but not from registry. don't call this directly.
-    void              unload();       // drop file to disk, deallocate memory
-    inline bool       inMemory() const;
-    inline bool       isOnDisk() const { return bool(_flags & OnDisk); }         // data is on disk and not in rgistry
-    inline bool       isRegistered() const { return bool(_flags & Registered); } // data is on disk and not in rgistry
+    bool                            inMemory() const;
+    inline bool                     isOnDisk() const { return bool(_flags & OnDisk); }
+    inline bool                     isRegistered() const { return bool(_flags & Registered); }
     bool              isExpired(bool finishSession = false) const;
-    inline FileCache *parentCache() const { return (FileCache *)parent(); }
     inline XMPP::Hash id() const { return _sums.value(0); }
-    inline void       addHashSum(const XMPP::Hash &id)
-    {
-        _sums += id;
-        _flags &= ~Registered;
-    }
     inline const QList<XMPP::Hash> &sums() const { return _sums; }
     inline QVariantMap              metadata() const { return _metadata; }
     inline void                     setMetadata(const QVariantMap &md)
@@ -79,9 +61,11 @@ public:
     inline QDateTime    created() const { return _ctime; }
     inline void         reborn() { _ctime = QDateTime::currentDateTime(); }
     inline unsigned int maxAge() const { return _maxAge; }
-    inline qint64       size() const { return _size; }
+    inline quint64      size() const { return _size; }
     QByteArray          data();
-    inline QString      fileName() const { return _fileName; }
+    inline QString fileName() const { return _fileName; } // Relative managed name; use filePath() for either placement.
+    QString        filePath() const;
+    bool           isExternal() const { return !_externalPath.isEmpty(); }
 
     inline void setSessionUndeletable(bool state = true)
     {
@@ -91,20 +75,30 @@ public:
             _flags &= ~SessionUndeletable;
     }
     void        setUndeletable(bool state = true); // survives restarts
-    inline bool isDeletable() const;
+    bool        isDeletable() const;
 
 private:
     friend class FileCache;
+
+    FileCacheItem(FileCache *parent, const QList<XMPP::Hash> &sums, const QVariantMap &metadata, const QDateTime &dt,
+                  unsigned int maxAge, quint64 size, const QByteArray &data = {});
+    FileCache *parentCache() const;
+    void       flushToDisk();
+    bool       remove() const;
+    QByteArray memoryKey() const;
 
     QList<XMPP::Hash> _sums;
     QVariantMap       _metadata;
     QDateTime         _ctime;
     unsigned int      _maxAge;
-    qint64            _size;
-    QByteArray        _data;
+    quint64           _size;
+    QByteArray        _pendingData; // Uncommitted bytes cannot be evicted.
 
-    quint16 _flags;
-    QString _fileName;
+    quint16    _flags;
+    QString    _fileName;
+    QByteArray            _recordId;
+    QString               _externalPath;
+    std::optional<qint64> _externalModified;
 };
 
 class FileCache : public QObject {
@@ -121,18 +115,39 @@ public:
         FlushOverflow // flush to disk only when memory cache limit is exceeded
     };
 
-    FileCache(const QString &cacheDir, QObject *parent = nullptr);
+    // A partition has its own items, payload directory and limits in the profile's database.
+    // Restore pins from partition-specific references before age checks,
+    // including records written before deduplicated payloads were pinned.
+    using PinPolicy = bool (*)(const QVariantMap &);
+    FileCache(const QString &partition, const QString &cacheDir, QObject *parent = nullptr, PinPolicy pins = nullptr);
     ~FileCache();
+
+    // Takes over the items of a directory from before caches moved under the profile,
+    // copying their payload. Other profiles may need the same directory, so it stays.
+    // Runs once per partition.
+    void importLegacy(const QString &legacyDir);
 
     void gc();
 
     inline QString cacheDir() const { return _cacheDir; }
 
-    inline void         setMemoryCacheSize(unsigned int size) { _memoryCacheSize = size; }
-    inline unsigned int memoryCacheSize() const { return _memoryCacheSize; }
+    inline void setMemoryCacheSize(unsigned int size)
+    {
+        _memory.setLimit(size);
+        lazySync();
+    }
+    inline unsigned int memoryCacheSize() const { return unsigned(_memory.limit()); }
+    quint64             memoryUsed() const { return _memory.bytes(); }
 
-    inline void         setFileCacheSize(unsigned int size) { _fileCacheSize = size; }
+    inline void setFileCacheSize(unsigned int size)
+    {
+        _fileCacheSize = size;
+        lazySync();
+    }
     inline unsigned int fileCacheSize() const { return _fileCacheSize; }
+
+    // Session files count towards the quota but only their owners may remove them.
+    void setTemporaryBytes(quint64 bytes);
 
     inline void         setDefaultMaxAge(unsigned int maxAge) { _defaultMaxAge = maxAge; }
     inline unsigned int defaultMaxAge() const { return _defaultMaxAge; }
@@ -144,11 +159,11 @@ public:
      * @brief Add data to cache
      * @param sums - hash sums of the data (at least 1)
      * @param type e.g. content-type
-     * @param data / if no data(size=0) memory size restiction won't affect this item, also no files will be created
+     * @param data Payload bytes. Empty data creates a real empty managed file.
      * @param maxAge Session/Forever or just seconds to live
-     * @return a new cache item. Not yet synchronized to disk
+     * @return New item, not yet synchronized to disk; nullptr if a prior generation cannot be retired.
      */
-    FileCacheItem *       append(const QList<XMPP::Hash> &sums, const QByteArray &data,
+    FileCacheItem        *append(const QList<XMPP::Hash> &sums, const QByteArray &data,
                                  const QVariantMap &metadata = QVariantMap(), unsigned int maxAge = Forever);
     inline FileCacheItem *append(const XMPP::Hash &id, const QByteArray &data,
                                  const QVariantMap &metadata = QVariantMap(), unsigned int maxAge = Forever)
@@ -157,13 +172,17 @@ public:
     }
 
     // similar to append but instead of `data` moves file to the cache directory
-    FileCacheItem *       moveToCache(const QList<XMPP::Hash> &sums, const QFileInfo &file,
+    FileCacheItem        *moveToCache(const QList<XMPP::Hash> &sums, const QFileInfo &file,
                                       const QVariantMap &metadata = QVariantMap(), unsigned int maxAge = Forever);
     inline FileCacheItem *moveToCache(const XMPP::Hash &id, const QFileInfo &file,
                                       const QVariantMap &metadata = QVariantMap(), unsigned int maxAge = Forever)
     {
         return moveToCache(QList<XMPP::Hash>() << id, file, metadata, maxAge);
     }
+    // Records an original without taking ownership of its bytes. A changed size
+    // or modification time invalidates the record; removal never unlinks it.
+    FileCacheItem *trackExternal(const QList<XMPP::Hash> &sums, const QFileInfo &file, const QVariantMap &metadata = {},
+                                 unsigned int maxAge = Forever);
     void remove(const XMPP::Hash &id, bool needSync = true);
 
     /**
@@ -174,6 +193,12 @@ public:
      */
     FileCacheItem *get(const XMPP::Hash &id, bool reborn = false);
     QByteArray     getData(const XMPP::Hash &id, bool reborn = false);
+    // Commit one payload and its ownership before a durable publication names
+    // its path. Does not trigger a quota sweep.
+    bool           persist(const XMPP::Hash &id);
+    // Private range backend used by the transitional chunk-cache adapter.
+    // Shares the profile database, retirement protocol and this partition's quota.
+    MediaChunkStore *rangeStore();
     void           sync(bool finishSession);
 
 protected:
@@ -185,26 +210,37 @@ protected:
      */
     virtual void removeItem(FileCacheItem *item, bool needSync);
 
+signals:
+    void contentsChanged();
+
 public slots:
     void sync();
+    void lazySync();
 
 private:
-    void toRegistry(FileCacheItem *);
+    friend class FileCacheItem;
+    bool toRegistry(FileCacheItem *);
+    void load();
+    bool replaceRecord(const QList<XMPP::Hash> &sums);
+    FileCacheItem *completeRange(const XMPP::Hash &id);
+    void drainTrash();
 
 protected:
     QHash<XMPP::Hash, FileCacheItem *> _items;
 
 private:
+    QString                            _partition;
     QString                            _cacheDir;
-    unsigned int                       _memoryCacheSize;
+    PinPolicy                          _pins;
+    FileCacheMemory                    _memory;
     unsigned int                       _fileCacheSize;
+    quint64                            _temporaryBytes = 0;
     unsigned int                       _defaultMaxAge;
     SyncPolicy                         _syncPolicy;
-    QTimer *                           _syncTimer;
-    OptionsTree *                      _registry;
-    QHash<XMPP::Hash, FileCacheItem *> _pendingRegisterItems;
+    QTimer                            *_syncTimer;
 
-    bool _registryChanged;
+    bool _inTransaction = false;
+    MediaChunkStore *_rangeStore    = nullptr;
 };
 
 #endif // FILECACHE_H

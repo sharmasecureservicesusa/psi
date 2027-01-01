@@ -23,186 +23,275 @@
 
 #include "wbmanager.h"
 
-#include "psipopup.h"
+#include <iris/jingle-session.h>
+#include <iris/xmpp-im/jingle-sxe.h>
+#include <iris/xmpp_caps.h>
+#include <iris/xmpp_client.h>
+#include <iris/xmpp_message.h>
 
-#include <QDebug>
-#include <QEventLoop>
-#include <QMessageBox>
-
-#define EMPTYWB                                                                                                        \
-    "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"> <svg "     \
-    "xmlns=\"http://www.w3.org/2000/svg\" version=\"1.2\" viewBox=\"0 0 600 400\" baseProfile=\"tiny\" />"
+#include <QUuid>
 
 using namespace XMPP;
+namespace SXE = XMPP::Jingle::SXE;
+using Action  = XMPP::Jingle::MessageInitiation::Action;
 
-class WbRequest {
-public:
-    WbRequest() : loop_(new QEventLoop), id_(lastRequetsId++) { }
-
-    ~WbRequest()
-    {
-        if (loop_->isRunning())
-            loop_->exit();
-        delete loop_;
-    }
-
-    void startLoop() { loop_->exec(); }
-
-    void stopLoop() { loop_->exit(); }
-
-    int id() const { return id_; }
-
-private:
-    QEventLoop *loop_;
-    int         id_;
-
-    static int lastRequetsId;
-};
-
-int WbRequest::lastRequetsId = 0;
-
-// -----------------------------------------------------------------------------
-WbManager::WbManager(XMPP::Client *client, PsiAccount *pa, SxeManager *sxemanager)
+WbManager::WbManager(XMPP::Client *client, PsiAccount *pa) : QObject(nullptr), client_(client)
 {
-    pa_         = pa;
-    sxemanager_ = sxemanager;
-
-    Q_UNUSED(client)
-
-    connect(sxemanager_, SIGNAL(sessionNegotiated(SxeSession *)), SLOT(createWbDlg(SxeSession *)));
-    // sxemanager_->addInvitationCallback(WbManager::checkInvitation);
-    connect(sxemanager, SIGNAL(invitationCallback(Jid, QList<QString>, bool *)), this,
-            SLOT(checkInvitation(Jid, QList<QString>, bool *)));
+    Q_UNUSED(pa)
+    connect(client_->jingleManager(), &Jingle::Manager::incomingMessageInitiation, this,
+            &WbManager::incomingMessageInitiation);
 }
 
 WbManager::~WbManager()
 {
-    qDeleteAll(dialogs_);
-    qDeleteAll(requests_);
+    // Withdraw what is still ringing; accepted proposals end with their sessions.
+    for (const auto &p : std::as_const(proposals_)) {
+        if (!p.finished && !p.accepted)
+            send(p, p.incoming ? Action::Reject : Action::Retract, QStringLiteral("cancel"));
+    }
 }
 
-void WbManager::openWhiteboard(const Jid &target, const Jid &ownJid, bool groupChat, bool promptInitialDoc)
+bool WbManager::checkSupport(const Jid &jid) const
 {
+    // XEP-0284 and the whiteboard profile: the peer must support the application type and the SXE transport.
+    const auto features = client_->capsManager()->features(jid);
+    return features.test(QStringList { XMPP::Jingle::NS, SXE::NS, SXE::NS_TRANSPORT, SXE::NS_SVG_WHITEBOARD });
+}
 
-    // check that the target supports whiteboarding via SXE
-    QList<QString> features;
-    features += WBNS;
-    if (!sxemanager_->checkSupport(target, features)) {
-        QMessageBox::information(nullptr, tr("Unsupported"), tr("The contact does not support whiteboarding."));
+bool WbManager::incomingSession(XMPP::Jingle::Session *session)
+{
+    if (!session || session->preferredApplication() != SXE::NS_SVG_WHITEBOARD)
+        return false;
+
+    SXE::Application *application = nullptr;
+    for (auto content : session->contentList()) {
+        auto whiteboard = qobject_cast<SXE::Application *>(content);
+        if (!whiteboard || application) {
+            session->terminate(XMPP::Jingle::Reason::UnsupportedApplications,
+                               QStringLiteral("a whiteboard session has exactly one whiteboard content"));
+            return true;
+        }
+        application = whiteboard;
+    }
+    if (!application) {
+        session->terminate(XMPP::Jingle::Reason::UnsupportedApplications);
+        return true;
+    }
+
+    // The session of an accepted proposal: its sid is the proposal id, and it comes from the resource
+    // that accepted.
+    if (auto p = proposal(session->sid()); p && p->incoming && p->accepted && !p->finished) {
+        if (!session->peer().compare(p->peer, false)) {
+            session->terminate(XMPP::Jingle::Reason::UnsupportedApplications);
+            return true;
+        }
+        emit proposalSession(p->id, application);
+        return true;
+    }
+
+    Request request;
+    request.id          = nextRequestId_++;
+    request.peer        = session->peer();
+    request.application = application;
+    requests_.append(request);
+    const int id = request.id;
+    connect(session, &XMPP::Jingle::Session::terminated, this, [this, id] {
+        auto it = std::find_if(requests_.begin(), requests_.end(), [id](const Request &r) { return r.id == id; });
+        if (it != requests_.end()) {
+            requests_.erase(it);
+            emit requestCancelled(id);
+        }
+    });
+    emit wbRequest(session->peer(), request.id);
+    return true;
+}
+
+WbManager::Request WbManager::takeRequest(int id)
+{
+    auto it = std::find_if(requests_.begin(), requests_.end(), [id](const Request &r) { return r.id == id; });
+    if (it == requests_.end())
+        return {};
+    auto request = *it;
+    requests_.erase(it);
+    if (!request.proposalId.isEmpty()) {
+        auto p = proposal(request.proposalId);
+        if (!p || p->finished)
+            return {};
+        return request;
+    }
+    // The peer may have given up meanwhile.
+    if (!request.application || request.application->pad()->session()->state() >= XMPP::Jingle::State::Finishing)
+        return {};
+    return request;
+}
+
+QString WbManager::propose(const Jid &jid)
+{
+    auto jingle = client_->jingleManager();
+    if (!jingle->messageInitiationEnabled() || !jid.isValid())
+        return {};
+    Proposal p;
+    p.id   = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    p.peer = jid.withResource(QString());
+    XMPP::Jingle::MessageInitiation initiation(Action::Propose, p.id);
+    initiation.addDescription(SXE::NS_SVG_WHITEBOARD, SXE::Proposal {});
+    if (!jingle->sendMessageInitiation(p.peer, initiation))
+        return {};
+    proposals_.append(p);
+    return p.id;
+}
+
+void WbManager::retract(const QString &id)
+{
+    auto p = proposal(id);
+    if (!p || p->incoming || p->finished)
+        return;
+    if (!p->accepted)
+        send(*p, Action::Retract, QStringLiteral("cancel"));
+    p->finished = true;
+}
+
+bool WbManager::proceed(const QString &id)
+{
+    auto p = proposal(id);
+    if (!p || !p->incoming || p->accepted || p->finished || !send(*p, Action::Proceed))
+        return false;
+    p->accepted = true;
+    return true;
+}
+
+void WbManager::reject(const QString &id)
+{
+    auto p = proposal(id);
+    if (!p || !p->incoming || p->finished)
+        return;
+    send(*p, p->accepted ? Action::Finish : Action::Reject, QStringLiteral("decline"));
+    p->finished = true;
+}
+
+void WbManager::finish(const QString &id, bool success)
+{
+    auto p = proposal(id);
+    if (!p || p->finished)
+        return;
+    if (p->accepted)
+        send(*p, Action::Finish, success ? QStringLiteral("success") : QStringLiteral("expired"));
+    p->finished = true;
+}
+
+void WbManager::incomingMessageInitiation(const XMPP::Message &message, const XMPP::Jingle::MessageInitiation &initiation)
+{
+    const bool own = message.from().compare(client_->jid(), false);
+    auto       p   = proposal(initiation.id());
+
+    switch (initiation.action()) {
+    case Action::Propose: {
+        if (own || p || message.spooled())
+            return;
+        // Only whiteboard-only proposals: calls are handled by AvCallManager; mixed proposals are not
+        // supported yet.
+        const auto descriptions = initiation.descriptions();
+        if (descriptions.size() != 1 || descriptions.first().applicationNamespace != SXE::NS_SVG_WHITEBOARD)
+            return;
+        Proposal incoming;
+        incoming.id       = initiation.id();
+        incoming.peer     = message.from();
+        incoming.incoming = true;
+        proposals_.append(incoming);
+        send(incoming, Action::Ringing);
+
+        Request request;
+        request.id         = nextRequestId_++;
+        request.peer       = message.from();
+        request.proposalId = incoming.id;
+        requests_.append(request);
+        emit wbRequest(message.from(), request.id);
         return;
     }
-
-    // See if we have a session for the JID
-    WbDlg *w = findWbDlg(target);
-    if (!w) {
-        // else negotiate a new session and return null
-
-        QDomDocument doc;
-
-        if (promptInitialDoc) {
-            bool openExisting
-                = (QMessageBox::Yes
-                   == QMessageBox::question(nullptr, tr("Open Existing SVG?"),
-                                            tr("Would you like to open an existing SVG document in the whitebaord?"),
-                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No));
-
-            if (openExisting) {
-                // prompt for an existing file
-                QString fileName
-                    = QFileDialog::getOpenFileName(nullptr, tr("Initial SVG Document for the Whiteboard"),
-                                                   QDir::homePath(), tr("Scalable Vector Graphics (*.svg)"));
-
-                QFile file(fileName);
-                if (file.open(QIODevice::ReadOnly)) {
-                    doc.setContent(file.readAll(), true);
-                    file.close();
-                }
+    case Action::Ringing:
+        if (p && !p->incoming && !p->finished && !own && message.from().compare(p->peer, false))
+            emit proposalRinging(p->id);
+        return;
+    case Action::Proceed:
+        if (!p || p->finished)
+            return;
+        if (p->incoming) {
+            // Another of our devices accepted.
+            if (own && !p->accepted) {
+                p->finished = true;
+                cancelRequest(p->id);
+                emit proposalClosed(p->id, tr("Answered on another device."));
             }
+            return;
         }
-
-        if (doc.documentElement().nodeName() != "svg") {
-
-            // initialize with an empty whiteboarding document
-            doc = QDomDocument();
-            doc.setContent(QString(EMPTYWB), true);
+        if (!own && !p->accepted && message.from().compare(p->peer, false)) {
+            p->accepted = true;
+            p->peer     = message.from();
+            emit proposalAccepted(p->id, p->peer);
         }
-
-        // negotiate the session
-        sxemanager_->startNewSession(target, ownJid, groupChat, doc, features);
-    } else
-        bringToFront(w);
-}
-
-void WbManager::removeDialog(WbDlg *dialog)
-{
-    dialogs_.removeAt(dialogs_.indexOf(dialog));
-    delete dialog;
-}
-
-WbDlg *WbManager::findWbDlg(const Jid &jid)
-{
-    // find if a dialog for the jid already exists
-    for (WbDlg *w : dialogs_) {
-        // does the jid match?
-        if (w->session()->target().compare(jid)) {
-            return w;
+        return;
+    case Action::Reject:
+        if (!p || p->finished)
+            return;
+        if (p->incoming) {
+            if (own && !p->accepted) {
+                p->finished = true;
+                cancelRequest(p->id);
+                emit proposalClosed(p->id, tr("Declined on another device."));
+            }
+            return;
         }
+        // With several devices, one of them declining is enough, as for calls.
+        if (!own && !p->accepted && message.from().compare(p->peer, false)) {
+            p->finished = true;
+            emit proposalClosed(p->id, tr("The whiteboard invitation was declined."));
+        }
+        return;
+    case Action::Retract:
+        if (p && p->incoming && !p->finished && !own && message.from().compare(p->peer, false)) {
+            p->finished = true;
+            cancelRequest(p->id);
+            emit proposalClosed(p->id, tr("The whiteboard invitation was withdrawn."));
+        }
+        return;
+    case Action::Finish:
+        if (p && !p->finished && (own || message.from().compare(p->peer, false))) {
+            p->finished = true;
+            if (p->incoming)
+                cancelRequest(p->id);
+            emit proposalClosed(p->id, tr("The whiteboard session has ended."));
+        }
+        return;
+    case Action::None:
+        return;
     }
+}
+
+WbManager::Proposal *WbManager::proposal(const QString &id)
+{
+    if (id.isEmpty())
+        return nullptr;
+    for (auto &p : proposals_)
+        if (p.id == id)
+            return &p;
     return nullptr;
 }
 
-void WbManager::createWbDlg(SxeSession *session)
+void WbManager::cancelRequest(const QString &proposalId)
 {
-    // check if the session is a whiteboarding session
-    bool whiteboarding = false;
-    for (const QString &feature : session->features()) {
-        if (feature == WBNS)
-            whiteboarding = true;
-    }
-
-    if (whiteboarding) {
-        // create the WbDlg
-        WbDlg *w = new WbDlg(session, pa_);
-
-        // connect the signals
-        connect(w, SIGNAL(sessionEnded(WbDlg *)), SLOT(removeDialog(WbDlg *)));
-        connect(session, SIGNAL(peerLeftSession(Jid)), w, SLOT(peerLeftSession(Jid)));
-
-        dialogs_.append(w);
-
-        bringToFront(w);
-    }
+    auto it = std::find_if(requests_.begin(), requests_.end(),
+                           [&proposalId](const Request &r) { return r.proposalId == proposalId; });
+    if (it == requests_.end())
+        return;
+    const int id = it->id;
+    requests_.erase(it);
+    emit requestCancelled(id);
 }
 
-void WbManager::checkInvitation(const Jid &peer, const QList<QString> &features, bool *result)
+bool WbManager::send(const Proposal &p, Action action, const QString &condition, const QString &text)
 {
-    if (*result)
-        return;
-
-    if (!features.contains(WBNS)) {
-        *result = false;
-        return;
-    }
-
-    WbRequest *wr = new WbRequest();
-    requests_.append(wr);
-    emit wbRequest(peer, wr->id());
-    wr->startLoop();
-    requests_.removeAll(wr);
-    delete wr;
-    *result = (QMessageBox::Yes
-               == QMessageBox::question(
-                   nullptr, tr("Whiteboarding Invitation?"),
-                   tr("%1 has invited you to a whiteboarding session. Would you like to join?").arg(peer.full()),
-                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No));
-}
-
-void WbManager::requestActivated(int id)
-{
-    for (WbRequest *wr : requests_) {
-        if (wr->id() == id) {
-            wr->stopLoop();
-            return;
-        }
-    }
+    XMPP::Jingle::MessageInitiation initiation(action, p.id);
+    if (!condition.isEmpty())
+        initiation.setReason(condition, text);
+    return client_->jingleManager()->sendMessageInitiation(p.peer, initiation);
 }

@@ -20,18 +20,17 @@
 #include "mucjoindlg.h"
 
 #include "accountscombobox.h"
-#include "avatars.h"
 #include "bookmarkmanager.h"
+#include "eventdb.h"
 #include "groupchatdlg.h"
 #include "iconset.h"
 #include "jidutil.h"
-#include "popupmanager.h"
+#include "mucroomaddress.h"
 #include "psiaccount.h"
 #include "psicon.h"
 #include "psicontactlist.h"
 #include "psiiconset.h"
 
-#include <QMessageBox>
 #include <QString>
 #include <QStringList>
 
@@ -48,7 +47,15 @@ MUCJoinDlg::MUCJoinDlg(PsiCon *psi, PsiAccount *pa) : QDialog(nullptr), nickAlre
                    | Qt::CustomizeWindowHint);
     setModal(false);
     ui_.setupUi(this);
-#ifndef Q_OS_MAC
+    connect(ui_.le_room, &QLineEdit::textEdited, this, [this](const QString &text) {
+        // Never reuse a favorite's password when the user changes rooms.
+        ui_.le_pass->clear();
+        if (text.startsWith(QLatin1String("xmpp:"), Qt::CaseInsensitive) && text.contains('?'))
+            normalizeRoomAddress();
+    });
+    connect(ui_.le_room, &QLineEdit::editingFinished, this, &MUCJoinDlg::normalizeRoomAddress);
+    ui_.lb_error->hide();
+#ifndef Q_OS_MACOS
     setWindowIcon(IconsetFactory::icon("psi/groupChat").icon());
 #endif
     controller_ = psi;
@@ -153,6 +160,7 @@ MUCJoinDlg::~MUCJoinDlg()
 
 void MUCJoinDlg::done(int r)
 {
+    cancelHistoryLookup();
     if (ui_.busy->isActive()) {
         // int n = QMessageBox::information(0, tr("Warning"), tr("Are you sure you want to cancel joining groupchat?"),
         // tr("&Yes"), tr("&No")); if(n != 0)
@@ -164,6 +172,7 @@ void MUCJoinDlg::done(int r)
 
 void MUCJoinDlg::updateIdentity(PsiAccount *pa)
 {
+    cancelHistoryLookup();
     if (account_)
         disconnect(account_, SIGNAL(disconnected()), this, SLOT(pa_disconnected()));
 
@@ -190,12 +199,15 @@ void MUCJoinDlg::updateFavorites()
 {
     QListWidgetItem *recentLwi = nullptr, *lwi;
 
+    if (!ui_.le_room->text().isEmpty()) {
+        ui_.lwFavorites->blockSignals(true);
+    }
     ui_.lwFavorites->clear();
 
     QHash<QString, QListWidgetItem *>     bmMap; // jid to item
     QMultiMap<QString, QListWidgetItem *> nmMap; // name to item
     if (account_ && account_->bookmarkManager()->isAvailable()) {
-        for (ConferenceBookmark c : account_->bookmarkManager()->conferences()) {
+        for (const ConferenceBookmark &c : account_->bookmarkManager()->conferences()) {
             if (!c.jid().isValid()) {
                 continue;
             }
@@ -217,7 +229,8 @@ void MUCJoinDlg::updateFavorites()
         ui_.lwFavorites->addItem(item);
     }
 
-    for (const QString &j : controller_->recentGCList()) {
+    const auto &jids = controller_->recentGCList();
+    for (const QString &j : jids) {
         Jid jid(j);
         if (!jid.isValid()) {
             continue;
@@ -225,7 +238,9 @@ void MUCJoinDlg::updateFavorites()
         QString bareJid = jid.bare();
         lwi             = bmMap.value(bareJid);
         if (!lwi) {
-            QString s = tr("%1 on %2").arg(jid.resource()).arg(JIDUtil::toString(jid, false));
+            QString s = JIDUtil::toString(jid, false);
+            if (!jid.resource().isEmpty())
+                s += QStringLiteral(" (%1)").arg(jid.resource());
             lwi       = new QListWidgetItem(IconsetFactory::icon(QLatin1String("psi/history")).icon(), s);
             lwi->setData(FavoritesJidRole, j);
             lwi->setData(FavoritesIsBookmark, false);
@@ -246,10 +261,12 @@ void MUCJoinDlg::updateFavorites()
     if (recentLwi && ui_.le_room->text().isEmpty()) {
         ui_.lwFavorites->setCurrentItem(recentLwi);
     }
+    ui_.lwFavorites->blockSignals(false);
 }
 
 void MUCJoinDlg::pa_disconnected()
 {
+    cancelHistoryLookup();
     if (ui_.busy->isActive()) {
         ui_.busy->stop();
     }
@@ -267,8 +284,7 @@ void MUCJoinDlg::favoritesCurrentRowChanged(int row)
         return;
     }
 
-    ui_.le_host->setText(jid.domain());
-    ui_.le_room->setText(jid.node());
+    setJid(jid);
     ui_.le_nick->setText(jid.resource());
     ui_.le_pass->setText(password);
 }
@@ -281,8 +297,7 @@ void MUCJoinDlg::favoritesItemDoubleClicked(QListWidgetItem *lwi)
         return;
     }
 
-    ui_.le_host->setText(jid.domain());
-    ui_.le_room->setText(jid.node());
+    setJid(jid);
     ui_.le_nick->setText(jid.resource());
     ui_.le_pass->setText(password);
     doJoin();
@@ -290,24 +305,24 @@ void MUCJoinDlg::favoritesItemDoubleClicked(QListWidgetItem *lwi)
 
 void MUCJoinDlg::doJoin(MucJoinReason r)
 {
-    if (!account_ || !account_->checkConnected(this))
+    if (historyLookup_ || !account_ || !account_->checkConnected(this))
         return;
 
+    ui_.lb_error->clear();
+    ui_.lb_error->hide();
     reason_ = r;
 
-    QString host = ui_.le_host->text();
-    QString room = ui_.le_room->text();
-    QString nick = ui_.le_nick->text();
-    QString pass = ui_.le_pass->text();
-
-    if (host.isEmpty() || room.isEmpty() || nick.isEmpty()) {
-        QMessageBox::information(this, tr("Error"), tr("You must fill out the fields in order to join."));
+    const auto room = normalizeRoomAddress();
+    const QString nick = ui_.le_nick->text();
+    const QString pass = ui_.le_pass->text();
+    if (ui_.le_room->text().trimmed().isEmpty() || nick.isEmpty()) {
+        showError(tr("You must fill out the fields in order to join."));
         return;
     }
 
-    Jid j = room + '@' + host + '/' + nick;
-    if (!j.isValid()) {
-        QMessageBox::information(this, tr("Error"), tr("You entered an invalid room name."));
+    const auto j    = room.withResource(nick);
+    if (!room.isValid() || !j.isValid()) {
+        showError(tr("You entered an invalid room name."));
         return;
     }
 
@@ -317,21 +332,84 @@ void MUCJoinDlg::doJoin(MucJoinReason r)
             gc->ensureTabbedCorrectly();
         gc->bringToFront();
         if (gc->isInactive()) {
-            if (gc->jid() != j.bare())
-                gc->setJid(j.bare());
+            // The tab belongs to this bare room JID for its entire lifetime.
+            // Its own nickname is maintained separately by GCMainDlg.
             gc->reactivate();
         }
         joined();
         return;
     }
 
-    if (!account_->groupChatJoin(host, room, nick, pass, !ui_.ck_history->isChecked())) {
-        QMessageBox::information(this, tr("Error"), tr("You are in or joining this room already!"));
+    // A new room window is created only after self-presence. Read the
+    // local boundary asynchronously before sending the initial presence.
+    const Jid bare(j.bare());
+    auto *db = account_->edb();
+    if (!ui_.ck_history->isChecked() || !db || !(db->features() & EDB::ArchiveCache)
+        || !account_->mucHistoryLoggingEnabled(bare)) {
+        sendJoin(j, pass, {});
+        return;
+    }
+
+    setWidgetsEnabled(false);
+    auto *lookup = historyLookup_ = new QTimer(this);
+    lookup->setSingleShot(true);
+    const auto finish = [this, lookup, j, pass](const QDateTime &last) {
+        if (historyLookup_ != lookup)
+            return;
+        cancelHistoryLookup();
+        if (account_ && account_->isConnected())
+            sendJoin(j, pass, last);
+    };
+    // A busy database must not hold up joining a room indefinitely.
+    connect(lookup, &QTimer::timeout, this, [finish] { finish({}); });
+    lookup->start(1000);
+    // Look past trailing protocol events without scanning the room backlog.
+    db->requestLocalHistoryPage(account_->id(), bare, 0, 8, lookup, [finish, bare](const EDBResult &entries, bool ok) {
+        if (!ok)
+            return finish({});
+        for (auto it = entries.crbegin(); it != entries.crend(); ++it) {
+            if (!*it || (*it)->protocolOnly())
+                continue;
+            const auto event = (*it)->event();
+            if (!event || event->type() != PsiEvent::Message)
+                continue;
+            const auto message = event.staticCast<MessageEvent>()->message().displayMessage();
+            if (message.type() == Message::Type::Groupchat && message.from().compare(bare, false)
+                && message.decryptionFailure() == Message::DecryptionFailure::None && message.timeStamp().isValid())
+                return finish(message.timeStamp());
+        }
+        finish({});
+    });
+}
+
+void MUCJoinDlg::cancelHistoryLookup()
+{
+    if (!historyLookup_)
+        return;
+    historyLookup_->stop();
+    historyLookup_->deleteLater();
+    historyLookup_ = nullptr;
+    setWidgetsEnabled(true);
+}
+
+void MUCJoinDlg::sendJoin(const Jid &j, const QString &pass, const QDateTime &last)
+{
+    if (!account_->groupChatJoin(j.domain(), j.node(), j.resource(), pass, !ui_.ck_history->isChecked(), last)) {
+
+        // wrap at dashes
+        //  "<html>%1<br/><br/><nobr>&ndash;&nbsp;<b>%2</b>: %3</nobr><br/><nobr>&ndash;&nbsp;<b>%4</b>:
+        //  %5</nobr></html>"
+        //  "%1<br/><br/>-&nbsp;<b>%2</b>:&nbsp;%3<br/>-&nbsp;<b>%4</b>:&nbsp;%5"
+        QString dialogMessage = QString("%1\n\n- %2: %3\n- %4: %5")
+                                    .arg(tr("You are in or joining this room already!"), tr("Account"),
+                                         account_->jid().bare(), tr("Room"), j.bare());
+
+        showError(dialogMessage);
         return;
     }
 
     controller_->dialogUnregister(this);
-    jid_ = room + '@' + host + '/' + nick;
+    jid_ = j;
     account_->dialogRegister(this, jid_);
 
     setWidgetsEnabled(false);
@@ -375,22 +453,32 @@ void MUCJoinDlg::error(int error, const QString &str)
         return;
     }
 
+    nickAlreadyCompleted_ = false;
+    showError(tr("Unable to join groupchat.\nReason: %1").arg(str));
+}
+
+void MUCJoinDlg::showError(const QString &text)
+{
+    ui_.lb_error->setText(text);
+    ui_.lb_error->show();
     if (!isVisible())
         show();
-
-    nickAlreadyCompleted_ = false;
-
-    account_->psi()->popupManager()->doPopup(account_, jid_, IconsetFactory::iconPtr("status/error"), tr("Error"),
-                                             account_->avatarFactory()->getAvatar(jid_),
-                                             IconsetFactory::iconPtr("status/offline"),
-                                             tr("Unable to join groupchat.\nReason: %1").arg(str));
 }
 
-void MUCJoinDlg::setJid(const Jid &mucJid)
+XMPP::Jid MUCJoinDlg::normalizeRoomAddress()
 {
-    ui_.le_host->setText(mucJid.domain());
-    ui_.le_room->setText(mucJid.node());
+    const auto room = MucRoomAddress::parse(ui_.le_room->text());
+    if (!room.jid.isValid())
+        return {};
+    setJid(room.jid);
+    if (!room.jid.resource().isEmpty())
+        setNick(room.jid.resource());
+    if (!room.password.isEmpty())
+        setPassword(room.password);
+    return room.jid;
 }
+
+void MUCJoinDlg::setJid(const Jid &mucJid) { ui_.le_room->setText(mucJid.bare()); }
 
 void MUCJoinDlg::setNick(const QString &nick) { ui_.le_nick->setText(nick); }
 

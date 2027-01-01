@@ -21,20 +21,32 @@
 
 #include "common.h"
 #include "iconwidget.h"
+#include "iris/netnames.h"
+#include "iris/remotenameprovider.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "psioptions.h"
-#include "xmpp_xmlcommon.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDomElement>
+#include <QFormLayout>
 #include <QHBoxLayout>
+#include <QHostAddress>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
 #include <QList>
+#include <QMessageBox>
+#include <QNetworkProxy>
 #include <QPointer>
 #include <QPushButton>
+#include <QUrl>
+
+#include <memory>
 
 #define PASSWORDKEY "Cae1voo:ea}fae2OCai|f1il"
 
@@ -45,6 +57,10 @@ ProxySettings::ProxySettings()
 {
     port    = 0;
     useAuth = false;
+    dnsMode = QStringLiteral("off");
+    dohUrl  = QStringLiteral("https://cloudflare-dns.com/dns-query");
+    dnsHost = QStringLiteral("1.1.1.1");
+    dnsPort = 53;
 }
 
 void ProxySettings::toOptions(OptionsTree *o, QString base) const
@@ -55,6 +71,10 @@ void ProxySettings::toOptions(OptionsTree *o, QString base) const
     o->setOption(base + ".useAuth", useAuth);
     o->setOption(base + ".user", user);
     o->setOption(base + ".pass", encodePassword(pass, PASSWORDKEY));
+    o->setOption(base + ".dnsMode", dnsMode);
+    o->setOption(base + ".dohUrl", dohUrl);
+    o->setOption(base + ".dnsHost", dnsHost);
+    o->setOption(base + ".dnsPort", dnsPort);
 }
 
 void ProxySettings::fromOptions(OptionsTree *o, QString base)
@@ -65,6 +85,13 @@ void ProxySettings::fromOptions(OptionsTree *o, QString base)
     useAuth = o->getOption(base + ".useAuth").toBool();
     user    = o->getOption(base + ".user").toString();
     pass    = decodePassword(o->getOption(base + ".pass").toString(), PASSWORDKEY);
+    // Old profiles have no DNS server; new ones start with DoH (see ProxyDlg).
+    dnsMode = o->getOption(base + ".dnsMode").toString();
+    if (dnsMode != QLatin1String("doh") && dnsMode != QLatin1String("tcp"))
+        dnsMode = QStringLiteral("off");
+    dohUrl  = o->getOption(base + ".dohUrl", QStringLiteral("https://cloudflare-dns.com/dns-query")).toString();
+    dnsHost = o->getOption(base + ".dnsHost", QStringLiteral("1.1.1.1")).toString();
+    dnsPort = o->getOption(base + ".dnsPort", 53).toInt();
 }
 
 QDomElement ProxySettings::toXml(QDomDocument *doc) const
@@ -76,6 +103,10 @@ QDomElement ProxySettings::toXml(QDomDocument *doc) const
     e.appendChild(XMLHelper::textTag(*doc, "useAuth", useAuth));
     e.appendChild(XMLHelper::textTag(*doc, "user", user));
     e.appendChild(XMLHelper::textTag(*doc, "pass", pass));
+    e.appendChild(XMLHelper::textTag(*doc, "dnsMode", dnsMode));
+    e.appendChild(XMLHelper::textTag(*doc, "dohUrl", dohUrl));
+    e.appendChild(XMLHelper::textTag(*doc, "dnsHost", dnsHost));
+    e.appendChild(XMLHelper::textTag(*doc, "dnsPort", QString::number(dnsPort)));
     return e;
 }
 
@@ -87,7 +118,33 @@ bool ProxySettings::fromXml(const QDomElement &e)
     useAuth = XMLHelper::subTagText(e, "useAuth") == "true";
     user    = XMLHelper::subTagText(e, "user");
     pass    = XMLHelper::subTagText(e, "pass");
+    dnsMode = XMLHelper::subTagText(e, "dnsMode");
+    if (dnsMode != QLatin1String("doh") && dnsMode != QLatin1String("tcp"))
+        dnsMode = QStringLiteral("off");
+    dohUrl = XMLHelper::subTagText(e, "dohUrl");
+    if (dohUrl.isEmpty())
+        dohUrl = QStringLiteral("https://cloudflare-dns.com/dns-query");
+    dnsHost = XMLHelper::subTagText(e, "dnsHost");
+    if (dnsHost.isEmpty())
+        dnsHost = QStringLiteral("1.1.1.1");
+    dnsPort = XMLHelper::subTagText(e, "dnsPort").toInt();
+    if (dnsPort <= 0 || dnsPort > 65535)
+        dnsPort = 53;
     return true;
+}
+
+QUrl ProxySettings::dnsServer() const
+{
+    if (dnsMode == QLatin1String("doh"))
+        return QUrl(dohUrl.trimmed());
+    if (dnsMode != QLatin1String("tcp"))
+        return {};
+    QUrl url;
+    url.setScheme(QStringLiteral("tcp"));
+    url.setHost(dnsHost.trimmed());
+    if (dnsPort != 53)
+        url.setPort(dnsPort);
+    return url;
 }
 
 //----------------------------------------------------------------------------
@@ -97,18 +154,24 @@ class ProxyDlg::Private : public QObject {
     Q_OBJECT
 public:
     enum Data {
-        HostRole = Qt::UserRole + 1,
-        PortRole = Qt::UserRole + 2,
-        UrlRole  = Qt::UserRole + 3,
-        AuthRole = Qt::UserRole + 4,
-        UserRole = Qt::UserRole + 5,
-        PassRole = Qt::UserRole + 6,
-        IdRole   = Qt::UserRole + 7,
-        TypeRole = Qt::UserRole + 8
+        HostRole    = Qt::UserRole + 1,
+        PortRole    = Qt::UserRole + 2,
+        UrlRole     = Qt::UserRole + 3,
+        AuthRole    = Qt::UserRole + 4,
+        UserRole    = Qt::UserRole + 5,
+        PassRole    = Qt::UserRole + 6,
+        IdRole      = Qt::UserRole + 7,
+        TypeRole    = Qt::UserRole + 8,
+        DnsModeRole = Qt::UserRole + 9,
+        DohUrlRole  = Qt::UserRole + 10,
+        DnsHostRole = Qt::UserRole + 11,
+        DnsPortRole = Qt::UserRole + 12
     };
 
-    ProxyDlg *    q;
+    ProxyDlg     *q;
     ProxyItemList list;
+
+    QPointer<XMPP::ServiceResolver> dnsTest; // the running "Test DNS..." lookup
 
     Private(ProxyDlg *dialog) : QObject(dialog), q(dialog)
     {
@@ -119,6 +182,11 @@ public:
 
         connect(q->ui_.pb_new, SIGNAL(clicked()), SLOT(addProxy()));
         connect(q->ui_.pb_remove, SIGNAL(clicked()), SLOT(removeProxy()));
+        connect(q->ui_.pb_rename, &QPushButton::clicked, this, [this] {
+            auto *list = q->ui_.lbx_proxy;
+            if (auto *item = list->currentItem())
+                list->editItem(item);
+        });
 
         connect(q->ui_.buttonBox->button(QDialogButtonBox::Save), SIGNAL(clicked()), this, SLOT(accept()));
         connect(q->ui_.buttonBox->button(QDialogButtonBox::Cancel), SIGNAL(clicked()), q, SLOT(reject()));
@@ -134,6 +202,11 @@ public:
         connect(q->ui_.le_pass, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
         connect(q->ui_.gr_auth, SIGNAL(toggled(bool)), SLOT(updateCurrentItem()));
         connect(q->ui_.cb_type, SIGNAL(activated(int)), SLOT(updateCurrentItem()));
+        connect(q->ui_.cb_dns_mode, SIGNAL(activated(int)), SLOT(updateCurrentItem()));
+        connect(q->ui_.le_doh_url, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
+        connect(q->ui_.le_dns_host, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
+        connect(q->ui_.le_dns_port, SIGNAL(textEdited(const QString &)), SLOT(updateCurrentItem()));
+        connect(q->ui_.pb_test_dns, SIGNAL(clicked()), SLOT(testDns()));
     }
 
 public slots:
@@ -143,7 +216,7 @@ public slots:
 
         QListWidgetItem *firstItem   = nullptr;
         QListWidgetItem *currentItem = nullptr;
-        for (ProxyItem i : list) {
+        for (const ProxyItem &i : std::as_const(list)) {
             QListWidgetItem *item = new QListWidgetItem(i.name);
             addItem(item);
 
@@ -155,6 +228,10 @@ public slots:
             item->setData(PassRole, QVariant(i.settings.pass));
             item->setData(AuthRole, QVariant(i.settings.useAuth));
             item->setData(UrlRole, QVariant(i.settings.url));
+            item->setData(DnsModeRole, i.settings.dnsMode);
+            item->setData(DohUrlRole, i.settings.dohUrl);
+            item->setData(DnsHostRole, i.settings.dnsHost);
+            item->setData(DnsPortRole, i.settings.dnsPort);
 
             if (!firstItem) {
                 firstItem = item;
@@ -191,6 +268,10 @@ public slots:
             pi.settings.pass    = item->data(PassRole).toString();
             pi.settings.useAuth = item->data(AuthRole).toBool();
             pi.settings.url     = item->data(UrlRole).toString();
+            pi.settings.dnsMode = item->data(DnsModeRole).toString();
+            pi.settings.dohUrl  = item->data(DohUrlRole).toString();
+            pi.settings.dnsHost = item->data(DnsHostRole).toString();
+            pi.settings.dnsPort = item->data(DnsPortRole).toInt();
             list << pi;
         }
     }
@@ -206,11 +287,13 @@ public slots:
     {
         Q_UNUSED(previous);
         q->ui_.pb_remove->setEnabled(bool(current));
+        q->ui_.pb_rename->setEnabled(bool(current));
 
         QList<QWidget *> editors = QList<QWidget *>()
             << q->ui_.cb_type << q->ui_.le_host << q->ui_.le_port << q->ui_.le_user << q->ui_.le_pass << q->ui_.le_url
-            << q->ui_.gr_auth;
-        for (QWidget *w : editors) {
+            << q->ui_.gr_auth << q->ui_.gr_dns << q->ui_.cb_dns_mode << q->ui_.le_doh_url << q->ui_.le_dns_host
+            << q->ui_.le_dns_port << q->ui_.pb_test_dns;
+        for (QWidget *w : std::as_const(editors)) {
             w->blockSignals(true);
             w->setEnabled(bool(current));
             if (!current) {
@@ -227,11 +310,16 @@ public slots:
             q->ui_.le_user->setText(current->data(UserRole).toString());
             q->ui_.le_pass->setText(current->data(PassRole).toString());
             q->ui_.le_url->setText(current->data(UrlRole).toString());
+            int mode = q->ui_.cb_dns_mode->findData(current->data(DnsModeRole).toString());
+            q->ui_.cb_dns_mode->setCurrentIndex(mode < 0 ? 0 : mode);
+            q->ui_.le_doh_url->setText(current->data(DohUrlRole).toString());
+            q->ui_.le_dns_host->setText(current->data(DnsHostRole).toString());
+            q->ui_.le_dns_port->setText(current->data(DnsPortRole).toString());
             q->ui_.gr_auth->setChecked(true); // make sure gr_auth disables its children if AuthRole is false
             q->ui_.gr_auth->setChecked(current->data(AuthRole).toBool());
         }
 
-        for (QWidget *w : editors) {
+        for (QWidget *w : std::as_const(editors)) {
             w->blockSignals(false);
         }
 
@@ -252,8 +340,133 @@ public slots:
         item->setData(PassRole, q->ui_.le_pass->text());
         item->setData(UrlRole, q->ui_.le_url->text());
         item->setData(AuthRole, q->ui_.gr_auth->isChecked());
+        const QString dnsMode = q->ui_.cb_dns_mode->currentData().toString();
+        item->setData(DnsModeRole, dnsMode);
+        item->setData(DohUrlRole, q->ui_.le_doh_url->text());
+        item->setData(DnsHostRole, q->ui_.le_dns_host->text());
+        item->setData(DnsPortRole, q->ui_.le_dns_port->text().toInt());
+
+        // Lookups through the proxy need Iris with JDNS and a SOCKS5 or HTTP CONNECT proxy.
+        const bool supportsDns = XMPP::RemoteNameProvider::isSupported()
+            && (type == QLatin1String("socks") || type == QLatin1String("http"));
+        q->ui_.gr_dns->setVisible(supportsDns);
+        q->ui_.lb_doh_url->setVisible(dnsMode == QLatin1String("doh"));
+        q->ui_.le_doh_url->setVisible(dnsMode == QLatin1String("doh"));
+        q->ui_.lb_dns_host->setVisible(dnsMode == QLatin1String("tcp"));
+        q->ui_.le_dns_host->setVisible(dnsMode == QLatin1String("tcp"));
+        q->ui_.lb_dns_port->setVisible(dnsMode == QLatin1String("tcp"));
+        q->ui_.le_dns_port->setVisible(dnsMode == QLatin1String("tcp"));
+        q->ui_.pb_test_dns->setEnabled(supportsDns && dnsMode != QLatin1String("off"));
 
         q->ui_.le_url->setEnabled(type == "poll");
+    }
+
+    void testDns()
+    {
+        QListWidgetItem *item = q->ui_.lbx_proxy->currentItem();
+        if (!item || dnsTest)
+            return;
+
+        const int proxyPort = q->ui_.le_port->text().toInt();
+        if (proxyPort <= 0 || proxyPort > 65535 || q->ui_.le_host->text().isEmpty()) {
+            QMessageBox::warning(q, tr("Test proxy DNS"), tr("Invalid proxy host or port."));
+            return;
+        }
+        ProxySettings settings;
+        settings.dnsMode  = q->ui_.cb_dns_mode->currentData().toString();
+        settings.dohUrl   = q->ui_.le_doh_url->text();
+        settings.dnsHost  = q->ui_.le_dns_host->text();
+        settings.dnsPort  = q->ui_.le_dns_port->text().toInt();
+        const QUrl server = settings.dnsServer();
+        if (!XMPP::RemoteNameProvider::isValidServer(server)) {
+            QMessageBox::warning(q, tr("Test proxy DNS"), tr("Invalid DNS server address."));
+            return;
+        }
+
+        bool          ok     = false;
+        const QString domain = QInputDialog::getText(q, tr("Test proxy DNS"), tr("XMPP domain to look up:"),
+                                                     QLineEdit::Normal, QStringLiteral("jabber.org"), &ok)
+                                   .trimmed();
+        if (!ok || domain.isEmpty())
+            return;
+
+        const QString type = item->data(TypeRole).toString();
+        QNetworkProxy proxy(type == QLatin1String("socks") ? QNetworkProxy::Socks5Proxy : QNetworkProxy::HttpProxy,
+                            q->ui_.le_host->text(), quint16(proxyPort));
+        if (q->ui_.gr_auth->isChecked()) {
+            proxy.setUser(q->ui_.le_user->text());
+            proxy.setPassword(q->ui_.le_pass->text());
+        }
+
+        // The lookups an XMPP connection through this proxy makes: SRV records,
+        // the addresses of their targets, then the domain itself.
+        auto provider = new XMPP::RemoteNameProvider(server, proxy, this);
+        dnsTest       = new XMPP::ServiceResolver(this);
+        dnsTest->setNameProvider(provider);
+        dnsTest->setProtocol(XMPP::ServiceResolver::IPv4_IPv6);
+        // Candidates in the order a connection tries them: SRV targets, then the domain itself.
+        struct Target {
+            QString             service; // empty for the domain itself
+            QString             host;
+            quint16             port;
+            QList<QHostAddress> addresses;
+        };
+        auto found  = std::make_shared<QList<Target>>();
+        auto finish = [this, provider, found]() {
+            const QString reason = provider->errorString();
+            dnsTest->stop();
+            dnsTest->disconnect(this);
+            dnsTest->deleteLater();
+            provider->deleteLater();
+            if (found->isEmpty()) {
+                QMessageBox::warning(q, tr("Test proxy DNS"),
+                                     reason.isEmpty() ? tr("No XMPP server was found.") : reason);
+                return;
+            }
+            QDialog dlg(q);
+            dlg.setWindowTitle(tr("Test proxy DNS"));
+            auto form   = new QFormLayout(&dlg);
+            auto addRow = [&dlg, form](const QString &label, const QString &value) {
+                auto field = new QLabel(value, &dlg);
+                field->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                form->addRow(label, field);
+            };
+            for (const Target &target : std::as_const(*found)) {
+                const QString hostPort = QStringLiteral("%1:%2").arg(target.host).arg(target.port);
+                addRow(target.service.isEmpty() ? tr("No SRV, the domain:") : tr("SRV %1:").arg(target.service),
+                       hostPort);
+                for (const QHostAddress &address : target.addresses)
+                    addRow(address.protocol() == QAbstractSocket::IPv6Protocol ? QStringLiteral("AAAA:")
+                                                                               : QStringLiteral("A:"),
+                           address.toString());
+            }
+            auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dlg);
+            connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+            form->addRow(buttons);
+            dlg.exec();
+        };
+        connect(dnsTest, &XMPP::ServiceResolver::resultReady, this,
+                [this, found, finish](const QHostAddress &address, quint16 port, const QString &host,
+                                      const QString &service) {
+                    if (found->isEmpty() || found->last().host != host || found->last().port != port
+                        || found->last().service != service)
+                        found->append({ service, host, port, {} });
+                    found->last().addresses << address;
+                    int count = 0;
+                    for (const Target &target : std::as_const(*found))
+                        count += target.addresses.size();
+                    if (count >= 20) {
+                        finish();
+                        return;
+                    }
+                    // the next address, once this signal has returned
+                    QMetaObject::invokeMethod(
+                        dnsTest, [resolver = dnsTest]() { resolver->tryNext(); }, Qt::QueuedConnection);
+                });
+        // NoHostLeft once every address was listed
+        connect(dnsTest, &XMPP::ServiceResolver::error, this, finish);
+        dnsTest->start({ QStringLiteral("xmpps-client"), QStringLiteral("xmpp-client") }, QStringLiteral("tcp"), domain,
+                       5222);
     }
 
     void closeEditor(QWidget *editor, QAbstractItemDelegate::EndEditHint hint)
@@ -277,6 +490,11 @@ public slots:
         QListWidgetItem *item = new QListWidgetItem(tr("Unnamed"));
         addItem(item);
         q->ui_.lbx_proxy->reset(); // ensure that open editors won't get in our way
+        item->setData(DnsModeRole,
+                      XMPP::RemoteNameProvider::isSupported() ? QStringLiteral("doh") : QStringLiteral("off"));
+        item->setData(DohUrlRole, QStringLiteral("https://cloudflare-dns.com/dns-query"));
+        item->setData(DnsHostRole, QStringLiteral("1.1.1.1"));
+        item->setData(DnsPortRole, 53);
         q->ui_.lbx_proxy->setCurrentItem(item);
         q->ui_.lbx_proxy->editItem(item);
     }
@@ -302,6 +520,12 @@ ProxyDlg::ProxyDlg(const ProxyItemList &list, const QString &def, QWidget *paren
     ui_.cb_type->addItem("HTTP \"Connect\"", "http");
     ui_.cb_type->addItem("SOCKS Version 5", "socks");
     ui_.cb_type->addItem("HTTP Polling", "poll");
+    ui_.cb_dns_mode->addItem(tr("None"), QStringLiteral("off"));
+    ui_.cb_dns_mode->addItem(tr("DNS over HTTPS"), QStringLiteral("doh"));
+    ui_.cb_dns_mode->addItem(tr("DNS over TCP"), QStringLiteral("tcp"));
+    ui_.cb_dns_mode->setToolTip(tr("A DNS server reached through this proxy. Accounts that use the proxy can look up "
+                                   "their server with it (remote SRV lookup), so that no DNS query leaves this "
+                                   "computer."));
 
     ui_.le_host->setToolTip(tr("Enter the hostname and port of your proxy server.") + "  "
                             + tr("Consult your network administrator if necessary."));
@@ -327,8 +551,8 @@ class ProxyChooser::Private {
 public:
     Private() = default;
 
-    QComboBox *   cb_proxy = nullptr;
-    QPushButton * pb_edit  = nullptr;
+    QComboBox    *cb_proxy = nullptr;
+    QPushButton  *pb_edit  = nullptr;
     ProxyManager *m        = nullptr;
 };
 
@@ -338,7 +562,7 @@ ProxyChooser::ProxyChooser(ProxyManager *m, QWidget *parent) : QWidget(parent)
     d->m = m;
     connect(m, SIGNAL(settingsChanged()), SLOT(pm_settingsChanged()));
     QHBoxLayout *hb = new QHBoxLayout(this);
-    hb->setMargin(0);
+    hb->setContentsMargins(0, 0, 0, 0);
     hb->setSpacing(4);
     d->cb_proxy = new QComboBox(this);
     d->cb_proxy->setSizePolicy(QSizePolicy(QSizePolicy::Expanding, d->cb_proxy->sizePolicy().verticalPolicy()));
@@ -388,7 +612,7 @@ void ProxyChooser::buildComboBox()
     d->cb_proxy->clear();
     d->cb_proxy->addItem(tr("None"), "");
     ProxyItemList list = d->m->itemList();
-    for (ProxyItem pi : list) {
+    for (const ProxyItem &pi : std::as_const(list)) {
         d->cb_proxy->addItem(pi.name, pi.id);
     }
 }
@@ -419,9 +643,10 @@ QString ProxyForObject::itemForObject(const QString &obj)
 
 void ProxyForObject::save()
 {
-    items_       = tmp_;
-    QString base = "proxy.";
-    for (const QString &obj : items_.keys()) {
+    items_           = tmp_;
+    QString     base = "proxy.";
+    const auto &keys = items_.keys();
+    for (const QString &obj : keys) {
         QString val = items_.value(obj);
         ot_->setOption(base + obj, QVariant(val));
     }
@@ -468,8 +693,8 @@ public:
     QPointer<ProxyDlg> pd;
     QList<int>         prevMap;
     QString            lastEdited;
-    OptionsTree *      o  = nullptr;
-    ProxyForObject *   po = nullptr;
+    OptionsTree       *o  = nullptr;
+    ProxyForObject    *po = nullptr;
 
     void itemToOptions(ProxyItem pi)
     {
@@ -505,7 +730,7 @@ ProxyItemList ProxyManager::itemList() const
     QList<ProxyItem> proxies;
     QString          opt  = "proxies";
     QStringList      keys = d->o->getChildOptionNames(opt, true, true);
-    for (const QString &key : keys) {
+    for (const QString &key : std::as_const(keys)) {
         proxies += getItem(key.mid(opt.length() + 1));
     }
     return proxies;
@@ -528,7 +753,7 @@ QString ProxyManager::lastEdited() const { return d->lastEdited; }
 
 void ProxyManager::migrateItemList(const ProxyItemList &list)
 {
-    for (ProxyItem pi : list) {
+    for (const ProxyItem &pi : list) {
         d->itemToOptions(pi);
     }
 }
@@ -571,23 +796,19 @@ void ProxyManager::pd_applyList(const ProxyItemList &list, int x)
     }
 
     // and remove removed
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-    auto oldSet = QSet<QString>(old.begin(), old.end());
-#else
-    auto oldSet = old.toSet();
-#endif
-    for (const QString &key : oldSet - current) {
+    const auto keys = QSet<QString>(old.begin(), old.end()) - current;
+    for (const QString &key : keys) {
         d->o->removeOption("proxies." + key, true);
         emit proxyRemoved(key);
     }
 
-    settingsChanged();
+    emit settingsChanged();
 }
 
 ProxyItem ProxyManager::getItemForObject(const QString &obj)
 {
     QString str = obj;
-    return getItem(d->po->itemForObject(str.replace(QRegExp("\\s+"), "_")));
+    return getItem(d->po->itemForObject(str.replace(QRegularExpression("\\s+"), "_")));
 }
 
 ProxyForObject *ProxyManager::proxyForObject() { return d->po; }

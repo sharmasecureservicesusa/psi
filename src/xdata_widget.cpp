@@ -20,11 +20,11 @@
 #include "xdata_widget.h"
 
 #include "desktoputil.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_xdata.h"
 #include "networkaccessmanager.h"
 #include "psicon.h"
-#include "xmpp_client.h"
-#include "xmpp_tasks.h"
-#include "xmpp_xdata.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -133,6 +133,8 @@ public:
 
     virtual XData::Field field() const { return _field; }
 
+    virtual QWidget *focusProxy() const { return nullptr; }
+
     QString labelText(QString str = ": ") const
     {
         QString text = _field.label();
@@ -179,7 +181,7 @@ public:
         int  row     = grid->rowCount();
         bool checked = false;
         if (f.value().count()) {
-            QString s = f.value().first();
+            QString s = f.value().constFirst();
             if (s == "1" || s == "true" || s == "yes")
                 checked = true;
         }
@@ -258,7 +260,7 @@ public:
             Jid j = xdw->owner();
 
             QList<XDataMediaWidget *> mediaWidgets = XDataMediaWidget::fromMediaElement(me, j, _xdWidget);
-            for (XDataMediaWidget *w : mediaWidgets) {
+            for (XDataMediaWidget *w : std::as_const(mediaWidgets)) {
                 grid->addWidget(w, row, 0, 1, 3, Qt::AlignCenter);
                 row++;
             }
@@ -266,7 +268,7 @@ public:
 
         QString text;
         if (f.value().count())
-            text = f.value().first();
+            text = f.value().constFirst();
         QVBoxLayout *layout = new QVBoxLayout;
 
         QLabel *label = new QLabel(labelText(), xdw);
@@ -298,6 +300,8 @@ public:
         f.setValue(val);
         return f;
     }
+
+    QWidget *focusProxy() const { return edit; }
 
 protected:
     QLineEdit *edit;
@@ -344,7 +348,7 @@ public:
 
         QString sel;
         if (!f.value().isEmpty())
-            sel = f.value().first();
+            sel = f.value().constFirst();
 
         XData::Field::OptionList           opts = f.options();
         XData::Field::OptionList::Iterator it   = opts.begin();
@@ -387,6 +391,8 @@ public:
         f.setValue(val);
         return f;
     }
+
+    QWidget *focusProxy() const { return combo; }
 
 private:
     QComboBox *combo;
@@ -457,6 +463,8 @@ public:
         return f;
     }
 
+    QWidget *focusProxy() const { return list; }
+
 private:
     QListWidget *list;
 };
@@ -505,6 +513,8 @@ public:
         f.setValue(edit->toPlainText().split("\n"));
         return f;
     }
+
+    QWidget *focusProxy() const { return edit; }
 
 private:
     QTextEdit *edit;
@@ -571,14 +581,8 @@ void XDataWidget::setForm(const XMPP::XData &d, bool withInstructions)
     if (registrarType_ == "urn:xmpp:captcha") {
         QStringList supportedMedia = XDataMediaWidget::supportedMedia();
         QStringList mediaVars;
-        mediaVars << "audio_recog"
-                  << "ocr"
-                  << "picture_q"
-                  << "picture_recog"
-                  << "speech_q"
-                  << "speech_recog"
-                  << "video_q"
-                  << "video_recog";
+        mediaVars << "audio_recog" << "ocr" << "picture_q" << "picture_recog" << "speech_q" << "speech_recog"
+                  << "video_q" << "video_recog";
         short maxAnswers       = 0;
         short requestedAnswers = 0;
         Jid   from;
@@ -620,7 +624,8 @@ void XDataWidget::setForm(const XMPP::XData &d, bool withInstructions)
             consistent_ = false;
         }
         if (!consistent_) {
-            consistencyError_ = Stanza::Error(Stanza::Error::Modify, Stanza::Error::NotAcceptable);
+            consistencyError_
+                = Stanza::Error(Stanza::Error::ErrorType::Modify, Stanza::Error::ErrorCond::NotAcceptable);
         }
         // TODO check if captcha was sent too late (more than 2 minutes)
     } else {
@@ -636,8 +641,8 @@ XData::FieldList XDataWidget::fields() const
 {
     XData::FieldList f;
 
-    for (QList<XDataField *>::ConstIterator it = fields_.begin(); it != fields_.end(); it++) {
-        f.append((*it)->field());
+    for (const auto &field : fields_) {
+        f.append(field->field());
     }
 
     return f;
@@ -651,6 +656,7 @@ void XDataWidget::setFields(const XData::FieldList &f)
         // FIXME
         QGridLayout *grid = new QGridLayout(fields);
         grid->setSpacing(3);
+        bool focusSet = false;
 
         XData::FieldList::ConstIterator it = f.begin();
         for (; it != f.end(); ++it) {
@@ -688,6 +694,14 @@ void XDataWidget::setFields(const XData::FieldList &f)
                 f = new XDataField_TextSingle(*it, grid, this);
             }
             fields_.append(f);
+            auto proxy = f->focusProxy();
+            if (proxy) {
+                if (!focusSet) {
+                    setFocusProxy(proxy);
+                    focusSet = true;
+                }
+                lastFocusableWidget_ = proxy;
+            }
         }
     }
 }

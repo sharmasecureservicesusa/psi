@@ -4,11 +4,11 @@
 #include "optionstab.h"
 
 #include <QAbstractButton>
-#include <QHash>
+#include <QStringList>
 #include <QLineEdit>
 
 class QButtonGroup;
-class QCheckBox;
+class ColorSchemeEditor;
 class QLineEdit;
 class QWidget;
 
@@ -70,18 +70,14 @@ public:
 
 private slots:
     void setData(PsiCon *, QWidget *);
-    void chooseColor(QAbstractButton *button);
-    void colorCheckBoxClicked(int);
     void chooseFont(QAbstractButton *button);
 
 private:
-    QWidget *     w = nullptr, *parentWidget = nullptr;
-    QButtonGroup *bg_color   = nullptr;
-    FontLabel *   le_font[4] = { nullptr, nullptr, nullptr, nullptr };
-    QButtonGroup *bg_font    = nullptr;
-
-    typedef QHash<QCheckBox *, QPair<QAbstractButton *, QString>> ColorWidgetsMap;
-    ColorWidgetsMap                                               colorWidgetsMap;
+    QWidget           *w = nullptr, *parentWidget = nullptr;
+    ColorSchemeEditor *editor_    = nullptr;
+    FontLabel         *le_font[4] = { nullptr, nullptr, nullptr, nullptr };
+    QButtonGroup      *bg_font    = nullptr;
+    QStringList        colorKeys_;
 };
 
 #endif // OPT_APPEARANCEGENERAL_H

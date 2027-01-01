@@ -23,15 +23,12 @@
 #include "profiles.h"
 #include "psiactions.h"
 #include "psievent.h"
-#include "tabbablewidget.h"
-#include "tunecontrollermanager.h"
 
 #include <QList>
 #include <functional>
 
 class AccountsComboBox;
 class AlertManager;
-class AutoUpdater;
 class ChatDlg;
 class ContactUpdatesManager;
 class ContactView;
@@ -47,6 +44,7 @@ class ProxyManager;
 class PsiAccount;
 class PsiActionList;
 class PsiCon;
+class PsiContact;
 class PsiContactList;
 class PsiThemeManager;
 class PsiToolBar;
@@ -55,6 +53,7 @@ class QThread;
 class TabDlg;
 class TabManager;
 class TuneController;
+class TuneControllerManager;
 class UserListItem;
 class WebServer;
 
@@ -74,15 +73,15 @@ public:
     void deinit();
     void gracefulDeinit(std::function<void()> callback);
 
-    PsiContactList *       contactList() const;
-    EDB *                  edb() const;
+    PsiContactList        *contactList() const;
+    EDB                   *edb() const;
     TuneControllerManager *tuneManager() const;
-    FileTransDlg *         ftdlg();
-    TabManager *           tabManager() const;
-    NetworkAccessManager * networkAccessManager() const;
-    FileSharingManager *   fileSharingManager() const;
-    PsiThemeManager *      themeManager() const;
-    WebServer *            webServer() const;
+    FileTransDlg          *ftdlg();
+    TabManager            *tabManager() const;
+    NetworkAccessManager  *networkAccessManager() const;
+    FileSharingManager    *fileSharingManager() const;
+    PsiThemeManager       *themeManager() const;
+    WebServer             *webServer() const;
 
     AlertManager *alertManager() const;
 
@@ -96,8 +95,8 @@ public:
     ContactUpdatesManager *contactUpdatesManager() const;
 
     PsiAccount *createAccount(const QString &name, const Jid &j = "", const QString &pass = "", bool opt_host = false,
-                              const QString &host = "", int port = 5222, bool legacy_ssl_probe = false,
-                              UserAccount::SSLFlag ssl = UserAccount::SSL_Auto, QString proxy = "",
+                              const QString &host = "", int port = 5222,
+                              UserAccount::SSLFlag ssl = UserAccount::TLS_Auto, QString proxy = "",
                               const QString &tlsOverrideDomain = "", const QByteArray &tlsOverrideCert = QByteArray());
     PsiAccount *createAccount(const UserAccount &);
     // void createAccount(const QString &, const QString &host="", int port=5222, bool ssl=false, const QString
@@ -126,6 +125,10 @@ public:
     IconSelectPopup *iconSelectPopup() const;
     bool             filterEvent(const PsiAccount *, const PsiEvent::Ptr &) const;
     void             processEvent(const PsiEvent::Ptr &, ActivationType activationType);
+    // Opens, accepts or declines the incoming call or whiteboard invitation of the event, e.g. from the
+    // buttons of a notification. Other events are ignored.
+    enum class CallEventAction { Open, Accept, Decline };
+    void answerCallEvent(const PsiEvent::Ptr &, CallEventAction action);
     void             removeEvent(const PsiEvent::Ptr &e);
 
     Status::Type currentStatusType() const;
@@ -137,6 +140,7 @@ public:
     PopupManager *popupManager() const;
     QStringList   xmppFatures() const;
 
+    void invokeForwardMessage(const QString &fromMessageId, const Jid &from, const QString &text);
 signals:
     void quit(int);
     void accountAdded(PsiAccount *);
@@ -146,6 +150,7 @@ signals:
     void accountActivityChanged();
     void emitOptionsUpdate();
     void restoringSavedChatsChanged();
+    void historyReady();
     void statusMessageChanged(QString);
     void statusPresetsChanged();
 
@@ -153,6 +158,7 @@ public slots:
     void setGlobalStatus(const XMPP::Status &, bool withPriority = false, bool isManualStatus = false);
     void showStatusDialog(const QString &presetName);
     void doToolbars();
+    void doAccounts();
     void doStatusPresets();
     void checkAccountsEmpty();
     void setAccountsOrder(QList<PsiAccount *>);
@@ -162,8 +168,6 @@ public slots:
     void doWakeup();
     void closeProgram();
     void changeProfile();
-    void doGroupChat();
-    void doNewBlankMessage();
     void doOptions();
     void doFileTransDlg();
     void statusMenuChanged(XMPP::Status::Type, bool forceDialog = false);
@@ -181,7 +185,6 @@ public slots:
     void openAtStyleUri(const QUrl &uri);
     void raiseMainwin();
 
-private slots:
     void saveAccounts();
     void optionChanged(const QString &option);
     void forceSavePreferences(QSessionManager &);
@@ -204,6 +207,7 @@ private:
     void    promptUserToCreateAccount();
     QString optionsFile() const;
     void    doQuit(int);
+    void    updateNAMOptions();
 };
 
 #endif // PSICON_H

@@ -25,45 +25,53 @@
  */
 
 #include "avatars.h"
+#include "avatarblobinflight.h"
+#include "avatarnegativepolicy.h"
 
 #include "applicationinfo.h"
 #include "filecache.h"
 #include "iconset.h"
-#include "pepmanager.h"
+#include "iris/xmpp-im/xmpp_serverinfomanager.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_hash.h"
+#include "iris/xmpp_pubsub.h"
+#include "iris/xmpp_resource.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_vcard4.h"
+#include "iris/xmpp_xmlcommon.h"
 #include "pixmaputil.h"
-#include "profiles.h"
 #include "psiaccount.h"
 #include "vcardfactory.h"
-#include "xmpp_client.h"
-#include "xmpp_hash.h"
-#include "xmpp_pubsubitem.h"
-#include "xmpp_resource.h"
-#include "xmpp_tasks.h"
-#include "xmpp_vcard.h"
-#include "xmpp_xmlcommon.h"
+#include "vcardpublication.h"
 
 #include <QBuffer>
 #include <QDateTime>
 #include <QDir>
 #include <QDomElement>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QPointer>
 #include <QtCrypto>
+#include <QVector>
+#include <algorithm>
 
 // we have retine nowdays and various other huge resolutions.96px is not that big already.
 // it would be better to scale images according to monitor properties
 #define MAX_AVATAR_SIZE 96
-//#define MAX_AVATAR_DISPLAY_SIZE 64
+// #define MAX_AVATAR_DISPLAY_SIZE 64
 
-using namespace QCA;
+// #define AVATAR_EDBUG 1
 
 //------------------------------------------------------------------------------
 
-static QByteArray scaleAvatar(const QByteArray &b)
+namespace {
+
+QByteArray scaleAvatar(const QByteArray &b)
 {
     // int maxSize = (LEGOPTS.avatarsSize > MAX_AVATAR_SIZE ? MAX_AVATAR_SIZE : LEGOPTS.avatarsSize);
     int    maxSize = AvatarFactory::maxAvatarSize();
@@ -83,6 +91,37 @@ static QByteArray scaleAvatar(const QByteArray &b)
     }
 }
 
+VCardFactory::Flags flags2AvatarFlags(AvatarFactory::Flags flags)
+{
+    VCardFactory::Flags ret;
+    if (flags & AvatarFactory::MucRoom) {
+        ret |= VCardFactory::MucRoom;
+    }
+    if (flags & AvatarFactory::MucUser) {
+        ret |= VCardFactory::MucUser;
+    }
+    if (flags & AvatarFactory::Cache) {
+        ret |= VCardFactory::Cache;
+    }
+    return ret;
+}
+
+inline QPixmap ensureSquareAvatar(const QPixmap &original)
+{
+    if (original.isNull() || original.width() == original.height())
+        return original;
+
+    int     size   = qMax(original.width(), original.height());
+    QPixmap square = PixmapUtil::createTransparentPixmap(size, size);
+
+    QPainter p(&square);
+    p.drawPixmap((size - original.width()) / 2, (size - original.height()) / 2, original);
+
+    return square;
+}
+
+}
+
 //------------------------------------------------------------------------------
 
 //------------------------------------------------------------------------------
@@ -93,18 +132,25 @@ static QByteArray scaleAvatar(const QByteArray &b)
 //  - keeps together with each icon a list of its users.
 //  - disables icon deletion if in use
 //
-// Known problems:
-//  - If we start changing nicknames in muc, items metadata will grow and never
-//    released, while this picture is still in use by someone in your mucs
-//  - MUC, if someone else enters the room with your nick w/o hash in presence,
-//    he will take your picture as well.
+// Known problems (partly mitigated by forgetMucOccupant()):
+//  - If we start changing nicknames in MUC, items' FileCache metadata may grow
+//    while a picture is still in use by another occupant.
+//  - A new participant reusing a nick without an avatar hash may inherit old
+//    imagery if no unavailable presence was observed (disconnect/reconnect).
+// Observed departures now invalidate the old nickname's bindings and vCard;
+// full room/occupant generations still need separate lifecycle handling.
 //------------------------------------------------------------------------------
 class AvatarCache : public FileCache {
     Q_OBJECT
 public:
     enum IconType { NoneType, AvatarType, VCardType, AvatarFromVCardType, CustomType };
 
-    enum OpResult { NoData, NotChanged, Changed, UserUpdateRequired };
+    enum OpResult {
+        NoData,            /* data for gived hash/jid is not in the cache, but it's required */
+        NotChanged,        /* data with same hash is already in the cache. or there is nothing to remove */
+        Changed,           /* icon changed in the cache but user update is not needed. another is active  */
+        UserUpdateRequired /* active icon has changed in the cache and we need to inform the user */
+    };
 
     // design of the structure is matter of priority, not possible ways of avatars receiving.
     struct JidIcons {
@@ -113,6 +159,10 @@ public:
         FileCacheItem *avatar          = nullptr; // pubsub or vcard avatar (64x64 or less. TODO consider retina)
         FileCacheItem *customAvatar    = nullptr; // set by you
         bool           avatarFromVCard = false;
+        // Session-only negative result for the vCard PHOTO source. A zero
+        // stamp means unknown. Monotonic access time and decayed usage heat
+        // share one 64-bit word; no extra per-chat QPixmap table is needed.
+        quint64        noVCardPhotoStamp = 0;
     };
 
     static AvatarCache *instance()
@@ -121,6 +171,390 @@ public:
             _instance = new AvatarCache();
         }
         return _instance;
+    }
+
+    void rememberHash(const Jid &j, const QByteArray &hash) { jid2hash[j] = hash; }
+    void removeHash(const Jid &j) { jid2hash.remove(j); }
+    bool hasObservedHash(const Jid &j, const QByteArray &hash) const
+    {
+        const auto it = jid2hash.constFind(j);
+        return it != jid2hash.constEnd() && *it == hash;
+    }
+
+    // A MUC full JID is not a permanent identity: a different occupant can
+    // reuse room@service/nick. Discard both positive and negative state when
+    // the original occupant leaves, including decoded iconset pixmaps.
+    void clearMucNegative(const Jid &jid) { clearNegative(jid.full()); }
+
+    void applyPublishedAvatar(const Jid &jid, const QByteArray &data)
+    {
+        // A successful publication need not be echoed to the publishing resource.
+        const auto bare = jid.bare();
+        blobFlights_.supersede(bare, {});
+        const auto result = data.isEmpty()
+            ? removeIcon(AvatarType, bare)
+            : setIcon(AvatarType, bare, data, QCryptographicHash::hash(data, QCryptographicHash::Sha1));
+        if (result == UserUpdateRequired) {
+            iconset_.removeIcon(QStringLiteral("avatars/%1").arg(bare));
+            emit avatarChanged(jid);
+        }
+    }
+
+    void forgetMucOccupant(const Jid &jid)
+    {
+        const QString fullJid = jid.full();
+        const auto cached = jidToIcons.constFind(fullJid);
+        // A bare negative-to-unknown transition cannot change the displayed
+        // pixmap. Do not repaint an entire MUC timeline for every participant
+        // leaving without an avatar (e.g. mass room disconnects).
+        const bool hadImage = cached != jidToIcons.constEnd() && !areIconsEmpty(*cached);
+        const QString iconName = QStringLiteral("avatars/%1").arg(fullJid);
+        const bool hadDecoded = iconset_.icon(iconName) != nullptr;
+        jid2hash.remove(jid);
+        blobFlights_.supersede(fullJid, {});
+        clearNegative(fullJid);
+        removeIcon(VCardType, fullJid);
+        removeIcon(AvatarType, fullJid);
+        iconset_.removeIcon(iconName);
+        if (hadImage || hadDecoded)
+            emit avatarChanged(jid);
+    }
+
+    void itemPublished(PsiAccount *pa, const Jid &jid, const QString &n, const PubSubItem &item)
+    {
+        QString               jidFull = jid.full(); // it's always bare
+        AvatarCache::OpResult result  = AvatarCache::Changed;
+
+        if (n == PEP_AVATAR_DATA_NS) {
+            if (item.payload().tagName() == PEP_AVATAR_DATA_TN) {
+                const auto hash = QByteArray::fromHex(item.id().toLatin1());
+                if (hash.size() != 20) {
+                    qWarning() << "Discarding PEP avatar:data: invalid SHA-1 item ID"
+                               << "from" << jidFull << "item ID" << item.id();
+                    return;
+                }
+
+                // A returned IQ may belong to an obsolete metadata
+                // announcement. Bind bytes only to still-interested JIDs.
+                const bool pending = blobFlights_.hasFlight(hash);
+                const QStringList recipients = pending ? blobFlights_.waiters(hash) : QStringList { jidFull };
+                if (recipients.isEmpty()) {
+#ifdef AVATAR_EDBUG
+                    qDebug() << "Discard PEP avatar:data: no interested JIDs" << jidFull << hash.toHex();
+#endif
+                    return;
+                }
+
+                // setIcon() creates the shared FileCache entry *and* binds its
+                // first JID. Start with any current waiter, then bind the
+                // remaining recipients to those same bytes below. The QSet
+                // iteration order does not indicate which JID issued the IQ.
+                const QString &first = recipients.first();
+#ifdef AVATAR_EDBUG
+                qDebug() << "append user " << first << AvatarCache::AvatarType;
+#endif
+                result = appendUser(hash, AvatarType, first);
+                if (result == NoData) {
+                    const auto bytes = QByteArray::fromBase64(item.payload().text().toLatin1());
+                    if (bytes.isEmpty()) {
+                        qWarning() << "Discarding PEP avatar:data: empty or undecodable payload"
+                                   << "from" << jidFull << "item ID" << item.id();
+                        return;
+                    }
+
+                    // XEP-0084 item IDs identify the original bytes by SHA-1.
+                    // Do not attach corrupted data to the shared FileCache.
+                    const auto actualHash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha1);
+                    if (actualHash != hash) {
+                        qWarning() << "Discarding PEP avatar:data: SHA-1 mismatch"
+                                   << "from" << jidFull << "expected" << hash.toHex()
+                                   << "actual" << actualHash.toHex() << "bytes" << bytes.size();
+                        return;
+                    }
+                    result = setIcon(AvatarType, first, bytes, hash);
+                }
+                if (result == NoData) {
+                    qWarning() << "Discarding PEP avatar:data: image could not be cached"
+                               << "from" << jidFull << "recipient" << first << "SHA-1" << hash.toHex();
+                    return;
+                }
+
+                if (result == UserUpdateRequired) {
+#ifdef AVATAR_EDBUG
+                    qDebug() << "remove from iconset and emit avatarChanged on PEP avatar:data" << first;
+#endif
+                    iconset_.removeIcon(QStringLiteral("avatars/%1").arg(first));
+                    emit avatarChanged(Jid(first));
+                }
+                // FileCache has the blob now. Rebind all waiting contacts
+                // from it, without starting another download. This must run
+                // even when the first recipient's avatar did not change.
+                if (pending) {
+#ifdef AVATAR_EDBUG
+                    qDebug() << "PEP avatar:data resolved shared flight" << hash.toHex()
+                             << "recipients" << recipients.size();
+#endif
+                    for (const QString &waitingJid : blobFlights_.complete(hash)) {
+                        if (waitingJid == first)
+                            continue;
+                        const auto waitingResult = appendUser(hash, AvatarType, waitingJid);
+                        if (waitingResult == UserUpdateRequired) {
+#ifdef AVATAR_EDBUG
+                            qDebug() << "remove from iconset and emit avatarChanged on shared PEP blob" << waitingJid;
+#endif
+                            iconset_.removeIcon(QStringLiteral("avatars/%1").arg(waitingJid));
+                            emit avatarChanged(Jid(waitingJid));
+                        }
+                    }
+                }
+                return;
+            } else {
+                qWarning("avatars.cpp: Unexpected item payload");
+            }
+        } else if (n == PEP_AVATAR_METADATA_NS && item.payload().tagName() == QLatin1String(PEP_AVATAR_METADATA_TN)) {
+            auto info = item.payload().firstChildElement(QLatin1String("info"));
+            if (info.isNull()) {
+                blobFlights_.supersede(jidFull, {});
+#ifdef AVATAR_EDBUG
+                qDebug() << "removeIcon AvatarType " << jidFull << AvatarCache::AvatarType;
+#endif
+                result  = AvatarCache::instance()->removeIcon(AvatarCache::AvatarType, jidFull);
+                auto it = jid2hash.find(jid);
+                if (it != jid2hash.end()) {
+                    auto vcard_hash = it.value();
+                    jid2hash.erase(it);
+                    VCardFactory::instance()->ensureVCardPhotoUpdated(pa, jid, {}, vcard_hash);
+                }
+            } else {
+                auto id = item.id().toLatin1();
+                if (id == "current") {
+                    return; // should we handle singletons? probably previous versions of the xep
+                }
+                QByteArray hash = QByteArray::fromHex(id);
+                if (hash.size() < 20) {
+#ifdef AVATAR_EDBUG
+                    qDebug() << "not sha1";
+#endif
+                    return; // doesn't look like sha1 hash. just ignore it
+                }
+
+                auto supportedMime = QImageReader::supportedMimeTypes();
+                for (; !info.isNull(); info = info.nextSiblingElement(QLatin1String("info"))) {
+                    if (!supportedMime.contains(info.attribute(QLatin1String("type")).toLower().toLatin1())) {
+                        continue;
+                    }
+                    if (!info.attribute(QLatin1String("url")).isEmpty()) {
+                        continue; // web avatars are not currently supported. TODO but their support is highly expected
+                    }
+                    if (info.attribute(QLatin1String("id")) != item.id()) {
+                        continue; // that's something totally unexpected
+                    }
+#ifdef AVATAR_EDBUG
+                    qDebug() << "appendUser AvatarType " << jidFull;
+#endif
+                    // Existing FileCache already deduplicates completed
+                    // image bytes by SHA-1; only coalesce unfinished IQs.
+                    blobFlights_.supersede(jidFull, hash);
+                    result = appendUser(hash, AvatarCache::AvatarType, jidFull);
+                    if (result == AvatarCache::NoData) {
+                        const auto decision = blobFlights_.join(jidFull, hash, pa, item.id());
+                        if (decision.request) {
+                            fetchAvatarBlob(pa, jid, item.id(), hash, decision.token);
+                        } else {
+                            // This SHA-1 is already being fetched; the JID
+                            // will be bound when that IQ populates FileCache.
+#ifdef AVATAR_EDBUG
+                            qDebug() << "Joined in-flight PEP avatar:data" << jidFull << hash.toHex();
+#endif
+                        }
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (result == UserUpdateRequired) {
+#ifdef AVATAR_EDBUG
+            qDebug() << "remove from iconset and emit avatarChanged on itemPublished" << jidFull;
+#endif
+            iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(jidFull));
+            emit avatarChanged(jidFull);
+        }
+    }
+
+    OpResult ensureVCardUpdated(const Jid &jid, const QByteArray &hash, AvatarFactory::Flags flags)
+    {
+        QString  fullJid = (flags & AvatarFactory::MucUser) ? jid.full() : jid.bare();
+        OpResult result;
+
+        if (hash.isEmpty()) { // photo removal
+            result = AvatarCache::instance()->removeIcon(AvatarCache::VCardType, fullJid);
+        } else {
+            result = appendUser(hash, AvatarCache::VCardType, fullJid);
+        }
+        if (result == AvatarCache::UserUpdateRequired) {
+#ifdef AVATAR_EDBUG
+            qDebug() << "remove from iconset and emit avatarChanged. ensureVCardUpdated hash=" << hash.toHex()
+                     << fullJid;
+#endif
+            iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(fullJid));
+            emit avatarChanged(fullJid);
+        }
+
+        return result;
+    }
+
+    void importManualAvatar(const Jid &j, const QString &fileName)
+    {
+        QFile f(fileName);
+        if (!(f.open(QIODevice::ReadOnly)
+              && AvatarCache::instance()->setIcon(AvatarCache::CustomType, j.bare(), f.readAll()))) {
+            qWarning("Failed to set manual avatar");
+        }
+#ifdef AVATAR_EDBUG
+        qDebug() << "remove from iconset and emit avatarChanged. importManualAvatar" << j.bare();
+#endif
+        iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(j.bare()));
+        emit avatarChanged(j);
+    }
+
+    void removeManualAvatar(const Jid &j)
+    {
+        if (AvatarCache::instance()->removeIcon(AvatarCache::CustomType, j.bare()) == AvatarCache::UserUpdateRequired) {
+#ifdef AVATAR_EDBUG
+            qDebug() << "remove from iconset and emit avatarChanged. removeManualAvatar" << j.bare();
+#endif
+            iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(j.bare()));
+            emit avatarChanged(j);
+        }
+    }
+
+    QPixmap getAvatar(const Jid &_jid)
+    {
+        QString bareJid  = _jid.bare();
+        QString iconName = QString("avatars/%1").arg(bareJid);
+        auto    iconp    = iconset_.icon(iconName);
+        if (iconp) {
+#ifdef AVATAR_EDBUG
+            qDebug() << "return icons" << iconName << "from iconset for jid" << bareJid;
+#endif
+            return iconp->pixmap();
+        }
+
+        auto   icons = this->icons(bareJid);
+        QImage img;
+        if (icons.customAvatar) {
+            img = QImage::fromData(icons.customAvatar->data());
+            if (img.isNull()) {
+                removeIcon(AvatarCache::CustomType, bareJid);
+            }
+        }
+        if (img.isNull() && icons.avatar) {
+            img = QImage::fromData(icons.avatar->data());
+            if (img.isNull()) {
+                removeIcon(AvatarCache::AvatarType, bareJid);
+            }
+        }
+
+        if (img.isNull()) {
+            // No vCard photo is a useful cached result too: in particular it
+            // avoids repeatedly trying to open a missing vCard file on disk.
+            // Never infer absence from a failed decode or a URI-only PHOTO.
+            if (icons.noVCardPhotoStamp) {
+                touchNegative(bareJid);
+                return {};
+            }
+#ifdef AVATAR_EDBUG
+            qDebug() << "return from vcardfactory for jid " << _jid.full();
+#endif
+            auto vcard = VCardFactory::instance()->vcard(_jid);
+            if (!vcard || vcard.photo().isEmpty()) {
+                markNegative(bareJid);
+                return {};
+            }
+            QByteArray data = vcard.photo();
+            if (data.isEmpty())
+                return {}; // URI-only PHOTO is not confirmed absence.
+            if (setIcon(AvatarCache::VCardType, bareJid, data) != AvatarCache::NoData) {
+                auto item = this->icons(bareJid).avatar;
+                if (!item)
+                    qWarning("Avatars cache is damaged");
+                else
+                    img = QImage::fromData(item->data()); // from scaled avatar
+            }
+        }
+
+        if (img.isNull()) {
+            return QPixmap();
+        }
+
+        QPixmap pm = QPixmap::fromImage(std::move(img));
+        pm         = ensureSquareAvatar(pm);
+
+        // Update iconset
+        PsiIcon icon;
+        icon.setImpix(pm);
+#ifdef AVATAR_EDBUG
+        qDebug() << "setting icon to iconset " << iconName << "=" << pm;
+#endif
+        iconset_.setIcon(iconName, icon);
+
+        return pm;
+    }
+
+    QPixmap getMucAvatar(const Jid &_jid)
+    {
+        QString fullJid = _jid.full();
+
+        QString iconName = QString("avatars/%1").arg(fullJid);
+        auto    iconp    = iconset_.icon(iconName);
+        if (iconp) {
+            return iconp->pixmap();
+        }
+
+        auto       icons = AvatarCache::instance()->icons(fullJid);
+        QByteArray data;
+        if (!icons.avatar) {
+            if (icons.noVCardPhotoStamp) {
+                touchNegative(fullJid);
+                return {};
+            }
+            auto vcard = VCardFactory::instance()->mucVcard(_jid);
+            if (!vcard || vcard.photo().isEmpty()) {
+                markNegative(fullJid);
+                return {};
+            }
+            data = vcard.photo();
+            if (data.isEmpty())
+                return {}; // URI-only PHOTO; keep the state unknown.
+            AvatarCache::instance()->setIcon(AvatarCache::VCardType, _jid.full(), data);
+            icons = AvatarCache::instance()->icons(fullJid); // should return scaled copy
+        }
+
+        if (icons.avatar) {
+            data = icons.avatar->data();
+        }
+
+        // for mucs icons.avatar is always made of vcard and anything else is not supported. at least for now.
+        QImage img(QImage::fromData(data));
+
+        if (img.isNull()) {
+            return QPixmap();
+        }
+
+        QPixmap pm = QPixmap::fromImage(std::move(img));
+        pm         = ensureSquareAvatar(pm);
+
+        // Update iconset
+        PsiIcon icon;
+        icon.setImpix(pm);
+#ifdef AVATAR_EDBUG
+        qDebug() << "setting icon " << QString("avatars/%1").arg(fullJid) << "=" << pm;
+#endif
+        iconset_.setIcon(QString("avatars/%1").arg(fullJid), icon); // FIXME do we ever release it?
+
+        return pm;
     }
 
     JidIcons icons(const QString &jid)
@@ -197,12 +631,15 @@ public:
         }
 
         // so we have a new image.
+        clearNegative(jid, false);
         FileCacheItem *oldActiveItem = activeAvatarIcon(icons);
 
         QVariantMap md;
         md.insert(QLatin1String("type"), metaType);
         md.insert(QLatin1String("jids"), QStringList() << typedJid(iconType, jid));
         FileCacheItem *item = append(XMPP::Hash { XMPP::Hash::Sha1, hash }, newData, md, 7 * 24 * 3600); // a week
+        if (!item)
+            return NoData;
 
         if (iconType == CustomType) {
             item->setUndeletable();
@@ -230,7 +667,7 @@ public:
         }
 
         if (!canDel(*it, iconType)) {
-            return NoData; // or NotChanged.. no suitable icon to delete
+            return NotChanged; //  no suitable icon to delete
         }
 
         FileCacheItem *oldActiveIcon = activeAvatarIcon(*it);
@@ -251,7 +688,7 @@ public:
             newActiveIcon = ensureHasAvatar(*it, jid);
         }
 
-        if (!keepEmptyIcons && areIconsEmpty(*it)) {
+        if (!keepEmptyIcons && areIconsEmpty(*it) && !it->noVCardPhotoStamp) {
             jidToIcons.erase(it);
         }
 
@@ -262,45 +699,19 @@ public:
         return oldActiveIcon == newActiveIcon ? Changed : UserUpdateRequired;
     }
 
-    OpResult appendUser(const QByteArray &hash, IconType iconType, const QString &jid)
-    {
-        auto item = get(XMPP::Hash(XMPP::Hash::Sha1, hash));
-        if (!item) {
-            return NoData;
-        }
-
-        auto &icons = jidToIcons[jid];
-        if (!canAdd(icons, iconType)) { // for new icons-item we definitely can
-            return NotChanged;
-        }
-
-        FileCacheItem *oldActiveIcon = activeAvatarIcon(icons);
-        FileCacheItem *prevIcon      = setIconItem(icons, item, iconType);
-        if (prevIcon == item) {
-            return NotChanged; // not changed
-        }
-        appendUser(item, iconType, jid);
-        if (prevIcon) {
-            removeUser(prevIcon, iconType, jid);
-        }
-        if (icons.avatarFromVCard && iconType == VCardType) {
-            icons.avatar = nullptr; // we have to regenerate it from new vcard
-        }
-
-        FileCacheItem *newActiveIcon
-            = ensureHasAvatar(icons, jid); // for example we have added avatar which was shared with smb.
-        return oldActiveIcon == newActiveIcon ? Changed : UserUpdateRequired;
-    }
+signals:
+    void avatarChanged(const Jid &);
 
 protected:
     // all the active items are protected (undeletabe) during session. so it's fine to not update user of changes.
-    // from other side we call removeItem of parent class and even if called this function, by design it's only if no
-    // users.
+    // from other side we call removeItem of parent class and even if called this function, by design it's only if
+    // no users.
     void removeItem(FileCacheItem *item, bool needSync)
     {
         QStringList jids = item->metadata().value(QLatin1String("jids")).toStringList();
-        // weh have user of this icon. And this users can use other icons as well. so we have to properly update them
-        for (const QString &j : jids) {
+        // weh have user of this icon. And this users can use other icons as well. so we have to properly update
+        // them
+        for (const QString &j : std::as_const(jids)) {
             IconType itype = extractIconType(j);
             QString  jid   = extractIconJid(j);
             auto     it    = jidToIcons.find(jid);
@@ -310,7 +721,7 @@ protected:
             setIconItem(it.value(), nullptr, itype);
 
             // if hashes for icon are empty, then it's useless.
-            if (areIconsEmpty(*it)) {
+            if (areIconsEmpty(*it) && !it->noVCardPhotoStamp) {
                 jidToIcons.erase(it);
             }
         }
@@ -318,7 +729,146 @@ protected:
     }
 
 private:
-    AvatarCache() : FileCache(AvatarFactory::getCacheDir()) { updateJids(); }
+    quint32 negativeNow() const { return quint32(negativeClock_.elapsed() / 1000); }
+
+    void clearNegative(const QString &jid, bool eraseEmpty = true)
+    {
+        auto it = jidToIcons.find(jid);
+        if (it == jidToIcons.end() || !it->noVCardPhotoStamp)
+            return;
+        it->noVCardPhotoStamp = 0;
+        --negativeCount_;
+        // Retain genuine positive FileCache bindings as before.
+        if (eraseEmpty && areIconsEmpty(*it))
+            jidToIcons.erase(it);
+    }
+
+    void touchNegative(const QString &jid)
+    {
+        auto it = jidToIcons.find(jid);
+        if (it != jidToIcons.end() && it->noVCardPhotoStamp)
+            it->noVCardPhotoStamp = AvatarNegativePolicy::touch(it->noVCardPhotoStamp, negativeNow());
+    }
+
+    void markNegative(const QString &jid)
+    {
+        auto &icons = jidToIcons[jid];
+        if (!icons.noVCardPhotoStamp)
+            ++negativeCount_;
+        icons.noVCardPhotoStamp = AvatarNegativePolicy::touch(icons.noVCardPhotoStamp, negativeNow());
+        if (negativeCount_ > AvatarNegativePolicy::MaxEntries)
+            trimNegatives();
+    }
+
+    void trimNegatives()
+    {
+        QVector<AvatarNegativePolicy::Candidate> candidates;
+        candidates.reserve(negativeCount_);
+        for (auto it = jidToIcons.cbegin(); it != jidToIcons.cend(); ++it)
+            if (it->noVCardPhotoStamp)
+                candidates.push_back({ it.key(), it->noVCardPhotoStamp });
+        AvatarNegativePolicy::sortByUsefulness(candidates, negativeNow());
+        // Batch eviction amortizes the scan and sort. Positive FileCache
+        // entries survive even when their negative PHOTO hint is discarded.
+        const int count = AvatarNegativePolicy::trimCount(candidates.size());
+        for (int i = 0; i < count; ++i)
+            clearNegative(candidates.at(i).jid);
+#ifdef AVATAR_EDBUG
+        qDebug() << "AvatarCache: evicted negative PHOTO hints" << count
+                 << "remaining" << negativeCount_;
+#endif
+    }
+
+    void fetchAvatarBlob(PsiAccount *account, const Jid &jid, const QString &itemId,
+                         const QByteArray &hash, quint64 token)
+    {
+#ifdef AVATAR_EDBUG
+        qDebug() << "Requesting PEP avatar:data" << jid.full() << hash.toHex()
+                 << "flight token" << token;
+#endif
+        const auto service = jid.withResource({});
+        auto *task = account->client()->pubSubManager()->items(service, PEP_AVATAR_DATA_NS, { itemId });
+        // IQ results belong to this request only. Live events can supersede
+        // it or satisfy all waiters while it is in flight.
+        connect(task, &Task::finished, this, [this, task, pa = QPointer<PsiAccount>(account), service, hash, token, itemId] {
+            if (!pa || !task->success() || !blobFlights_.current(hash, token))
+                return;
+            for (const auto &item : task->items()) {
+                if (item.id() == itemId && item.payload().namespaceURI() == QLatin1String(PEP_AVATAR_DATA_NS)) {
+                    itemPublished(pa, service, PEP_AVATAR_DATA_NS, item);
+                    break;
+                }
+            }
+        });
+        const auto onFinished = [this, hash, token]() {
+            // A valid blob has already completed the flight.
+            // If this source failed, try another interested contact's
+            // available account: PEP access policies may differ.
+            const auto retry = blobFlights_.fail(hash, token);
+            if (retry.request) {
+#ifdef AVATAR_EDBUG
+                qDebug() << "PEP avatar:data unavailable from previous source; trying waiting source"
+                         << retry.jid << hash.toHex() << "flight token" << retry.token;
+#endif
+                auto *next = static_cast<PsiAccount *>(retry.transport.data());
+                fetchAvatarBlob(next, Jid(retry.jid), retry.itemId, hash, retry.token);
+            }
+        };
+        // Also release cancelled tasks. The generation token prevents a second retry.
+        connect(task, &Task::finished, this, onFinished);
+        connect(task, &QObject::destroyed, this, onFinished);
+        task->go(true);
+    }
+
+    AvatarCache() :
+        FileCache(QStringLiteral("avatars"), AvatarFactory::getCacheDir(), nullptr, [](const QVariantMap &metadata) {
+            return hasCustomPicture(metadata.value(QLatin1String("jids")).toStringList());
+        })
+    {
+        importLegacy(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation) + QStringLiteral("/avatars"));
+
+        // Register iconset
+        iconset_.setName(QLatin1String("Avatars"));
+        iconset_.addToFactory(); // the factory will own the iconset
+        updateJids();
+
+        negativeClock_.start();
+        connect(VCardFactory::instance(), &VCardFactory::vcardChanged, this,
+                [this](const Jid &j, VCardFactory::Flags flags) {
+                    QByteArray ba;
+                    QString    fullJid;
+                    if (flags & VCardFactory::MucUser) {
+                        fullJid = j.full();
+                    } else {
+                        fullJid = j.bare();
+                    }
+                    // Always invalidate a negative result, even when the new
+                    // vCard is empty or removed. Source changes may turn
+                    // a formerly absent PHOTO into a valid image.
+                    clearNegative(fullJid);
+                    auto vcard = VCardFactory::instance()->vcard(j, flags);
+                    ba = vcard ? QByteArray(vcard.photo()) : QByteArray();
+                    OpResult result;
+                    if (ba.isEmpty()) {
+#ifdef AVATAR_EDBUG
+                        qDebug() << "removeIcon VCardType from cache for " << fullJid;
+#endif
+                        result = AvatarCache::instance()->removeIcon(AvatarCache::VCardType, fullJid);
+                    } else {
+#ifdef AVATAR_EDBUG
+                        qDebug() << "setIcon VCardType to cache for " << fullJid;
+#endif
+                        result = AvatarCache::instance()->setIcon(AvatarCache::VCardType, fullJid, ba);
+                    }
+                    if (result == UserUpdateRequired) {
+#ifdef AVATAR_EDBUG
+                        qDebug() << "removing icon from iconset:" << QString(QLatin1String("avatars/%1")).arg(fullJid);
+#endif
+                        iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(fullJid));
+                        emit avatarChanged(j);
+                    }
+                });
+    }
 
     bool areIconsEmpty(const JidIcons &icons) const { return !icons.avatar && !icons.vcard && !icons.customAvatar; }
 
@@ -377,7 +927,7 @@ private:
 
     /**
      * @brief updates hash in icons corresponding to iconType and returns previous hash
-     *     We come this this function only after checks canAdd/Del. So it's fine to not check again.
+     *     We come this this function only after checks canAdd/canDel. So it's fine to not check again.
      *
      * @param icons    - user icons hashes
      * @param hash     - a new hash corresponding to iconType
@@ -418,13 +968,49 @@ private:
         return ret;
     }
 
-    void appendUser(FileCacheItem *item, IconType iconType, const QString &jid)
+    OpResult appendUser(const QByteArray &hash, IconType iconType, const QString &jid)
     {
-        QVariantMap md   = item->metadata();
-        QStringList jids = md.value(QLatin1String("jids")).toStringList();
-        jids.append(typedJid(iconType, jid));
-        md.insert(QLatin1String("jids"), jids);
-        item->setMetadata(md);
+        auto item = get(XMPP::Hash(XMPP::Hash::Sha1, hash));
+        if (!item) {
+            return NoData;
+        }
+
+        auto &icons = jidToIcons[jid];
+        if (!canAdd(icons, iconType)) { // for new icons-item we definitely can
+            return NotChanged;
+        }
+
+        // Keep the JidIcons entry alive while binding a new positive item.
+        // Otherwise clearing a negative-only record would invalidate icons.
+        clearNegative(jid, false);
+        FileCacheItem *oldActiveIcon = activeAvatarIcon(icons);
+        FileCacheItem *prevIcon      = setIconItem(icons, item, iconType);
+        // An assigned picture can share bytes with a short-lived PEP image.
+        if (iconType == CustomType)
+            item->setUndeletable();
+        if (prevIcon == item) {
+            return NotChanged; // not changed
+        }
+        {
+            QVariantMap md   = item->metadata();
+            QStringList jids = md.value(QLatin1String("jids")).toStringList();
+            jids.append(typedJid(iconType, jid));
+            md.insert(QLatin1String("jids"), jids);
+            item->setMetadata(md);
+            lazySync();
+        }
+
+        if (prevIcon) {
+            removeUser(prevIcon, iconType, jid);
+        }
+        if (icons.avatarFromVCard && iconType == VCardType) {
+            icons.avatar = nullptr; // we have to regenerate it from new vcard
+        }
+
+        FileCacheItem *newActiveIcon
+            = ensureHasAvatar(icons, jid); // for example we have added avatar which was shared with smb.
+
+        return oldActiveIcon == newActiveIcon ? Changed : UserUpdateRequired;
     }
 
     void removeUser(FileCacheItem *item, IconType iconType, const QString &jid)
@@ -436,13 +1022,25 @@ private:
             jids.removeOne(typedJid(AvatarFromVCardType, jid));
         }
 
-        if (jids.empty()) {
-            item->setUndeletable(false); // it's not necessary actually
+        const bool muc = !Jid(jid).resource().isEmpty() && iconType != CustomType;
+        if (muc)
+            md.insert(QStringLiteral("mucBlob"), true);
+        if (jids.isEmpty() && !md.value(QStringLiteral("mucBlob")).toBool()) {
             FileCache::removeItem(item, true);
-        } else {
-            md.insert(QLatin1String("jids"), jids);
-            item->setMetadata(md);
+            return;
         }
+        md.insert(QLatin1String("jids"), jids);
+        item->setMetadata(md);
+        if (iconType == CustomType)
+            item->setUndeletable(hasCustomPicture(jids));
+        lazySync();
+    }
+
+    static bool hasCustomPicture(const QStringList &jids)
+    {
+        return std::any_of(jids.cbegin(), jids.cend(), [](const QString &id) {
+            return id.startsWith(QLatin1String("ca:"));
+        });
     }
 
     IconType extractIconType(const QString &jid)
@@ -485,9 +1083,10 @@ private:
             it.next();
             QVariantMap md(it.value()->metadata());
             QStringList jids = md.value(QLatin1String("jids")).toStringList();
-            if (jids.count() == 0) {
-                // no users of the icon
-                FileCache::removeItem(it.value(), true);
+            if (jids.isEmpty()) {
+                // Detached MUC blobs remain subject to ordinary cache eviction.
+                if (!md.value(QStringLiteral("mucBlob")).toBool())
+                    FileCache::removeItem(it.value(), true);
                 continue;
             }
             QMutableStringListIterator jIt(jids);
@@ -497,6 +1096,13 @@ private:
                 IconType itype   = extractIconType(jid);
                 QString  realJid = extractIconJid(jid);
 
+                // A room/nick is not a persistent identity across joins.
+                if (!Jid(realJid).resource().isEmpty() && itype != CustomType) {
+                    md.insert(QStringLiteral("mucBlob"), true);
+                    jidsChanged = true;
+                    jIt.remove();
+                    continue;
+                }
                 switch (itype) {
                 case NoneType:
                     jidsChanged = true;
@@ -523,16 +1129,113 @@ private:
             if (jidsChanged) {
                 md.insert(QLatin1String("jids"), jids);
                 it.value()->setMetadata(md);
+                lazySync();
             }
         }
     }
 
     QHash<QString, JidIcons> jidToIcons;
+    QElapsedTimer            negativeClock_;
+    int                      negativeCount_ = 0;
+    QHash<Jid, QByteArray>   jid2hash;
+    AvatarBlobInFlight      blobFlights_;
+    Iconset                  iconset_;
 
     static AvatarCache *_instance;
 };
 
 AvatarCache *AvatarCache::_instance = nullptr;
+
+#ifdef PSI_AVATAR_CACHE_BENCHMARK
+// Optional standalone runtime benchmark. This calls the *real* AvatarCache
+// getMucAvatar() path; only the current per-window memo is modeled as the
+// equivalent QHash<nick,QPixmap> hot lookup. No network requests are made.
+int runAvatarCacheLookupBenchmark()
+{
+    constexpr int samples = 1000;
+    constexpr int passes = 32;
+    constexpr int repetitions = 7;
+
+    auto *cache = AvatarCache::instance();
+    const Jid room(QStringLiteral("avatar-benchmark.invalid"));
+    QImage image(96, 96, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::blue);
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!image.save(&buffer, "PNG")) {
+        qCritical("avatar benchmark: cannot encode fixture PNG");
+        return 1;
+    }
+
+    QHash<QString, QPixmap> local;
+    local.reserve(samples);
+    QStringList positive, negative;
+    for (int i = 0; i < samples; ++i) {
+        const QString nick = QStringLiteral("bench-%1").arg(i);
+        const Jid full = room.withResource(nick);
+        const bool photo = (i % 5) == 0;
+        if (photo && cache->setIcon(AvatarCache::AvatarType, full.full(), png) == AvatarCache::NoData) {
+            qCritical("avatar benchmark: cannot prepare fixture");
+            return 1;
+        }
+        const QPixmap result = cache->getMucAvatar(full); // warm iconset_ / real resolver
+        if (result.isNull() == photo) {
+            qCritical("avatar benchmark: fixture mismatch");
+            return 1;
+        }
+        local.insert(nick, result);
+        (photo ? positive : negative).append(nick);
+    }
+
+    quint64 checksum = 0;
+    const auto measure = [&](const QStringList &nicks, bool localMemo) {
+        QVector<qint64> timings;
+        timings.reserve(repetitions);
+        const auto read = [&](const QString &nick) {
+            if (localMemo) {
+                const auto it = local.constFind(nick);
+                // NativeChatAvatars::avatar() returns QPixmap by value.
+                const QPixmap avatar = it == local.constEnd() ? QPixmap() : it.value();
+                checksum += avatar.isNull() ? 0 : 1;
+            } else {
+                checksum += cache->getMucAvatar(room.withResource(nick)).isNull() ? 0 : 1;
+            }
+        };
+        for (int run = 0; run < repetitions; ++run) {
+            QElapsedTimer timer;
+            timer.start();
+            for (int pass = 0; pass < passes; ++pass)
+                for (const auto &nick : nicks)
+                    read(nick);
+            timings.append(timer.nsecsElapsed());
+        }
+        std::sort(timings.begin(), timings.end());
+        return double(timings.at(repetitions / 2)) / double(passes * nicks.size() * 1000);
+    };
+
+    // Alternate measurement order for each case to reduce thermal/cache bias.
+    for (const auto &group : { positive, negative }) {
+        const double central = measure(group, false);
+        const double memo = measure(group, true);
+        qInfo().noquote() << QStringLiteral(
+            "AVATAR REAL CACHE: Qt %1, %2, %3 JIDs, %4 passes, median of %5, "
+            "microseconds/lookup: AvatarCache::getMucAvatar=%6; "
+            "local QHash<nick,QPixmap>=%7; ratio=%8")
+            .arg(QLatin1String(QT_VERSION_STR))
+            .arg(group.size() == positive.size() ? QStringLiteral("positive (decoded iconset hit)")
+                                                   : QStringLiteral("negative (missing PHOTO)"))
+            .arg(group.size()).arg(passes).arg(repetitions)
+            .arg(central, 0, 'f', 4).arg(memo, 0, 'f', 4)
+            .arg(central / memo, 0, 'f', 2);
+    }
+    qInfo() << "Avatar benchmark checksum:" << checksum;
+    return 0;
+}
+#endif
+
+
+
 
 //------------------------------------------------------------------------------
 // Avatar factory
@@ -540,133 +1243,40 @@ AvatarCache *AvatarCache::_instance = nullptr;
 
 class AvatarFactory::Private {
 public:
-    QByteArray selfAvatarData_;
-    QString    selfAvatarHash_;
+    quint64 publication = 0;
 
     PsiAccount *pa_;
-    Iconset     iconset_;
-
-    QQueue<std::tuple<Jid, QByteArray, bool>> vcardReqQueue_;
-    QTimer                                    vcardReqTimer_;
 };
 
 AvatarFactory::AvatarFactory(PsiAccount *pa) : d(new Private)
 {
     d->pa_ = pa;
-    // Register iconset
-    d->iconset_.addToFactory();
-
-    d->vcardReqTimer_.setSingleShot(false);
-    d->vcardReqTimer_.setInterval(VcardReqInterval);
-    QObject::connect(&d->vcardReqTimer_, &QTimer::timeout, this, [this]() {
-        Jid        j;
-        QByteArray hash;
-        bool       isMuc;
-        std::tie(j, hash, isMuc) = d->vcardReqQueue_.dequeue();
-        if (d->vcardReqQueue_.isEmpty()) {
-            d->vcardReqTimer_.stop();
-        }
-        if (!d->pa_->isConnected())
-            return;
-        VCardFactory::instance()->getVCard(
-            j, d->pa_->client()->rootTask(), this,
-            [this, hash]() {
-                auto task = dynamic_cast<JT_VCard *>(sender());
-                if (task->success() && !task->vcard().isNull()) {
-                    QByteArray ba = task->vcard().photo();
-                    if (!ba.isNull()) {
-                        QString fullJid = task->jid().full(); // jids for regular contacts are already without resource
-                        if (AvatarCache::instance()->setIcon(AvatarCache::VCardType, fullJid, ba, hash)
-                            == AvatarCache::UserUpdateRequired) {
-                            d->iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(task->jid().full()));
-                            emit avatarChanged(task->jid());
-                        }
-                    }
-                }
-            },
-            !isMuc, isMuc, false);
-    });
 
     // Connect signals
-    connect(VCardFactory::instance(), &VCardFactory::vcardPhotoAvailable, this, &AvatarFactory::vcardUpdated);
-    connect(d->pa_->client(), &XMPP::Client::resourceAvailable, this, &AvatarFactory::resourceAvailable);
+    connect(AvatarCache::instance(), &AvatarCache::avatarChanged, this, &AvatarFactory::avatarChanged);
+
+    connect(d->pa_->client(), &XMPP::Client::resourceAvailable, this, [this](const Jid &jid, const Resource &r) {
+        if (jid.compare(d->pa_->jid(), false)) {
+            return; // to avoid endless recursion with vcard update
+        }
+        statusUpdate(jid.withResource(QString()), r.status());
+    });
 
     // PEP
-    connect(d->pa_->pepManager(), &PEPManager::itemPublished, this, &AvatarFactory::itemPublished);
-    connect(d->pa_->pepManager(), &PEPManager::publish_success, this, &AvatarFactory::publish_success);
+    connect(pa->client()->pubSubManager(), &PubSubManager::itemPublished, this,
+            [pa](const Jid &jid, const QString &node, const PubSubItem &item) {
+                if (!item.payload().isNull())
+                    AvatarCache::instance()->itemPublished(pa, jid, node, item);
+            });
+    connect(pa, &PsiAccount::disconnected, this, [this] { ++d->publication; });
 }
 
 AvatarFactory::~AvatarFactory() { delete d; }
 
 PsiAccount *AvatarFactory::account() const { return d->pa_; }
 
-inline static QPixmap ensureSquareAvatar(const QPixmap &original)
-{
-    if (original.isNull() || original.width() == original.height())
-        return original;
-
-    int     size   = qMax(original.width(), original.height());
-    QPixmap square = PixmapUtil::createTransparentPixmap(size, size);
-
-    QPainter p(&square);
-    p.drawPixmap((size - original.width()) / 2, (size - original.height()) / 2, original);
-
-    return square;
-}
-
-QPixmap AvatarFactory::getAvatar(const Jid &_jid)
-{
-    QString bareJid  = _jid.bare();
-    QString iconName = QString("avatars/%1").arg(bareJid);
-    auto    iconp    = d->iconset_.icon(iconName);
-    if (iconp) {
-        return iconp->pixmap();
-    }
-
-    auto   icons = AvatarCache::instance()->icons(bareJid);
-    QImage img;
-    if (icons.customAvatar) {
-        img = QImage::fromData(icons.customAvatar->data());
-        if (img.isNull()) {
-            AvatarCache::instance()->removeIcon(AvatarCache::CustomType, bareJid);
-        }
-    }
-    if (img.isNull() && icons.avatar) {
-        img = QImage::fromData(icons.avatar->data());
-        if (img.isNull()) {
-            AvatarCache::instance()->removeIcon(AvatarCache::AvatarType, bareJid);
-        }
-    }
-
-    if (img.isNull()) {
-        auto vcard = VCardFactory::instance()->vcard(_jid);
-        if (vcard.isNull() || vcard.photo().isNull()) {
-            return QPixmap();
-        }
-        QByteArray data = vcard.photo();
-        if (AvatarCache::instance()->setIcon(AvatarCache::VCardType, bareJid, data) != AvatarCache::NoData) {
-            auto item = AvatarCache::instance()->icons(bareJid).avatar;
-            if (!item)
-                qWarning("Avatars cache is damaged");
-            else
-                img = QImage::fromData(item->data()); // from scaled avatar
-        }
-    }
-
-    if (img.isNull()) {
-        return QPixmap();
-    }
-
-    QPixmap pm = QPixmap::fromImage(std::move(img));
-    pm         = ensureSquareAvatar(pm);
-
-    // Update iconset
-    PsiIcon icon;
-    icon.setImpix(pm);
-    d->iconset_.setIcon(iconName, icon);
-
-    return pm;
-}
+QPixmap AvatarFactory::getAvatar(const Jid &_jid) { return AvatarCache::instance()->getAvatar(_jid); }
+QPixmap AvatarFactory::getMucAvatar(const Jid &_jid) { return AvatarCache::instance()->getMucAvatar(_jid); }
 
 #if 0
 QPixmap AvatarFactory::getAvatarByHash(const QString &hash)
@@ -683,7 +1293,7 @@ AvatarFactory::AvatarData AvatarFactory::avatarDataByHash(const QByteArray &hash
 {
     FileCacheItem *item = AvatarCache::instance()->get({ XMPP::Hash::Sha1, hash }, true);
     if (item) {
-        return AvatarData { item->data(), item->metadata()["type"].toString() };
+        return AvatarData { item->data(), item->metadata().value("type").toString() };
     }
     return AvatarData();
 }
@@ -700,14 +1310,9 @@ AvatarFactory::UserHashes AvatarFactory::userHashes(const Jid &jid) const
     auto icons = AvatarCache::instance()->icons(jid.full());
     if (!icons.vcard) { // hm try to get from vcard factory then
         // we don't call this method often. so it's fine to query vcard factory every time.
-        bool  isMuc = !jid.resource().isEmpty();
-        VCard vcard;
-        if (isMuc) {
-            vcard = VCardFactory::instance()->mucVcard(jid);
-        } else {
-            vcard = VCardFactory::instance()->vcard(jid);
-        }
-        if (!vcard.isNull() && !vcard.photo().isNull()) {
+        auto flags = jid.resource().isEmpty() ? VCardFactory::Flags {} : VCardFactory::MucUser;
+        auto vcard = VCardFactory::instance()->vcard(jid, flags);
+        if (!vcard.isNull() && !QByteArray(vcard.photo()).isNull()) {
             if (AvatarCache::instance()->setIcon(AvatarCache::VCardType, jid.full(), vcard.photo())
                 != AvatarCache::NoData) {
                 icons = AvatarCache::instance()->icons(jid.full());
@@ -723,144 +1328,167 @@ AvatarFactory::UserHashes AvatarFactory::userHashes(const Jid &jid) const
     return ret;
 }
 
-QPixmap AvatarFactory::getMucAvatar(const Jid &_jid)
+QByteArray AvatarFactory::selfAvatarData() const
 {
-    QString fullJid = _jid.full();
-
-    QString iconName = QString("avatars/%1").arg(fullJid);
-    auto    iconp    = d->iconset_.icon(iconName);
-    if (iconp) {
-        return iconp->pixmap();
-    }
-
-    auto       icons = AvatarCache::instance()->icons(fullJid);
-    QByteArray data;
-    if (!icons.avatar) {
-        auto vcard = VCardFactory::instance()->mucVcard(_jid);
-        if (vcard.isNull() || vcard.photo().isNull()) {
-            return QPixmap();
-        }
-        data = vcard.photo();
-        AvatarCache::instance()->setIcon(AvatarCache::VCardType, _jid.full(), data);
-        icons = AvatarCache::instance()->icons(fullJid); // should return scaled copy
-    }
-
-    if (icons.avatar) {
-        data = icons.avatar->data();
-    }
-
-    // for mucs icons.avatar is always made of vcard and anything else is not supported. at least for now.
-    QImage img(QImage::fromData(data));
-
-    if (img.isNull()) {
-        return QPixmap();
-    }
-
-    QPixmap pm = QPixmap::fromImage(std::move(img));
-    pm         = ensureSquareAvatar(pm);
-
-    // Update iconset
-    PsiIcon icon;
-    icon.setImpix(pm);
-    d->iconset_.setIcon(QString("avatars/%1").arg(fullJid), icon); // FIXME do we ever release it?
-
-    return pm;
+    const auto jid   = account()->jid().withResource({});
+    const auto icons = AvatarCache::instance()->icons(jid.bare());
+    // Prefer published data over a local override or a scaled roster thumbnail.
+    if (icons.avatar && !icons.avatarFromVCard)
+        return icons.avatar->data();
+    const auto card = VCardFactory::instance()->vcard(jid);
+    return card ? QByteArray(card.photo()) : QByteArray();
 }
 
 void AvatarFactory::setSelfAvatar(const QString &fileName)
 {
-    if (!fileName.isEmpty()) {
-        QFile avatar_file(fileName);
-        if (!avatar_file.open(QIODevice::ReadOnly))
-            return;
-
-        QByteArray avatar_data  = scaleAvatar(avatar_file.readAll());
-        QImage     avatar_image = QImage::fromData(avatar_data);
-        if (!avatar_image.isNull()) {
-            // Publish data
-            QDomDocument *doc = account()->client()->doc();
-            QString hash = QString::fromLatin1(QCryptographicHash::hash(avatar_data, QCryptographicHash::Sha1).toHex());
-            QDomElement el = doc->createElementNS(PEP_AVATAR_DATA_NS, PEP_AVATAR_DATA_TN);
-            el.appendChild(doc->createTextNode(QString::fromLatin1(avatar_data.toBase64())));
-            d->selfAvatarData_ = avatar_data;
-            d->selfAvatarHash_ = hash;
-            account()->pepManager()->publish(PEP_AVATAR_DATA_NS, PubSubItem(hash, el));
-        }
-    } else {
-        account()->pepManager()->disable(PEP_AVATAR_METADATA_TN, PEP_AVATAR_METADATA_NS, "current");
+    const QImage image = fileName.isEmpty() ? QImage() : QImage(fileName);
+    if (!fileName.isEmpty() && image.isNull()) {
+        emit avatarPublishFailed(tr("Could not load the image."));
+        return;
     }
+    publishAvatar(image, EditSource::Menu);
+}
+
+Task *AvatarFactory::publishProfileAvatar(const QImage &image) { return publishAvatar(image, EditSource::Profile); }
+
+Task *AvatarFactory::publishAvatar(const QImage &image, EditSource source)
+{
+    auto *info = account()->serverInfoManager();
+    const auto targets = VCardPublication::targets(false, info->hasPEP(), info->accountFeatures().hasAvatarConversion());
+    const auto revision = ++d->publication;
+    if (!targets.pep && source == EditSource::Profile)
+        return nullptr;
+
+    QByteArray data;
+    QSize size;
+    if (!image.isNull()) {
+        QBuffer buffer(&data);
+        buffer.open(QIODevice::WriteOnly);
+        const auto maxSz = maxAvatarSize();
+        const auto scaled = image.scaled(image.size().boundedTo(QSize(maxSz, maxSz)), Qt::KeepAspectRatio,
+                                         Qt::SmoothTransformation);
+        if (!scaled.save(&buffer, "PNG", 0)) {
+            if (source == EditSource::Menu)
+                emit avatarPublishFailed(tr("Could not encode the image."));
+            return nullptr;
+        }
+        size = scaled.size();
+    }
+
+    auto current = [self = QPointer<AvatarFactory>(this), revision] {
+        return self && self->d->publication == revision;
+    };
+    auto reportError = [this, current](Task *task) {
+        connect(task, &Task::finished, this, [this, task, current] {
+            if (current() && !task->success())
+                emit avatarPublishFailed(task->statusString());
+        });
+    };
+    if (targets.legacy && source == EditSource::Menu)
+        reportError(VCardFactory::instance()->publishOwnPhoto(account(), data, current));
+    if (!targets.pep)
+        return nullptr;
+
+    PubSubOptions options;
+    if (!data.isEmpty())
+        options.insert(QStringLiteral("pubsub#access_model"), { QStringLiteral("open") });
+    auto *task = account()->client()->pubSubManager()->publishAvatar({ data, size, {} }, options, current);
+    const auto jid       = account()->jid().withResource({});
+    const bool converted = info->accountFeatures().hasAvatarConversion();
+    connect(task, &Task::finished, this, [task, data, current, jid, converted] {
+        if (!task->success() || !current())
+            return;
+        if (converted)
+            VCardFactory::instance()->setPhoto(jid, data, {});
+        AvatarCache::instance()->applyPublishedAvatar(jid, data);
+    });
+    if (source == EditSource::Menu)
+        reportError(task);
+    task->go(true);
+    return task;
 }
 
 void AvatarFactory::importManualAvatar(const Jid &j, const QString &fileName)
 {
-    QFile f(fileName);
-    if (!(f.open(QIODevice::ReadOnly)
-          && AvatarCache::instance()->setIcon(AvatarCache::CustomType, j.bare(), f.readAll()))) {
-        qWarning("Failed to set manual avatar");
-    }
-    d->iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(j.bare()));
-    emit avatarChanged(j);
+    AvatarCache::instance()->importManualAvatar(j, fileName);
 }
 
-void AvatarFactory::removeManualAvatar(const Jid &j)
-{
-    if (AvatarCache::instance()->removeIcon(AvatarCache::CustomType, j.bare()) == AvatarCache::UserUpdateRequired) {
-        d->iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(j.bare()));
-        emit avatarChanged(j);
-    }
-}
+void AvatarFactory::removeManualAvatar(const Jid &j) { AvatarCache::instance()->removeManualAvatar(j); }
 
 bool AvatarFactory::hasManualAvatar(const Jid &j)
 {
     return bool(AvatarCache::instance()->icons(j.bare()).customAvatar);
 }
 
-void AvatarFactory::resourceAvailable(const Jid &jid, const Resource &r)
+void AvatarFactory::forgetMucOccupant(const Jid &jid)
 {
-    statusUpdate(jid.withResource(QString()), r.status());
+    VCardFactory::instance()->forgetMucVCard(jid);
+    AvatarCache::instance()->forgetMucOccupant(jid);
 }
 
-void AvatarFactory::newMucItem(const Jid &fullJid, const Status &s) { statusUpdate(fullJid, s); }
-
-void AvatarFactory::statusUpdate(const Jid &jid, const XMPP::Status &status)
+bool AvatarFactory::requestMucAvatar(const Jid &jid, const QByteArray &hash, std::function<bool()> stillNeeded)
 {
-    // MAJOR ASSUMPTION: jid has resource - it's muc. Do we ever need resources for anything else?
-    bool isMuc = !jid.resource().isEmpty();
+    auto *cache = AvatarCache::instance();
+    if (hash.size() != 20 || !cache->hasObservedHash(jid, hash)
+        || cache->ensureVCardUpdated(jid, hash, MucUser) != AvatarCache::NoData)
+        return false;
+    VCardFactory::instance()->ensureVCardPhotoUpdated(d->pa_, jid, VCardFactory::MucUser, hash,
+        [jid, hash, stillNeeded = std::move(stillNeeded)] {
+            auto *cache = AvatarCache::instance();
+            return stillNeeded() && cache->hasObservedHash(jid, hash)
+                && cache->ensureVCardUpdated(jid, hash, MucUser) == AvatarCache::NoData;
+        });
+    return true;
+}
 
-    if (status.hasPhotoHash()) { // even if it's empty. user adretises something.
-        auto    hash = status.photoHash();
-        QString fullJid
-            = jid.full(); // it's not muc. so just bare jids. probably something like XEP-0316 may break this rule
-
-        if (hash.isEmpty()) { // photo removal
-            if (AvatarCache::instance()->removeIcon(AvatarCache::VCardType, fullJid)
-                == AvatarCache::UserUpdateRequired) {
-                d->iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(fullJid));
-                emit avatarChanged(jid);
-            }
-        } else {
-            auto result = AvatarCache::instance()->appendUser(hash, AvatarCache::VCardType, fullJid);
-            if (result == AvatarCache::UserUpdateRequired) {
-                d->iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(fullJid));
-                emit avatarChanged(jid);
-            } else if (result == AvatarCache::NoData) {
-                d->vcardReqQueue_.enqueue(std::tuple<Jid, QByteArray, bool> { jid, hash, isMuc });
-                if (!d->vcardReqTimer_.isActive()) {
-                    d->vcardReqTimer_.start();
-                }
+void AvatarFactory::statusUpdate(const Jid &jid, const XMPP::Status &status, Flags flags)
+{
+    if (flags & MucUser) {
+        if (!status.isAvailable()) {
+            forgetMucOccupant(jid);
+            return;
+        }
+        if (status.photoHash()) {
+            const auto hash = *status.photoHash();
+            auto *cache = AvatarCache::instance();
+            if (!cache->hasObservedHash(jid, hash)) {
+                forgetMucOccupant(jid);
+                cache->rememberHash(jid, hash);
+                cache->ensureVCardUpdated(jid, hash, flags);
             }
         }
+        // Presence only records metadata and binds existing bytes. Network
+        // demand is driven by the room's visible participants after joining.
+        return;
+    }
+    if (status.type() == Status::Offline) {
+        AvatarCache::instance()->removeHash(jid.withResource({}));
+    } else {
+        if (status.photoHash()) { // even if it's empty. user adretises something.
+            auto hash = *status.photoHash();
+            ensureVCardUpdated(jid, hash, flags);
+        }
+    }
+}
+
+void AvatarFactory::ensureVCardUpdated(const Jid &jid, const QByteArray &hash, Flags flags)
+{
+    auto xj = jid;
+    if (!(flags & MucUser)) {
+        xj = jid.withResource({});
+    }
+    auto result = AvatarCache::instance()->ensureVCardUpdated(xj, hash, flags);
+
+    if (result == AvatarCache::NoData) {
+        VCardFactory::instance()->ensureVCardPhotoUpdated(d->pa_, xj, flags2AvatarFlags(flags), hash);
+    } else {
+        AvatarCache::instance()->rememberHash(xj, hash);
     }
 }
 
 QString AvatarFactory::getCacheDir()
 {
-    QDir avatars(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation) + "/avatars");
-    if (!avatars.exists()) {
-        QDir home(ApplicationInfo::homeDir(ApplicationInfo::CacheLocation));
-        home.mkdir("avatars");
-    }
-    return avatars.path();
+    return ApplicationInfo::makeSubprofilePath(QStringLiteral("avatars"), ApplicationInfo::CacheLocation);
 }
 
 int AvatarFactory::maxAvatarSize() { return MAX_AVATAR_SIZE; }
@@ -900,122 +1528,5 @@ QPixmap AvatarFactory::roundedAvatar(const QPixmap &pix, int rad, int avSize)
 
     return avatar_icon;
 }
-
-void AvatarFactory::vcardUpdated(const Jid &j, bool isMuc)
-{
-    QByteArray  ba;
-    QString     fullJid;
-    XMPP::VCard vcard;
-    if (isMuc) {
-        vcard   = VCardFactory::instance()->mucVcard(j);
-        fullJid = j.full();
-    } else {
-        vcard   = VCardFactory::instance()->vcard(j);
-        fullJid = j.bare();
-    }
-    if (!vcard) {
-        return; // wtf??
-    }
-    ba = vcard.photo();
-    if (!ba.isEmpty()) {
-        if (AvatarCache::instance()->setIcon(AvatarCache::VCardType, fullJid, ba) == AvatarCache::UserUpdateRequired) {
-            d->iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(fullJid));
-            emit avatarChanged(j);
-        }
-    }
-}
-
-void AvatarFactory::itemPublished(const Jid &jid, const QString &n, const PubSubItem &item)
-{
-    AvatarCache *         cache   = AvatarCache::instance();
-    QString               jidFull = jid.full(); // it's always bare
-    AvatarCache::OpResult result  = AvatarCache::Changed;
-
-    if (n == PEP_AVATAR_DATA_NS) {
-        if (item.payload().tagName() == PEP_AVATAR_DATA_TN) {
-            auto hash = QByteArray::fromHex(item.id().toLatin1());
-            if (hash.size() < 20)
-                return; // doesn't look like sha1 hash. just ignore it
-            // try append user first. since data may be unexpected and we want to save some cpu cycles.
-            result = cache->appendUser(hash, AvatarCache::AvatarType, jidFull);
-            if (result == AvatarCache::NoData) {
-                QByteArray ba = QByteArray::fromBase64(item.payload().text().toLatin1());
-                if (!ba.isEmpty()) {
-                    result = cache->setIcon(AvatarCache::AvatarType, jidFull, ba, hash);
-                }
-            }
-        } else {
-            qWarning("avatars.cpp: Unexpected item payload");
-        }
-    } else if (n == PEP_AVATAR_METADATA_NS) {
-        auto       id        = item.id().toLatin1();
-        bool       isCurrent = id == "current";
-        QByteArray hash;
-        if (!isCurrent) {
-            hash = QByteArray::fromHex(id);
-            if (hash.size() < 20)
-                return; // doesn't look like sha1 hash. just ignore it
-        }
-
-        if (item.payload().tagName() == QLatin1String(PEP_AVATAR_METADATA_TN)
-            && item.payload().firstChildElement().isNull()) {
-            // user wants to stop publishing avatar
-            // previously we used "stop" element. now specs are changed
-            result = AvatarCache::instance()->removeIcon(AvatarCache::AvatarType, jidFull);
-        } else {
-            auto mimes = QImageReader::supportedMimeTypes();
-
-            for (QDomElement e = item.payload().firstChildElement(QLatin1String("info")); !e.isNull();
-                 e             = e.nextSiblingElement(QLatin1String("info"))) {
-                if (!mimes.contains(e.attribute(QLatin1String("type")).toLower().toLatin1())) {
-                    continue; // unsupported mime
-                }
-                if (!e.attribute(QLatin1String("url")).isEmpty()) {
-                    continue; // web avatars are not currently supported. TODO but their support is highly expected
-                }
-                if (e.attribute(QLatin1String("id")) != item.id()) {
-                    continue; // that's something totally unexpected
-                }
-                // found in-band png (by xep84 hash is for png) avatar. So we can make request
-                result = cache->appendUser(hash, AvatarCache::AvatarType, jidFull);
-                if (result == AvatarCache::NoData) {
-                    d->pa_->pepManager()->get(jid, PEP_AVATAR_DATA_NS, item.id());
-                    return;
-                }
-                break;
-            }
-        }
-    }
-
-    if (result == AvatarCache::UserUpdateRequired) {
-        d->iconset_.removeIcon(QString(QLatin1String("avatars/%1")).arg(jidFull));
-        emit avatarChanged(jid);
-    }
-}
-
-void AvatarFactory::publish_success(const QString &n, const PubSubItem &item)
-{
-    if (n == PEP_AVATAR_DATA_NS && item.id() == d->selfAvatarHash_) {
-        // Publish metadata
-        QDomDocument *doc          = account()->client()->doc();
-        QImage        avatar_image = QImage::fromData(d->selfAvatarData_);
-        QDomElement   meta_el      = doc->createElementNS(PEP_AVATAR_METADATA_NS, PEP_AVATAR_METADATA_TN);
-        QDomElement   info_el      = doc->createElement("info");
-        info_el.setAttribute("id", d->selfAvatarHash_);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
-        info_el.setAttribute("bytes", avatar_image.sizeInBytes());
-#else
-        info_el.setAttribute("bytes", avatar_image.byteCount());
-#endif
-        info_el.setAttribute("height", avatar_image.height());
-        info_el.setAttribute("width", avatar_image.width());
-        info_el.setAttribute("type", image2type(d->selfAvatarData_));
-        meta_el.appendChild(info_el);
-        account()->pepManager()->publish(PEP_AVATAR_METADATA_NS, PubSubItem(d->selfAvatarHash_, meta_el));
-        d->selfAvatarData_.clear(); // we don't need it anymore
-    }
-}
-
-//------------------------------------------------------------------------------
 
 #include "avatars.moc"

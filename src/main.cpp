@@ -19,12 +19,11 @@
 
 #include "main.h"
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include "CocoaUtilities/CocoaInitializer.h"
 #endif
 #include "activeprofiles.h"
 #include "applicationinfo.h"
-#include "chatdlg.h"
 #ifdef USE_CRASH
 #include "crash.h"
 #endif
@@ -34,6 +33,7 @@
 #include "psicon.h"
 #include "psiiconset.h"
 #include "psioptions.h"
+#include "qcaproviderpolicy.h"
 #include "translationmanager.h"
 
 #include <QBitmap>
@@ -47,16 +47,25 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QSettings>
-#include <QTextCodec>
 #include <QTime>
 #include <QTimer>
 #include <QTranslator>
 #include <QtCrypto>
 #include <stdlib.h>
 #ifdef Q_OS_WIN
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+#include "update/win/WinShellIdentity.h"
+#include <QSaveFile>
+#include <QEvent>
+#include <QWidget>
+#endif
 #include <qt_windows.h> // for RegDeleteKey
 #endif
 #include <time.h>
+
+#ifdef HAVE_X11
+extern "C" int XInitThreads(void);
+#endif
 
 #ifdef Q_OS_WIN
 #define URI_RESTART
@@ -71,6 +80,36 @@
 #endif
 
 using namespace XMPP;
+
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+namespace {
+// Native handle recreation (theme/window flags) must retain Shell identity.
+// No forced winId(), polling, or changes to transient tool/pop-up windows.
+class WindowsShellWindowIdentity final : public QObject
+{
+public:
+    explicit WindowsShellWindowIdentity(std::wstring launcher)
+        : launcher_(std::move(launcher)) {}
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::WinIdChange || event->type() == QEvent::Show) {
+            auto* widget = qobject_cast<QWidget*>(watched);
+            if (widget && widget->isWindow() && widget->internalWinId()
+                && (widget->windowType() == Qt::Window || widget->windowType() == Qt::Dialog)) {
+                const auto result = PsiUpdate::setWindowShellIdentity(
+                    reinterpret_cast<HWND>(widget->internalWinId()), launcher_);
+                if (FAILED(result))
+                    qWarning() << "Cannot set Windows Shell window identity:" << Qt::hex << result;
+            }
+        }
+        return false;
+    }
+private:
+    std::wstring launcher_;
+};
+} // namespace
+#endif
 
 /** \mainpage Psi API Documentation
  *
@@ -126,9 +165,16 @@ bool PsiMain::useActiveInstance()
                                                   cmdline.value("status-message"));
             raise = false;
         }
+        if (cmdline.contains("receive-next-event")) {
+            ActiveProfiles::instance()->recvNextEvent(cmdline.value("profile"));
+        }
 
         if (raise) {
             ActiveProfiles::instance()->raise(cmdline.value("profile"), true);
+        }
+
+        if (cmdline.contains("quit")) {
+            ActiveProfiles::instance()->quit(cmdline.value("profile"));
         }
 
         return true;
@@ -170,7 +216,7 @@ void PsiMain::useLocalInstance()
         QTimer::singleShot(0, this, SLOT(chooseProfile()));
     } else if (getProfilesList().count() == 1) {
         // Open the (only) profile
-        activeProfile = getProfilesList()[0];
+        activeProfile = getProfilesList().at(0);
         QTimer::singleShot(0, this, SLOT(sessionStart()));
     } else if (!getProfilesList().isEmpty()) {
         // Select a profile
@@ -196,65 +242,60 @@ void PsiMain::chooseProfile()
         pcon = nullptr;
     }
 
-    QString str = "";
-
-    // dirty, dirty, dirty hack
+    // The profile chooser also handles creating, renaming, and deleting profiles.
     PsiIconset::instance()->loadSystem();
 
-    while (1) {
-        QScopedPointer<ProfileOpenDlg> w(new ProfileOpenDlg(lastProfile,
-                                                            TranslationManager::instance()->availableTranslations(),
-                                                            TranslationManager::instance()->currentLanguage()));
-        w->ck_auto->setChecked(autoOpen);
-        int r = w->exec();
-        // lang change
-        if (r == 10) {
-            TranslationManager::instance()->loadTranslation(w->newLang);
-            lastLang = TranslationManager::instance()->currentLanguage();
-            continue;
-        } else {
-            bool again = false;
-            autoOpen   = w->ck_auto->isChecked();
-            if (r == QDialog::Accepted) {
-                str   = w->cb_profile->currentText();
-                again = !ActiveProfiles::instance()->setThisProfile(str);
-                if (again) {
-                    QMessageBox mb(
-                        QMessageBox::Question, CAP(tr("Profile already in use")),
-                        QString(
-                            tr("The \"%1\" profile is already in use.\nWould you like to activate that session now?"))
-                            .arg(str),
-                        QMessageBox::Cancel);
-                    QPushButton *activate = mb.addButton(tr("Activate"), QMessageBox::AcceptRole);
-                    mb.exec();
-                    if (mb.clickedButton() == activate) {
-                        lastProfile = str;
-                        saveSettings();
-                        ActiveProfiles::instance()->raise(str, true);
-                        quit();
-                        return;
-                    }
-                }
-            }
-            if (again) {
-                str = "";
-                continue;
-            }
-            break;
-        }
-    }
+    while (true) {
+        std::unique_ptr<ProfileOpenDlg> dialog(
+            new ProfileOpenDlg(lastProfile, TranslationManager::instance()->availableTranslations(),
+                               TranslationManager::instance()->currentLanguage()));
+        dialog->ck_auto->setChecked(autoOpen);
 
-    if (str.isEmpty()) {
-        quit();
+        const int result = dialog->exec();
+        // Filesystem changes take effect even when the chooser is closed.
+        if (lastProfile != dialog->preferredProfile()) {
+            lastProfile = dialog->preferredProfile();
+            saveSettings();
+        }
+        if (result != QDialog::Accepted) {
+            emit quit();
+            return;
+        }
+
+        const QString profile = dialog->selectedProfile();
+        if (profile.isEmpty())
+            continue;
+
+        if (!ActiveProfiles::instance()->setThisProfile(profile)) {
+            QMessageBox mb(
+                QMessageBox::Question, CAP(tr("Profile already in use")),
+                tr("The \"%1\" profile is already in use.\nWould you like to activate that session now?").arg(profile),
+                QMessageBox::Cancel);
+            QPushButton *activate = mb.addButton(tr("Activate"), QMessageBox::AcceptRole);
+            mb.exec();
+            if (mb.clickedButton() == activate) {
+                lastProfile = profile;
+                autoOpen    = dialog->ck_auto->isChecked();
+                saveSettings();
+                ActiveProfiles::instance()->raise(profile, true);
+                emit quit();
+                return;
+            }
+            continue;
+        }
+
+        autoOpen               = dialog->ck_auto->isChecked();
+        const QString language = dialog->selectedLanguage();
+        if (!language.isEmpty() && language != TranslationManager::instance()->currentLanguage()) {
+            TranslationManager::instance()->loadTranslation(language);
+            lastLang = TranslationManager::instance()->currentLanguage();
+        }
+
+        lastProfile = activeProfile = profile;
+        saveSettings();
+        sessionStart();
         return;
     }
-
-    // only set lastProfile if the user opened it
-    lastProfile = str;
-    saveSettings();
-
-    activeProfile = str;
-    sessionStart();
 }
 
 void PsiMain::sessionStart()
@@ -264,7 +305,7 @@ void PsiMain::sessionStart()
             QMessageBox::critical(nullptr, tr("Error"),
                                   tr("Cannot open this profile - it is already running, but not responding"));
         }
-        quit();
+        emit quit();
         return;
     }
 
@@ -275,17 +316,17 @@ void PsiMain::sessionStart()
     if (!pcon->init()) {
         delete pcon;
         pcon = nullptr;
-        quit();
+        emit quit();
         return;
     }
     connect(pcon, SIGNAL(quit(int)), SLOT(sessionQuit(int)));
 
     if (cmdline.contains("uri")) {
-        ActiveProfiles::instance()->openUriRequested(cmdline.value("uri"));
+        emit ActiveProfiles::instance() -> openUriRequested(cmdline.value("uri"));
         cmdline.remove("uri");
     }
     if (cmdline.contains("status") || cmdline.contains("status-message")) {
-        ActiveProfiles::instance()->setStatusRequested(cmdline.value("status"), cmdline.value("status-message"));
+        emit ActiveProfiles::instance() -> setStatusRequested(cmdline.value("status"), cmdline.value("status-message"));
         cmdline.remove("status");
         cmdline.remove("status-message");
     }
@@ -306,10 +347,11 @@ void PsiMain::bail()
         pcon->gracefulDeinit([this]() {
             pcon->deleteLater();
             pcon = nullptr;
-            quit();
+            qDebug("graceful deinit finished");
+            emit quit();
         });
     } else {
-        quit();
+        emit quit();
     }
 }
 
@@ -335,7 +377,7 @@ static QByteArray encodeUri(const QByteArray &in)
             out += in[n];
         } else {
             char hex[5];
-            qsnprintf(hex, 5, "\\x%02x", c);
+            std::snprintf(hex, sizeof(hex), "\\x%02x", static_cast<unsigned char>(c));
             out += QByteArray::fromRawData(hex, 4);
         }
     }
@@ -426,12 +468,8 @@ QStringList getQtPluginPathEnvVar()
 #else
         QLatin1Char pathSep(':');
 #endif
-#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
         QStringList paths = QString::fromLatin1(val).split(pathSep, Qt::SkipEmptyParts);
-#else
-        QStringList paths = QString::fromLatin1(val).split(pathSep, QString::SkipEmptyParts);
-#endif
-        for (const QString &path : paths) {
+        for (const QString &path : std::as_const(paths)) {
             QString canonicalPath = QDir(path).canonicalPath();
             if (!canonicalPath.isEmpty() && !out.contains(canonicalPath))
                 out += canonicalPath;
@@ -443,12 +481,6 @@ QStringList getQtPluginPathEnvVar()
 
 PSI_EXPORT_FUNC int main(int argc, char *argv[])
 {
-    // Disable Input Method Editor to fix bug with
-    //   third-party keyboard layout switching tools
-#if defined(Q_OS_WIN) && defined(WEBENGINE)
-    ImmDisableIME(-1);
-#endif
-
     // If Psi runs as uri handler the commandline might contain
     // almost arbitary network supplied data after the "--uri" argument.
     // To prevent any potentially dangerous options in Psi or
@@ -458,10 +490,19 @@ PSI_EXPORT_FUNC int main(int argc, char *argv[])
     // version.
     // see http://www.mozilla.org/security/announce/2007/mfsa2007-23.html
     // for how this problem affected firefox on windows.
-#if defined(Q_OS_WIN)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     const QString appPath = QFileInfo(QString::fromLocal8Bit(argv[0])).absoluteDir().absolutePath();
 #endif
 
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    const auto install = PsiUpdate::versionedInstall();
+    if (const int redirected = PsiUpdate::redirectStaleVersion(install); redirected >= 0)
+        return redirected;
+    if (!install.root.empty())
+        SetCurrentProcessExplicitAppUserModelID(PsiUpdate::AppUserModelId);
+    const QString probe = qEnvironmentVariable("PSI_UPDATE_PROBE_FILE");
+    qunsetenv("PSI_UPDATE_PROBE_FILE");
+#endif
     PsiCli cli;
 
     QHash<QByteArray, QByteArray> cmdline = cli.parse(argc, argv, QList<QByteArray>() << "uri", &argc);
@@ -476,21 +517,32 @@ PSI_EXPORT_FUNC int main(int argc, char *argv[])
 #endif
     }
 
-#if (defined(Q_OS_MAC) || defined(Q_OS_WIN)) && !defined(ALLOW_QT_PLUGINS_DIR)
+#if (defined(Q_OS_MACOS) || defined(Q_OS_WIN)) && !defined(ALLOW_QT_PLUGINS_DIR)
     // remove qt's own plugin path on these platforms, to enable safe
     //   distribution
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QString defaultPluginPath = QLibraryInfo::location(QLibraryInfo::PluginsPath);
+#else
+    QString defaultPluginPath = QLibraryInfo::path(QLibraryInfo::PluginsPath);
+#endif
+#ifdef Q_OS_MACOS
+    // macdeployqt's qt.conf points to the bundle's own PlugIns directory.
+    const auto bundledPluginPath = QDir(appPath + QStringLiteral("/../PlugIns")).absolutePath();
+    if (QDir(bundledPluginPath).exists()) {
+        if (QDir(defaultPluginPath).absolutePath() != bundledPluginPath
+            && !getQtPluginPathEnvVar().contains(defaultPluginPath))
+            QCoreApplication::removeLibraryPath(defaultPluginPath);
+        QCoreApplication::addLibraryPath(bundledPluginPath);
+    }
+#else
     if (!getQtPluginPathEnvVar().contains(defaultPluginPath))
         QCoreApplication::removeLibraryPath(defaultPluginPath);
 #endif
+#endif
 
-    // NOTE: Qt 4.5 compatibility note: please don't move this call.
-    //   instead, upgrade to QCA 2.0.2, which fixes the bug in the right
-    //   place.
     QCA::Initializer init;
-    // END NOTE
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     CocoaInitializer cocoaInitializer;
 #endif
 
@@ -501,17 +553,31 @@ PSI_EXPORT_FUNC int main(int argc, char *argv[])
 #ifdef Q_OS_WIN
     QCoreApplication::addLibraryPath(appPath);
 #endif
+
+#ifdef HAVE_X11
+    // GStreamer desktop capture uses Xlib from a worker thread. This must run
+    // before Qt opens its X connection, rather than when sharing first starts.
+    XInitThreads();
+#endif
     PsiApplication app(argc, argv);
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    WindowsShellWindowIdentity shellIdentity(PsiUpdate::join(install.root, L"PsiLauncher.exe"));
+    if (!install.root.empty())
+        app.installEventFilter(&shellIdentity);
+#endif
     QApplication::setApplicationName(ApplicationInfo::name());
     QApplication::setApplicationVersion(ApplicationInfo::version());
     QApplication::addLibraryPath(ApplicationInfo::resourcesDir());
+#ifdef Q_OS_WIN
+    QApplication::addLibraryPath(QCoreApplication::applicationDirPath() + QStringLiteral("/qtplugins"));
+#endif
     QApplication::addLibraryPath(ApplicationInfo::homeDir(ApplicationInfo::DataLocation));
     QApplication::setQuitOnLastWindowClosed(false);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QCoreApplication::setAttribute(Qt::AA_DisableWindowContextHelpButton, true);
 #endif
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     QDir dir(QApplication::applicationDirPath());
     dir.cdUp();
     dir.cd("Plugins");
@@ -521,7 +587,8 @@ PSI_EXPORT_FUNC int main(int argc, char *argv[])
     // Initialize QCA
     QCA::setProperty("pgp-always-trust", true);
     QCA::KeyStoreManager keystoremgr;
-    QCA::KeyStoreManager::start("qca-ossl");
+    if (!PsiCrypto::preferNativeProvider())
+        QCA::KeyStoreManager::start("qca-ossl");
 #ifndef BUNDLED_QCA
     // non-bundled has a bug which causes hard-lock w/o gnupg
     QCA::KeyStoreManager::start("qca-gnupg");
@@ -537,6 +604,13 @@ PSI_EXPORT_FUNC int main(int argc, char *argv[])
 
     if (useCrash)
         Crash::registerSigsegvHandler(argv[0]);
+#endif
+
+#ifdef PSI_AVATAR_CACHE_BENCHMARK
+    if (qEnvironmentVariableIsSet("PSI_AVATAR_CACHE_BENCHMARK")) {
+        extern int runAvatarCacheLookupBenchmark();
+        return runAvatarCacheLookupBenchmark();
+    }
 #endif
 
     // seed the random number generator
@@ -581,8 +655,25 @@ PSI_EXPORT_FUNC int main(int argc, char *argv[])
     // if(!QCA::isSupported(QCA::CAP_SHA1))
     //    QCA::insertProvider(XMPP::createProviderHash());
 
-    QObject::connect(psi, SIGNAL(quit()), &app, SLOT(quit()));
+    QObject::connect(psi, &PsiMain::quit, &app, &PsiApplication::quit, Qt::QueuedConnection);
     psi->useLocalInstance();
+#ifdef PSI_WINDOWS_AUTO_UPDATE
+    if (!install.root.empty() && !probe.isEmpty()) {
+        const QDir staging(QString::fromStdWString(PsiUpdate::join(install.root, L"staging")));
+        const QFileInfo marker(probe);
+        if (QDir(marker.absolutePath()) == staging
+            && marker.fileName().startsWith(QStringLiteral("startup-"))
+            && marker.fileName().endsWith(QStringLiteral(".ok"))) {
+            QTimer::singleShot(60000, &app, [probe] {
+                QSaveFile file(probe);
+                if (file.open(QIODevice::WriteOnly)) {
+                    file.write("healthy\n");
+                    file.commit();
+                }
+            });
+        }
+    }
+#endif
     int returnValue = QCoreApplication::exec();
     delete psi;
 
@@ -591,10 +682,14 @@ PSI_EXPORT_FUNC int main(int argc, char *argv[])
 
 #ifdef QCA_STATIC
 #include <QtPlugin>
+#ifdef Q_OS_WIN
+Q_IMPORT_PLUGIN(qca_wincrypto)
+#else
 Q_IMPORT_PLUGIN(qca_ossl)
 #endif
+#endif
 
-//#if defined(Q_OS_WIN) && defined(QT_STATICPLUGIN)
-//    Q_IMPORT_PLUGIN(qjpeg)
-//    Q_IMPORT_PLUGIN(qgif)
-//#endif
+// #if defined(Q_OS_WIN) && defined(QT_STATICPLUGIN)
+//     Q_IMPORT_PLUGIN(qjpeg)
+//     Q_IMPORT_PLUGIN(qgif)
+// #endif

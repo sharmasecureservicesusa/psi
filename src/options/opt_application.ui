@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>359</width>
-    <height>416</height>
+    <width>336</width>
+    <height>447</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -55,7 +55,21 @@
       <item>
        <widget class="QCheckBox" name="ck_dockDCstyle">
         <property name="text">
-         <string>Use &quot;double-click&quot; style (like ICQ)</string>
+         <string>Use &quot;double-click&quot; style</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="ck_dockOpenEvent">
+        <property name="text">
+         <string>Open the next pending event on a single click</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="ck_dockDetails">
+        <property name="text">
+         <string>Show account and event details in tray tooltip</string>
         </property>
        </widget>
       </item>
@@ -83,6 +97,13 @@
      </property>
      <property name="checked">
       <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QCheckBox" name="ck_autoDownload">
+     <property name="text">
+      <string>Download updates automatically</string>
      </property>
     </widget>
    </item>
@@ -142,17 +163,14 @@
       </widget>
      </item>
      <item>
-      <spacer>
+      <spacer name="spacer_3">
        <property name="orientation">
         <enum>Qt::Horizontal</enum>
        </property>
-       <property name="sizeType">
-        <enum>QSizePolicy::Expanding</enum>
-       </property>
        <property name="sizeHint" stdset="0">
         <size>
-         <width>20</width>
-         <height>20</height>
+         <width>0</width>
+         <height>0</height>
         </size>
        </property>
       </spacer>
@@ -209,14 +227,14 @@
       <widget class="QComboBox" name="cb_lang"/>
      </item>
      <item>
-      <spacer name="horizontalSpacer">
+      <spacer name="spacer">
        <property name="orientation">
         <enum>Qt::Horizontal</enum>
        </property>
        <property name="sizeHint" stdset="0">
         <size>
-         <width>40</width>
-         <height>20</height>
+         <width>0</width>
+         <height>0</height>
         </size>
        </property>
       </spacer>
@@ -224,14 +242,47 @@
     </layout>
    </item>
    <item>
-    <spacer>
+    <widget class="QGroupBox" name="gb_clientInfo">
+     <property name="title">
+      <string>Publish client information (applies on reconnect)</string>
+     </property>
+     <layout class="QVBoxLayout" name="clientInfoLayout">
+      <item>
+       <widget class="QCheckBox" name="ck_shareVersion">
+        <property name="text">
+         <string>Client version</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="ck_shareOS">
+        <property name="text">
+         <string>Operating system name and version</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="lb_resourcePrivacy">
+        <property name="text">
+         <string>To hide your computer name, also set Resource to Manual in each account and choose a neutral name.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <spacer name="spacer_2">
      <property name="orientation">
       <enum>Qt::Vertical</enum>
      </property>
      <property name="sizeHint" stdset="0">
       <size>
-       <width>20</width>
-       <height>40</height>
+       <width>0</width>
+       <height>0</height>
       </size>
      </property>
     </spacer>
@@ -242,6 +293,8 @@
  <tabstops>
   <tabstop>ck_docklet</tabstop>
   <tabstop>ck_dockDCstyle</tabstop>
+  <tabstop>ck_dockOpenEvent</tabstop>
+  <tabstop>ck_dockDetails</tabstop>
   <tabstop>ck_dockHideMW</tabstop>
   <tabstop>ck_dockToolMW</tabstop>
   <tabstop>le_dtPort</tabstop>

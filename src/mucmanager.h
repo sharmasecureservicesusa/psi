@@ -20,16 +20,22 @@
 #ifndef MUCMANAGER_H
 #define MUCMANAGER_H
 
-#include "xmpp_jid.h"
-#include "xmpp_muc.h"
+#include "iris/xmpp_jid.h"
+#include "iris/xmpp_muc.h"
 
+#include <QHash>
+#include <QMetaObject>
 #include <QObject>
+#include <QPointer>
+#include <QString>
+#include <functional>
 
-class PsiAccount;
+class MUCItemsTask;
 class QString;
 
 namespace XMPP {
 class Client;
+class Task;
 class XData;
 }
 using namespace XMPP;
@@ -56,7 +62,8 @@ public:
         SetAffiliation
     };
 
-    MUCManager(PsiAccount *account, const Jid &);
+    MUCManager(XMPP::Client *client, const Jid &);
+    ~MUCManager() override;
 
     const Jid &room() const;
 
@@ -65,9 +72,19 @@ public:
     void          setDefaultConfiguration();
     void          setItems(const QList<MUCItem> &);
     void          getItemsByAffiliation(MUCItem::Affiliation);
+    // Take a complete non-anonymous MUC membership snapshot.
+    // Query member, admin and owner affiliations (including offline users),
+    // deduplicate real bare JIDs, and fail closed if any query is incomplete.
+    // Completion is cancelled when receiver is destroyed.
+    using MembersCallback = std::function<void(bool, const QList<Jid> &, const QString &)>;
+    void requestMemberJids(QObject *receiver, MembersCallback completion);
+    // Lazy and opt-in: ordinary MUCs retain the original affiliation IQ path.
+    // Enabling does not fetch anything; requests begin on the first encrypted send.
+    void setMemberDiscoveryEnabled(bool enabled);
+    // Invalidate observed membership state and any pending recipient queries.
+    void invalidateMemberCache();
     void          destroy(const QString &reason = QString(), const Jid &venue = Jid());
     XMPP::Client *client() const;
-    PsiAccount *  account() const;
 
     // Basic operations
     void kick(const QString &, const QString & = QString());
@@ -104,6 +121,7 @@ public:
     static bool    canSetAffiliation(const XMPP::MUCItem &, const XMPP::MUCItem &, XMPP::MUCItem::Affiliation);
 
 signals:
+    void memberSnapshotInvalidated();
     void getConfiguration_success(const XData &);
     void getConfiguration_error(int, const QString &);
     void setConfiguration_success();
@@ -127,8 +145,28 @@ protected slots:
     void setItems_finished();
 
 private:
-    PsiAccount *account_;
-    Jid         room_;
+    struct MemberRequest {
+        QPointer<QObject> receiver;
+        MembersCallback completion;
+    };
+    void memberAffiliationFinished();
+    void cancelMemberQueries(bool keepUi = true);
+    void completeMemberRequests(const QString &error = {}, bool invalidate = false);
+
+    XMPP::Client *client_;
+    Jid room_;
+
+    // All of these are cold until a method requiring member discovery is selected.
+    bool membershipDiscoveryEnabled_ = false;
+    quint64 membershipRevision_ = 0;
+    QHash<int, QPointer<MUCItemsTask>> membershipInFlight_;
+    QHash<QString, int> pendingAffiliations_;
+    QHash<QString, int> membershipAffiliations_;
+    QList<MemberRequest> membershipRequests_;
+    QMetaObject::Connection membershipJoinedConnection_;
+    QMetaObject::Connection membershipLeftConnection_;
+    QMetaObject::Connection membershipDisconnectedConnection_;
+    QMetaObject::Connection membershipPresenceConnection_;
 };
 
 #endif // MUCMANAGER_H

@@ -20,8 +20,8 @@
 #pragma once
 
 #include "contactlistitemmenu.h"
+#include "iris/xmpp_vcard.h"
 #include "psicontactlist.h"
-#include "xmpp_vcard.h"
 
 #include <QObject>
 
@@ -29,6 +29,11 @@ class PsiAccount;
 class PsiIcon;
 class UserListItem;
 class UserResourceList;
+
+namespace XMPP {
+class EncryptedSession;
+class EncryptionManager;
+}
 
 class PsiContact : public QObject {
     Q_OBJECT
@@ -44,10 +49,15 @@ public:
     PsiContact(const UserListItem &u, PsiAccount *account, bool isSelf = false);
     ~PsiContact();
 
-    PsiAccount *            account() const;
-    const UserListItem &    userListItem() const;
+    PsiAccount             *account() const;
+    const UserListItem     &userListItem() const;
     const UserResourceList &userResourceList() const;
     void                    update(const UserListItem &u);
+    XMPP::EncryptedSession *encryptionSession(const QString &methodId, const XMPP::Jid &peer,
+                                              XMPP::EncryptionManager *registry);
+    void                    closeEncryptionSessionsForResource(const QString &resource);
+    bool                    hasActiveEncryptionOperations() const;
+    void                    closeEncryptionSessions();
 
     bool isBlocked() const;
     bool isSelf() const;
@@ -80,7 +90,7 @@ public:
     bool isFake() const;
 
     // reimplemented
-    const QString &      name() const;
+    const QString       &name() const;
     QString              comparisonName() const;
     void                 setName(const QString &name);
     ContactListItemMenu *contextMenu(ContactListModel *model);
@@ -97,8 +107,6 @@ public:
     QString          toolTip() const;
     QIcon            picture() const;
     QIcon            alertPicture() const;
-
-    void rereadVCard();
 
     bool        groupOperationPermitted(const QString &oldGroupName, const QString &newGroupName) const;
     QStringList groups() const;
@@ -144,7 +152,6 @@ public slots:
 
 private slots:
     void avatarChanged(const Jid &);
-    void vcardChanged(const Jid &);
 
     void blockContactConfirmation(const QString &id, bool confirmed);
     void blockContactConfirmationHelper(bool block);

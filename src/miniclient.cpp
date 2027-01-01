@@ -19,16 +19,15 @@
 
 #include "miniclient.h"
 
-#include "Certificates/CertificateErrorDialog.h"
 #include "Certificates/CertificateHelpers.h"
 #include "applicationinfo.h"
 #include "bobfilecache.h"
+#include "iris/xmpp.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_clientstream.h"
+#include "iris/xmpp_tasks.h"
 #include "proxy.h"
 #include "psiaccount.h"
-#include "xmpp.h"
-#include "xmpp_client.h"
-#include "xmpp_clientstream.h"
-#include "xmpp_tasks.h"
 
 #include <QMessageBox>
 #include <QUrl>
@@ -40,7 +39,7 @@ using namespace XMPP;
 MiniClient::MiniClient(QObject *parent) : QObject(parent)
 {
     _client = new Client;
-    _client->bobManager()->setCache(BoBFileCache::instance());
+    _client->bobManager()->setCache(new BoBFileCache(QString(), this));
     conn             = nullptr;
     tls              = nullptr;
     tlsHandler       = nullptr;
@@ -69,8 +68,8 @@ void MiniClient::reset()
     conn = nullptr;
 }
 
-void MiniClient::connectToServer(const Jid &jid, bool legacy_ssl_probe, bool legacy_ssl, bool forcessl,
-                                 const QString &_host, int _port, QString proxy, QString *_pass)
+void MiniClient::connectToServer(const Jid &jid, bool direct_tls, bool forcessl, const QString &_host, int _port,
+                                 QString proxy, QString *_pass, bool remoteSrvLookup)
 {
     j = jid;
 
@@ -85,6 +84,7 @@ void MiniClient::connectToServer(const Jid &jid, bool legacy_ssl_probe, bool leg
     }
 
     AdvancedConnector::Proxy p;
+    QUrl                     remoteDns;
     if (!proxy.isEmpty()) {
         const ProxyItem &pi = ProxyManager::instance()->getItem(proxy);
         if (pi.type == "http") // HTTP Connect
@@ -110,6 +110,9 @@ void MiniClient::connectToServer(const Jid &jid, bool legacy_ssl_probe, bool leg
         if (pi.settings.useAuth) {
             p.setUserPass(pi.settings.user, pi.settings.pass);
         }
+
+        if (remoteSrvLookup)
+            remoteDns = pi.settings.dnsServer();
     }
 
     conn = new AdvancedConnector;
@@ -122,11 +125,10 @@ void MiniClient::connectToServer(const Jid &jid, bool legacy_ssl_probe, bool leg
     }
 
     conn->setProxy(p);
+    conn->setRemoteDns(remoteDns);
     if (useHost) {
         conn->setOptHostPort(host, quint16(port));
-        conn->setOptSSL(legacy_ssl);
-    } else {
-        conn->setOptProbe(legacy_ssl_probe);
+        conn->setOptSSL(direct_tls);
     }
 
     stream = new ClientStream(conn, tlsHandler);
@@ -166,7 +168,7 @@ void MiniClient::tls_handshaken()
         tlsHandler->continueAfterHandshake();
     } else {
         close();
-        error();
+        emit error();
     }
 }
 
@@ -194,7 +196,7 @@ void MiniClient::cs_authenticated()
         connect(j, SIGNAL(finished()), SLOT(sessionStart_finished()));
         j->go(true);
     } else {
-        handshaken();
+        emit handshaken();
     }
 }
 
@@ -202,7 +204,7 @@ void MiniClient::sessionStart_finished()
 {
     JT_Session *j = static_cast<JT_Session *>(sender());
     if (j->success()) {
-        handshaken();
+        emit handshaken();
     } else {
         cs_error(-1);
     }
@@ -244,5 +246,5 @@ void MiniClient::cs_error(int err)
     if (needAlert)
         QMessageBox::critical(nullptr, tr("Server Error"),
                               tr("There was an error communicating with the XMPP server.\nDetails: %1").arg(str));
-    error();
+    emit error();
 }

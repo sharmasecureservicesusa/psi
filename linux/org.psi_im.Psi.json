@@ -94,13 +94,13 @@
             ]
         },
 {
-            "name": "libsignal-protocol-c",
+            "name": "libomemo-c",
             "buildsystem": "cmake",
             "config-opts": ["-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=0", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_PREFIX=/app"],
              "sources": [
                 {
                     "type": "git",
-                    "url": "https://github.com/signalapp/libsignal-protocol-c.git"
+                    "url": "https://github.com/dino/libomemo-c.git"
                 }
              ]
         },
@@ -109,12 +109,6 @@
             "buildsystem": "cmake",
             "builddir": true,
             "config-opts": ["-DENABLE_PLUGINS=ON", "-DPLUGINS_PATH=lib/psi/plugins"],
-            "post-install": [
-                "for icon_size in 16 32 48 64 128; do
-                     install -dm755 /app/share/icons/hicolor/${icon_size}x${icon_size}/apps
-                     install -m644 /app/share/psi/iconsets/system/default/logo_${icon_size}.png /app/share/icons/hicolor/${icon_size}x${icon_size}/apps/psi.png
-                 done"
-            ],
             "sources": [
                 {
                     "type": "archive",

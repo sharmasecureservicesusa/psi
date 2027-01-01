@@ -19,11 +19,11 @@
 
 #include "resourcemenu.h"
 
+#include "iris/xmpp_status.h"
 #include "psiaccount.h"
 #include "psicontact.h"
 #include "psiiconset.h"
 #include "userlist.h"
-#include "xmpp_status.h"
 
 /**
  * \class ResourceMenu
@@ -61,7 +61,7 @@ void ResourceMenu::addResource(int status, QString name)
     QAction *action = new QAction(PsiIconset::instance()->status(status).icon(), rname, this);
     addAction(action);
     action->setProperty("resource", QVariant(name));
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
     action->setIconVisibleInMenu(true);
 #endif
     connect(action, SIGNAL(triggered()), SLOT(actionActivated()));
@@ -91,9 +91,10 @@ void ResourceMenu::contactUpdated()
         for (const UserResource &resource : contact_->userResourceList())
             addResource(resource);
     } else {
-        for (const QString &resourceName : contact_->account()->hiddenChats(contact_->jid())) {
+        const auto &names = contact_->account()->hiddenChats(contact_->jid());
+        for (const QString &resourceName : names) {
             XMPP::Status::Type              status;
-            const UserResourceList &        rl  = contact_->userResourceList();
+            const UserResourceList         &rl  = contact_->userResourceList();
             UserResourceList::ConstIterator uit = rl.find(resourceName);
             if (uit != rl.end() || (uit = rl.priority()) != rl.end())
                 status = makeSTATUS((*uit).status());

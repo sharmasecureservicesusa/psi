@@ -27,7 +27,7 @@ class BossKey : public QObject {
     Q_OBJECT
 public:
     BossKey(QObject *p = nullptr);
-    ~BossKey() {};
+    ~BossKey() { };
 
 public slots:
     void shortCutActivated();
@@ -40,6 +40,6 @@ private:
     bool                     isHidden_;
     QList<QPointer<QWidget>> hiddenWidgets_;
     QVariantHash             tmpOptions_;
-    PsiOptions *             psiOptions;
-    MainWin *                win_;
+    PsiOptions              *psiOptions;
+    MainWin                 *win_;
 };

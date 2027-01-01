@@ -19,12 +19,16 @@
 
 #include "avatars.h"
 #include "avcall/avcall.h"
+#include "avcall/mediadevicewatcher.h"
 #include "bookmarkmanager.h"
 #include "contactlistmodel.h"
+#include "contactsettings.h"
+#include <QActionGroup>
 #include "groupchatdlg.h"
 #include "iconaction.h"
 #include "iconset.h"
 #include "invitetogroupchatmenu.h"
+#include "iris/xmpp_tasks.h"
 #include "pluginmanager.h"
 #include "psiaccount.h"
 #include "psicon.h"
@@ -34,10 +38,10 @@
 #include "psiprivacymanager.h"
 #include "shortcutmanager.h"
 #include "userlist.h"
-#include "xmpp_tasks.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCursor>
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -83,6 +87,18 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
     connect(receiveIncomingEventAction_, SIGNAL(triggered()), SLOT(receiveIncomingEvent()));
     receiveIncomingEventAction_->setShortcuts(ShortcutManager::instance()->shortcuts("contactlist.event"));
 
+    clearEventsAction_ = new QAction(tr("Clear Pending Events…"), this);
+    connect(clearEventsAction_, &QAction::triggered, this, [this]() {
+        if (!contact_)
+            return;
+        QPointer<PsiAccount> account = contact_->account();
+        const auto jid = contact_->jid();
+        const auto question = tr("Clear all pending events for %1?").arg(jid.full().toHtmlEscaped());
+        if (QMessageBox::question(nullptr, tr("Clear Pending Events"), question, QMessageBox::Yes | QMessageBox::No,
+                                  QMessageBox::No) == QMessageBox::Yes && account)
+            account->clearContactEvents(jid);
+    });
+
     sendMessageAction_ = new IconAction(tr("Send &Message"), this, "psi/sendMessage");
     connect(sendMessageAction_, SIGNAL(triggered()), SLOT(sendMessage()));
     sendMessageAction_->setShortcuts(ShortcutManager::instance()->shortcuts("contactlist.message"));
@@ -91,10 +107,6 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
     connect(openChatAction_, SIGNAL(triggered()), SLOT(openChat()));
     openChatAction_->setShortcuts(ShortcutManager::instance()->shortcuts("contactlist.chat"));
 
-#ifdef WHITEBOARDING
-    openWhiteboardAction_ = new IconAction(tr("Open a &Whiteboard"), this, "psi/whiteboard");
-    connect(openWhiteboardAction_, SIGNAL(triggered()), SLOT(openWhiteboard()));
-#endif
     voiceCallAction_ = new IconAction(tr("Voice Call"), this, "psi/avcall");
     connect(voiceCallAction_, SIGNAL(triggered()), SLOT(voiceCall()));
 
@@ -143,15 +155,14 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
     connect(sendMessageToMenu_, SIGNAL(resourceActivated(PsiContact *, const XMPP::Jid &)),
             SLOT(sendMessageTo(PsiContact *, const XMPP::Jid &)));
 
+    voiceCallToMenu_ = new ResourceMenu(tr("Call &To"), contact_, menu_);
+    connect(voiceCallToMenu_, SIGNAL(resourceActivated(PsiContact *, const XMPP::Jid &)),
+            SLOT(voiceCallTo(PsiContact *, const XMPP::Jid &)));
+
     openChatToMenu_ = new ResourceMenu(tr("Open Chat &To"), contact_, menu_);
     connect(openChatToMenu_, SIGNAL(resourceActivated(PsiContact *, const XMPP::Jid &)),
             SLOT(openChatTo(PsiContact *, const XMPP::Jid &)));
 
-#ifdef WHITEBOARDING
-    openWhiteboardToMenu_ = new ResourceMenu(tr("Open a White&board To"), contact_, menu_);
-    connect(openWhiteboardToMenu_, SIGNAL(resourceActivated(PsiContact *, const XMPP::Jid &)),
-            SLOT(openWhiteboardTo(PsiContact *, const XMPP::Jid &)));
-#endif
     executeCommandMenu_ = new ResourceMenu(tr("E&xecute Command"), contact_, menu_);
     connect(executeCommandMenu_, SIGNAL(resourceActivated(PsiContact *, const XMPP::Jid &)),
             SLOT(executeCommand(PsiContact *, const XMPP::Jid &)));
@@ -185,11 +196,20 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
     _copyMucJid = new IconAction(tr("Copy Groupchat JID"), "", tr("Copy Groupchat JID"), 0, this);
     connect(_copyMucJid, SIGNAL(triggered(bool)), SLOT(copyJid()));
 
-    mucAddToBookmarks = new IconAction(tr("Add To Bookmarks"), this, "psi/bookmark_add");
-    QObject::connect(mucAddToBookmarks, &QAction::triggered, this, [=](bool) {
-        GCMainDlg *gc = contact_->account()->findDialog<GCMainDlg *>(contact_->jid());
-        if (gc)
-            gc->doBookmark();
+    mucBookmarkAction_ = new QAction(this);
+    connect(mucBookmarkAction_, &QAction::triggered, this, [this] {
+        if (contact_) {
+            if (auto *gc = contact_->account()->findDialog<GCMainDlg *>(contact_->jid()))
+                gc->doBookmarkAt(QCursor::pos());
+        }
+    });
+
+    auto *showLog = new IconAction(tr("Show XMPP Log"), this, "psi/xml");
+    connect(showLog, &QAction::triggered, this, [this] {
+        if (!contact_ || !contact_->account())
+            return;
+        const auto address = contact_->jid();
+        contact_->account()->showXmlConsole(contact_->isPrivate() ? address.full() : address.bare());
     });
 
     if (!contact_->isConference()) {
@@ -199,6 +219,7 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
         _separator1 = menu_->addSeparator();
 
         menu_->addAction(receiveIncomingEventAction_);
+        menu_->addAction(clearEventsAction_);
         _separator2 = menu_->addSeparator();
 
         msgMenu_ = menu_->addMenu(IconsetFactory::icon("psi/sendMessage").icon(), tr("Send &Message"));
@@ -212,6 +233,27 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
 
         menu_->addAction(vcardAction_);
         menu_->addAction(historyAction_);
+        if (!contact_->isPrivate()) {
+            using Policy = ContactSettings::History;
+            auto *history = menu_->addMenu(tr("Save chat history"));
+            auto *choices = new QActionGroup(history);
+            const auto add = [this, history, choices](const QString &text, Policy policy) {
+                auto *action = history->addAction(text);
+                action->setCheckable(true);
+                choices->addAction(action);
+                connect(history, &QMenu::aboutToShow, this, [this, action, policy] {
+                    if (contact_ && contact_->account())
+                        action->setChecked(contact_->account()->contactSettings()->history(contact_->jid().bare()) == policy);
+                });
+                connect(action, &QAction::triggered, this, [this, policy] {
+                    if (contact_ && contact_->account() && !contact_->isPrivate())
+                        contact_->account()->contactSettings()->setHistory(contact_->jid().bare(), policy);
+                });
+            };
+            add(tr("Use account setting"), Policy::Default);
+            add(tr("Always"), Policy::Always);
+            add(tr("Never (also request no server archiving)"), Policy::Never);
+        }
         menu_->addSeparator();
 
         menu_->addAction(renameAction_);
@@ -258,15 +300,12 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
         menu_->addSeparator();
 
         _advancedMenu = menu_->addMenu(tr("Advanc&ed"));
-        if (!contact_->isPrivate())
-            _advancedMenu->addAction(_copyUserJid);
+        _advancedMenu->addAction(_copyUserJid);
+        _advancedMenu->addAction(showLog);
         _advancedMenu->addAction(customStatusAction_);
         _advancedMenu->addAction(visibleAction_);
         _advancedMenu->addAction(authRemoveAction_);
-#ifdef WHITEBOARDING
-        _advancedMenu->addAction(openWhiteboardAction_);
-        _advancedMenu->addMenu(openWhiteboardToMenu_);
-#endif
+        _advancedMenu->addMenu(voiceCallToMenu_);
 
 #ifdef PSI_PLUGINS
         PluginManager::instance()->addContactMenu(_advancedMenu, contact_->account(), contact_->jid().full());
@@ -279,10 +318,16 @@ PsiContactMenu::Private::Private(PsiContactMenu *menu, PsiContact *_contact) :
         menu_->addAction(mucLeaveAction_);
         menu_->addSeparator();
         menu_->addAction(vcardAction_);
-        menu_->addAction(mucAddToBookmarks);
+        menu_->addAction(mucBookmarkAction_);
+        if (auto *gc = contact_->account()->findDialog<GCMainDlg *>(contact_->jid()))
+            menu_->addAction(gc->inviteAction());
         menu_->addAction(customStatusAction_);
         menu_->addAction(_copyMucJid);
+        menu_->addAction(showLog);
     }
+    // All actions must exist before an asynchronous readiness update can run.
+    connect(MediaDeviceWatcher::instance(), &MediaDeviceWatcher::capabilitiesChanged, this,
+            &PsiContactMenu::Private::updateActions);
 }
 
 void PsiContactMenu::Private::updateActions()
@@ -292,7 +337,10 @@ void PsiContactMenu::Private::updateActions()
 
     if (contact_->isConference()) {
         auto bm = contact_->account()->bookmarkManager();
-        mucAddToBookmarks->setVisible(bm->isAvailable() && bm->indexOfConference(contact_->jid()) == -1);
+        const bool saved = bm->isAvailable() && bm->isBookmarked(contact_->jid());
+        mucBookmarkAction_->setVisible(bm->isAvailable());
+        mucBookmarkAction_->setText(saved ? tr("Edit Bookmark") : tr("Add To Bookmarks"));
+        mucBookmarkAction_->setIcon(IconsetFactory::icon(saved ? "psi/bookmarks" : "psi/bookmark_add").icon());
         updateBlockActionState();
         return;
     }
@@ -305,15 +353,17 @@ void PsiContactMenu::Private::updateActions()
     customStatusAction_->setEnabled(contact_->account()->isAvailable() && !contact_->isPrivate());
 
     receiveIncomingEventAction_->setVisible(contact_->alerting());
+    clearEventsAction_->setVisible(contact_->alerting());
     _separator2->setVisible(contact_->alerting());
 
+    const bool singleMessages = PsiOptions::singleMessagesEnabled();
+    msgMenu_->setTitle(singleMessages ? tr("Send &Message") : tr("Open &Chat"));
+    msgMenu_->setIcon(IconsetFactory::icon(singleMessages ? "psi/sendMessage" : "psi/start-chat").icon());
+    sendMessageAction_->setVisible(singleMessages);
     sendMessageToMenu_->menuAction()->setVisible(false);
     sendMessageAction_->setEnabled(contact_->account()->isAvailable());
     sendMessageToMenu_->setEnabled(!sendMessageToMenu_->isEmpty());
     openChatToMenu_->setEnabled(!openChatToMenu_->isEmpty());
-#ifdef WHITEBOARDING
-    openWhiteboardToMenu_->setEnabled(!openWhiteboardToMenu_->isEmpty());
-#endif
     if (contact_->account()->isAvailable() && executeCommandMenu_->isEmpty()
         && contact_->status().type() == Status::Offline)
         executeCommandMenu_->addResource(XMPP::Status::Offline, "");
@@ -321,11 +371,17 @@ void PsiContactMenu::Private::updateActions()
     activeChatsMenu_->setEnabled(!activeChatsMenu_->isEmpty());
     activeChatsMenu_->menuAction()->setVisible(
         PsiOptions::instance()->getOption("options.ui.menu.contact.active-chats").toBool());
-    voiceCallAction_->setVisible(contact_->account()->avCallManager() && !contact_->isAgent());
+    // One action starts calls and whiteboards: the phone when media can be used, otherwise the whiteboard.
+    const bool callMedia = contact_->account()->callUsesMedia(contact_->jid());
+    voiceCallAction_->setPsiIcon(callMedia ? QStringLiteral("psi/avcall") : QStringLiteral("psi/whiteboard"));
+    voiceCallAction_->setText(callMedia ? tr("Voice Call") : tr("&Whiteboard"));
+    voiceCallAction_->setVisible(
+        !contact_->isAgent() && (AvCallManager::isSupported() || contact_->account()->canWhiteboard(contact_->jid())));
     voiceCallAction_->setEnabled(contact_->account()->isAvailable());
+    voiceCallToMenu_->menuAction()->setVisible(voiceCallAction_->isVisible());
+    voiceCallToMenu_->setEnabled(contact_->account()->isAvailable() && !voiceCallToMenu_->isEmpty());
     sendFileAction_->setVisible(!contact_->isAgent());
     sendFileAction_->setEnabled(contact_->account()->isAvailable());
-    voiceCallAction_->setVisible(AvCallManager::isSupported());
     inviteToGroupchatMenu_->setEnabled(!inviteToGroupchatMenu_->isEmpty() && contact_->account()->isAvailable());
     renameAction_->setVisible(!PsiOptions::instance()->getOption("options.ui.contactlist.lockdown-roster").toBool());
     renameAction_->setEnabled(contact_->isEditable());
@@ -367,6 +423,20 @@ void PsiContactMenu::Private::updateActions()
     if (!PsiOptions::instance()->getOption("options.ui.menu.contact.custom-picture").toBool()) {
         pictureMenu_->menuAction()->setVisible(false);
     }
+    if (contact_->account()->isServerless()) {
+        addAuthAction_->setVisible(false);
+        renameAction_->setVisible(false);
+        removeAction_->setVisible(false);
+        customStatusAction_->setVisible(false);
+        groupMenu_->menuAction()->setVisible(false);
+        inviteToGroupchatMenu_->menuAction()->setVisible(false);
+        if (authMenu_)
+            authMenu_->menuAction()->setVisible(false);
+        authResendAction_->setVisible(false);
+        authRerequestAction_->setVisible(false);
+        authRemoveAction_->setVisible(false);
+        blockAction_->setVisible(false);
+    }
 }
 
 void PsiContactMenu::Private::mucHide()
@@ -389,7 +459,7 @@ void PsiContactMenu::Private::mucLeave()
 {
     GCMainDlg *gc = contact_->account()->findDialog<GCMainDlg *>(contact_->jid());
     if (gc)
-        gc->close();
+        gc->leave();
 }
 
 void PsiContactMenu::Private::rename()
@@ -472,21 +542,18 @@ void PsiContactMenu::Private::openChat()
     contact_->account()->actionOpenChat(contact_->jid());
 }
 
-#ifdef WHITEBOARDING
-void PsiContactMenu::Private::openWhiteboard()
-{
-    if (!contact_)
-        return;
-
-    contact_->account()->actionOpenWhiteboard(contact_->jid());
-}
-#endif
-
 void PsiContactMenu::Private::voiceCall()
 {
     if (!contact_)
         return;
     contact_->account()->actionVoice(contact_->jid());
+}
+
+void PsiContactMenu::Private::voiceCallTo(PsiContact *, const XMPP::Jid &jid)
+{
+    if (!contact_)
+        return;
+    contact_->account()->actionVoiceSpecific(jid);
 }
 
 void PsiContactMenu::Private::sendFile()
@@ -534,8 +601,8 @@ void PsiContactMenu::Private::authRemove()
 
     int n = QMessageBox::information(
         nullptr, tr("Remove"),
-        tr("Are you sure you want to remove authorization from <b>%1</b>?").arg(contact_->name()), tr("&Yes"),
-        tr("&No"));
+        tr("Are you sure you want to remove authorization from <b>%1</b>?").arg(contact_->name()),
+        QMessageBox::Yes | QMessageBox::No);
 
     if (n == 0)
         contact_->account()->actionAuthRemove(contact_->jid());
@@ -611,16 +678,6 @@ void PsiContactMenu::Private::openChatTo(PsiContact *, const XMPP::Jid &jid)
     contact_->account()->actionOpenChatSpecific(jid);
 }
 
-#ifdef WHITEBOARDING
-void PsiContactMenu::Private::openWhiteboardTo(PsiContact *, const XMPP::Jid &jid)
-{
-    if (!contact_)
-        return;
-
-    contact_->account()->actionOpenWhiteboardSpecific(jid);
-}
-#endif
-
 void PsiContactMenu::Private::executeCommand(PsiContact *, const XMPP::Jid &jid)
 {
     if (!contact_)
@@ -637,7 +694,11 @@ void PsiContactMenu::Private::openActiveChat(PsiContact *, const XMPP::Jid &jid)
     contact_->account()->actionOpenChatSpecific(jid);
 }
 
-void PsiContactMenu::Private::copyJid() { qApp->clipboard()->setText(contact_->jid().bare()); }
+void PsiContactMenu::Private::copyJid()
+{
+    if (contact_)
+        qApp->clipboard()->setText(contact_->isPrivate() ? contact_->jid().full() : contact_->jid().bare());
+}
 
 void PsiContactMenu::Private::updateBlockActionState()
 {
@@ -662,7 +723,8 @@ PsiContactMenu::~PsiContactMenu() { delete d; }
 QList<QAction *> PsiContactMenu::availableActions() const
 {
     QList<QAction *> result;
-    for (QAction *a : ContactListItemMenu::availableActions()) {
+    const auto      &acts = ContactListItemMenu::availableActions();
+    for (QAction *a : acts) {
         // if (a != d->removeAction_)
         result << a;
     }

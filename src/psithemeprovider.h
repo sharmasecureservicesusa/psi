@@ -23,9 +23,9 @@
 #include "theme.h"
 
 #include <QFuture>
-#include <functional>
 
 class PsiCon;
+class OptionsTab;
 
 class PsiThemeProvider : public QObject {
     Q_OBJECT
@@ -33,17 +33,23 @@ class PsiThemeProvider : public QObject {
     PsiCon *_psi;
 
 public:
+    enum LoadRestult { LoadNotStarted, LoadSuccess, LoadFailure, LoadInProgress };
+
     PsiThemeProvider(PsiCon *parent);
 
     inline PsiCon *psi() const { return _psi; }
 
-    virtual const char *      type() const                     = 0;
-    virtual Theme             theme(const QString &id)         = 0; // make new theme
-    virtual const QStringList themeIds() const                 = 0;
-    virtual bool              loadCurrent()                    = 0;
-    virtual void              unloadCurrent()                  = 0;
-    virtual Theme             current() const                  = 0;
-    virtual void              setCurrentTheme(const QString &) = 0;
+    virtual const char       *type() const                                                = 0;
+    virtual Theme             theme(const QString &id)                                    = 0; // make new theme
+    virtual const QStringList themeIds() const                                            = 0;
+    virtual LoadRestult       loadCurrent()                                               = 0;
+    virtual void              unloadCurrent()                                             = 0;
+    virtual void              cancelCurrentLoading()                                      = 0;
+    virtual Theme             current() const                                             = 0;
+    virtual void              setCurrentTheme(const QString &, const QString &style = {}) = 0;
+
+    // Optional embedded settings page. The theme picker owns its Apply/Restore cycle.
+    virtual OptionsTab *themeOptions(const QString &, QObject *) const { return nullptr; }
 
     virtual bool threadedLoading() const;
     virtual int  screenshotWidth() const;
@@ -52,6 +58,12 @@ public:
     virtual QString optionsDescription() const = 0;
 
     static QString themePath(const QString &name);
+
+signals:
+    void themeChanged();
+    // Dynamic providers emit after all outstanding theme loads have settled.
+    void themeListChanged();
+    void currentLoadFailed(); // loading of the current therme has failed
 };
 
 #endif // PSITHEMEPROVIDER_H

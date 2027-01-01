@@ -21,15 +21,14 @@
 
 #include "busywidget.h"
 #include "common.h"
-#include "iconwidget.h"
 #include "infodlg.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
+#include "iris/xmpp_vcard4.h"
 #include "psiaccount.h"
 #include "psiiconset.h"
 #include "tasklist.h"
 #include "vcardfactory.h"
-#include "xmpp_client.h"
-#include "xmpp_tasks.h"
-#include "xmpp_vcard.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -47,14 +46,13 @@ public:
     PsiAccount *pa    = nullptr;
     BusyWidget *busy  = nullptr;
     JT_Gateway *jt    = nullptr;
-    TaskList *  tasks = nullptr;
+    TaskList   *tasks = nullptr;
 
     QStringList services;
 };
 
 AddUserDlg::AddUserDlg(const QStringList &services, const QStringList &names, const QStringList &groups,
-                       PsiAccount *pa) :
-    QDialog(nullptr)
+                       PsiAccount *pa) : QDialog(nullptr)
 {
     init(groups, pa);
     d->services = services;
@@ -100,6 +98,7 @@ void AddUserDlg::init(const QStringList &groups, PsiAccount *pa)
     setAttribute(Qt::WA_DeleteOnClose);
     d     = new Private;
     d->pa = pa;
+    lb_ident->setAccount(pa);
     d->pa->dialogRegister(this);
     d->jt    = nullptr;
     d->tasks = new TaskList;
@@ -180,7 +179,7 @@ void AddUserDlg::ok()
         list += gname;
     }
 
-    add(jid(), le_nick->text(), list, ck_authreq->isChecked());
+    emit add(jid(), le_nick->text(), list, ck_authreq->isChecked());
 
     QMessageBox::information(this, tr("Add User: Success"), tr("Added %1 to your roster.").arg(jid().full()));
     le_jid->setText("");
@@ -287,19 +286,17 @@ void AddUserDlg::errorGateway(const QString &str, const QString &err)
                                 "to add.  Examples:<br>"
                                 "<br>"
                                 "&nbsp;&nbsp;xmppUser@somehost.com<br>"
-                                "&nbsp;&nbsp;aolUser@[XMPP address of AIM Transport]<br>"
-                                "&nbsp;&nbsp;1234567@[XMPP address of ICQ Transport]<br>"
-                                "&nbsp;&nbsp;joe%hotmail.com@[XMPP address of MSN Transport]<br>"
-                                "&nbsp;&nbsp;yahooUser@[XMPP address of Yahoo Transport]<br>"
+                                "&nbsp;&nbsp;1234567@[XMPP address of Transport]<br>"
+                                "&nbsp;&nbsp;joe%gmail.com@[XMPP address of Transport]<br>"
                                 "</qt>")
                                  .arg(str, QString(err).replace('\n', "<br>")));
 }
 
 void AddUserDlg::getVCardActivated()
 {
-    const VCard vcard = VCardFactory::instance()->vcard(jid());
+    const auto vcard = VCardFactory::instance()->vcard(jid());
 
-    InfoDlg *w = new InfoDlg(InfoWidget::Contact, jid(), vcard, d->pa, nullptr, false);
+    InfoDlg *w = new InfoDlg(InfoWidget::Contact, jid(), vcard, d->pa, nullptr);
     w->show();
 
     // automatically retrieve info if it doesn't exist
@@ -309,40 +306,41 @@ void AddUserDlg::getVCardActivated()
 
 void AddUserDlg::resolveNickActivated()
 {
-    JT_VCard *jt = VCardFactory::instance()->getVCard(
-        jid(), d->pa->client()->rootTask(), this,
-        [this]() {
-            JT_VCard *jt = static_cast<JT_VCard *>(sender());
-
-            if (jt->success()) {
-                QString           nickname;
-                const XMPP::VCard vcard = jt->vcard();
-                if (!vcard.nickName().isEmpty()) {
-                    nickname = vcard.nickName();
-                } else if (!vcard.fullName().isEmpty()) {
-                    nickname = vcard.fullName();
-                } else {
-                    nickname = vcard.givenName();
-                    if (nickname.isEmpty()) {
-                        nickname = vcard.middleName();
-                    } else if (!vcard.middleName().isEmpty()) {
-                        nickname += " " + vcard.middleName();
-                    }
-                    if (nickname.isEmpty()) {
-                        nickname = vcard.familyName();
-                    } else if (!vcard.familyName().isEmpty()) {
-                        nickname += " " + vcard.familyName();
-                    }
-                }
+    auto *jt = VCardFactory::instance()->getVCard(d->pa, jid());
+    connect(jt, &VCardRequest::finished, this, [this, jt]() {
+        if (!jt->success()) {
+            return;
+        }
+        auto vcard = jt->vcard();
+        if (vcard) {
+            QString nickname = vcard.nickName().preferred().data.value(0);
+            if (nickname.isEmpty()) {
+                nickname = vcard.fullName().preferred();
+            }
+            if (nickname.isEmpty()) {
+                auto names   = vcard.names();
+                nickname     = names.data.given.value(0);
+                auto middle  = names.data.additional.value(0);
+                auto surname = names.data.surname.value(0);
 
                 if (nickname.isEmpty()) {
-                    nickname = jt->jid().bare();
+                    nickname = middle;
+                } else if (!middle.isEmpty()) {
+                    nickname += " " + middle;
                 }
-                le_nick->setText(nickname);
+                if (nickname.isEmpty()) {
+                    nickname = surname;
+                } else if (!surname.isEmpty()) {
+                    nickname += " " + surname;
+                }
             }
-        },
-        false);
-    d->tasks->append(jt);
+
+            if (nickname.isEmpty()) {
+                nickname = jt->jid().bare();
+            }
+            le_nick->setText(nickname);
+        }
+    });
 }
 
 /**

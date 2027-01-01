@@ -29,7 +29,8 @@
 #include "iconlabel.h"
 #include "iconselect.h"
 #include "icontoolbutton.h"
-#include "iconwidget.h"
+#include "iris/xmpp_htmlelement.h"
+#include "iris/xmpp_serverinfomanager.h"
 #include "jidutil.h"
 #include "psiaccount.h"
 #include "psicon.h"
@@ -37,6 +38,7 @@
 #include "psievent.h"
 #include "psiiconset.h"
 #include "psioptions.h"
+#include "widgets/EditorSelectionCopy.h"
 #include "psirichtext.h"
 #include "psitextview.h"
 #include "psitooltip.h"
@@ -44,8 +46,6 @@
 #include "textutil.h"
 #include "userlist.h"
 #include "xdata_widget.h"
-#include "xmpp_htmlelement.h"
-#include "xmpp_serverinfomanager.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -71,6 +71,7 @@
 #include <QStringList>
 #include <QTextDocumentFragment>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 static const QString geometryOption = "options.ui.message.size";
@@ -171,8 +172,8 @@ void ELineEdit::dropEvent(QDropEvent *e)
 void ELineEdit::keyPressEvent(QKeyEvent *e)
 {
     QLineEdit::keyPressEvent(e);
-    if (e->text().length() == 1 && e->text()[0].isLetterOrNumber())
-        tryComplete();
+    if (e->text().length() == 1 && e->text().at(0).isLetterOrNumber())
+        emit tryComplete();
 }
 
 // QMenu *ELineEdit::createPopupMenu()
@@ -231,7 +232,7 @@ void ELineEdit::resourceMenuActivated(QAction *x)
         return;
 
     url.clear();
-    changeResource(x->data().toString());
+    emit changeResource(x->data().toString());
 }
 
 //----------------------------------------------------------------------------
@@ -251,8 +252,7 @@ public:
     }
 
     AttachViewItem(const QString &_gc, const QString &from, const QString &reason, const QString &_password,
-                   AttachView *par) :
-        QListWidgetItem(par)
+                   AttachView *par) : QListWidgetItem(par)
     {
         type     = 1;
         gc       = _gc;
@@ -261,7 +261,7 @@ public:
         setIcon(IconsetFactory::icon("psi/groupChat").icon());
         QString text;
         if (!from.isEmpty())
-            text = QObject::tr("Invitation to %1 from %2").arg(gc).arg(from);
+            text = QObject::tr("Invitation to %1 from %2").arg(gc, from);
         else
             text = QObject::tr("Invitation to %1").arg(gc);
         if (!reason.isEmpty()) {
@@ -294,13 +294,13 @@ void AttachView::setReadOnly(bool b) { v_readOnly = b; }
 void AttachView::urlAdd(const QString &url, const QString &desc)
 {
     new AttachViewItem(url, desc, this);
-    childCountChanged();
+    emit childCountChanged();
 }
 
 void AttachView::gcAdd(const QString &gc, const QString &from, const QString &reason, const QString &password)
 {
     new AttachViewItem(gc, from, reason, password, this);
-    childCountChanged();
+    emit childCountChanged();
 }
 
 void AttachView::contextMenuEvent(QContextMenuEvent *e)
@@ -335,7 +335,7 @@ void AttachView::contextMenuEvent(QContextMenuEvent *e)
     if (n == goToUrlAction) {
         goURL(i->url);
     } else if (n == joinGroupChatAction) {
-        actionGCJoin(i->gc, i->password);
+        emit actionGCJoin(i->gc, i->password);
     } else if (n == copyLocationAction) {
         QApplication::clipboard()->setText(i->url, QClipboard::Clipboard);
         if (QApplication::clipboard()->supportsSelection())
@@ -343,7 +343,7 @@ void AttachView::contextMenuEvent(QContextMenuEvent *e)
     } else if (n == removeAction) {
         takeItem(row(i));
         delete i;
-        childCountChanged();
+        emit childCountChanged();
     }
 }
 
@@ -356,7 +356,7 @@ void AttachView::qlv_doubleClicked(QListWidgetItem *lvi)
     if (i->type == 0)
         goURL(i->url);
     else
-        actionGCJoin(i->gc, i->password);
+        emit actionGCJoin(i->gc, i->password);
 }
 
 void AttachView::goURL(const QString &_url)
@@ -385,8 +385,7 @@ UrlList AttachView::urlList() const
 
 void AttachView::addUrlList(const UrlList &list)
 {
-    for (QList<Url>::ConstIterator it = list.begin(); it != list.end(); ++it) {
-        const Url &u = *it;
+    for (const auto &u : list) {
         urlAdd(u.url(), u.desc());
     }
 }
@@ -397,7 +396,7 @@ void AttachView::addUrlList(const UrlList &list)
 AddUrlDlg::AddUrlDlg(QWidget *parent) : QDialog(parent)
 {
     setupUi(this);
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     setWindowIcon(IconsetFactory::icon("psi/www").icon());
 #endif
     setModal(true);
@@ -432,34 +431,34 @@ public:
 
     PsiIcon *nextAnim() const { return nextAnim_; }
 
-    EventDlg *  dlg = nullptr;
-    PsiCon *    psi = nullptr;
+    EventDlg   *dlg = nullptr;
+    PsiCon     *psi = nullptr;
     PsiAccount *pa  = nullptr;
 
-    QLabel *          lb_identity = nullptr;
-    QLabel *          lb_time     = nullptr;
-    QLabel *          lb_count    = nullptr;
+    QLabel           *lb_identity = nullptr;
+    QLabel           *lb_time     = nullptr;
+    QLabel           *lb_count    = nullptr;
     AccountsComboBox *cb_ident    = nullptr;
-    QComboBox *       cb_type     = nullptr;
-    AccountLabel *    lb_ident    = nullptr;
-    IconLabel *       lb_status   = nullptr;
-    ELineEdit *       le_to       = nullptr;
-    QLineEdit *       le_from     = nullptr;
-    QLineEdit *       le_subj     = nullptr;
-    IconToolButton *  tb_url = nullptr, *tb_info = nullptr, *tb_history = nullptr, *tb_icon = nullptr;
+    QComboBox        *cb_type     = nullptr;
+    AccountLabel     *lb_ident    = nullptr;
+    IconLabel        *lb_status   = nullptr;
+    ELineEdit        *le_to       = nullptr;
+    QLineEdit        *le_from     = nullptr;
+    QLineEdit        *le_subj     = nullptr;
+    IconToolButton   *tb_url = nullptr, *tb_info = nullptr, *tb_history = nullptr, *tb_icon = nullptr;
     IconButton *pb_next = nullptr, *pb_close = nullptr, *pb_quote = nullptr, *pb_deny = nullptr, *pb_send = nullptr,
                *pb_reply = nullptr, *pb_chat = nullptr, *pb_auth = nullptr, *pb_http_confirm = nullptr,
                *pb_http_deny = nullptr, *pb_form_submit = nullptr, *pb_form_cancel = nullptr;
-    QCheckBox *  ck_all_auth       = nullptr;
+    QCheckBox   *ck_all_auth       = nullptr;
     PsiTextView *mle               = nullptr;
-    AttachView * attachView        = nullptr;
-    QTimer *     whois             = nullptr;
-    PsiIcon *    anim              = nullptr;
-    QWidget *    w_http_id         = nullptr;
-    QLineEdit *  le_http_id        = nullptr;
-    QWidget *    xdata_form        = nullptr;
+    AttachView  *attachView        = nullptr;
+    QTimer      *whois             = nullptr;
+    PsiIcon     *anim              = nullptr;
+    QWidget     *w_http_id         = nullptr;
+    QLineEdit   *le_http_id        = nullptr;
+    QWidget     *xdata_form        = nullptr;
     XDataWidget *xdata             = nullptr;
-    QLabel *     xdata_instruction = nullptr;
+    QLabel      *xdata_instruction = nullptr;
 
     PsiHttpAuthRequest  httpAuthRequest;
     RosterExchangeItems rosterExchangeItems;
@@ -488,18 +487,16 @@ private slots:
     }
 
 public slots:
-    void addEmoticon(const PsiIcon *icon) { addEmoticon(icon->defaultText()); }
-
-    void addEmoticon(QString text)
+    void addEmoticon(QString text, QString iconName)
     {
         if (!dlg->isActiveWindow()) {
             return;
         }
 
-        PsiRichText::addEmoticon(mle, text);
+        PsiRichText::addEmoticon(mle, text, iconName);
     }
 
-    void updateCounter() { lb_count->setNum(mle->getPlainText().length()); }
+    void updateCounter() { lb_count->setNum(int(mle->getPlainText().length())); }
 };
 
 EventDlg::EventDlg(const QString &to, PsiCon *psi, PsiAccount *pa) : AdvancedWidget<QWidget>(nullptr)
@@ -523,7 +520,9 @@ EventDlg::EventDlg(const QString &to, PsiCon *psi, PsiAccount *pa) : AdvancedWid
 
     init();
 
-    d->cb_ident->setAccount(pa);
+    connect(d->cb_ident, &AccountsComboBox::senderAvailable, d->pb_send, &QWidget::setEnabled);
+    connect(d->cb_ident, &AccountsComboBox::senderAvailable, this, &EventDlg::updateIdentityVisibility);
+    d->cb_ident->setSendingAccount(pa);
 
     d->pb_send->show();
     d->le_to->setText(expandAddresses(to, false));
@@ -604,7 +603,7 @@ EventDlg::~EventDlg()
 void EventDlg::init()
 {
     QVBoxLayout *vb1 = new QVBoxLayout(this);
-    vb1->setMargin(4);
+    vb1->setContentsMargins(4, 4, 4, 4);
     vb1->setSpacing(4);
 
     // first row
@@ -670,13 +669,14 @@ void EventDlg::init()
         l = new QLabel(tr("Time:"), this);
         hb2->addWidget(l);
         d->lb_time = new QLabel(this);
-        d->lb_time->setFrameStyle(QFrame::Panel | QFrame::Sunken);
+        d->lb_time->setFrameShadow(QFrame::Sunken);
+        d->lb_time->setFrameShape(QFrame::Panel);
         hb2->addWidget(d->lb_time);
     }
 
     // icon select
-    // connect(d->psi->iconSelectPopup(), SIGNAL(iconSelected(const PsiIcon *)), d, SLOT(addEmoticon(const PsiIcon *)));
-    connect(d->psi->iconSelectPopup(), SIGNAL(textSelected(QString)), d, SLOT(addEmoticon(QString)));
+    connect(d->psi->iconSelectPopup(), SIGNAL(emoticonSelected(QString,QString)), d,
+            SLOT(addEmoticon(QString,QString)));
 
     d->tb_icon = new IconToolButton(this);
     d->tb_icon->setPsiIcon(IconsetFactory::iconPtr("psi/smile"));
@@ -692,7 +692,8 @@ void EventDlg::init()
     d->lb_count = new QLabel(this);
     d->lb_count->setToolTip(tr("Message length"));
     d->lb_count->setFixedWidth(40);
-    d->lb_count->setFrameStyle(QFrame::Panel | QFrame::Sunken);
+    d->lb_count->setFrameShadow(QFrame::Sunken);
+    d->lb_count->setFrameShape(QFrame::Panel);
     d->lb_count->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     d->lb_count->setNum(0);
 
@@ -709,7 +710,7 @@ void EventDlg::init()
     QList<IconToolButton *> toolButtons;
     toolButtons << d->tb_url << d->tb_info << d->tb_history;
     toolButtons << d->tb_icon;
-    for (IconToolButton *toolButton : toolButtons)
+    for (IconToolButton *toolButton : std::as_const(toolButtons))
         if (toolButton)
             toolButton->setFocusPolicy(Qt::NoFocus);
 
@@ -745,7 +746,9 @@ void EventDlg::init()
 
     // text area
     d->mle = new PsiTextView(this);
-    // d->mle->setDialog(this);
+    new EditorSelectionCopy(d->mle, [] {
+        return PsiOptions::instance()->getOption(QStringLiteral("options.ui.automatically-copy-selected-text")).toBool();
+    });
     d->mle->setReadOnly(false);
     d->mle->setUndoRedoEnabled(true);
     d->mle->setMinimumHeight(50);
@@ -777,7 +780,7 @@ void EventDlg::init()
     // http auth transaction id
     d->w_http_id            = new QWidget(this);
     QHBoxLayout *hb_http_id = new QHBoxLayout(d->w_http_id);
-    hb_http_id->setMargin(0);
+    hb_http_id->setContentsMargins(0, 0, 0, 0);
     hb_http_id->setSpacing(4);
     d->le_http_id = new QLineEdit(d->w_http_id);
     l             = new QLabel(tr("Transaction &identifier:"), d->w_http_id);
@@ -789,12 +792,14 @@ void EventDlg::init()
     d->w_http_id->hide();
 
     // data form
-    d->xdata              = new XDataWidget(d->psi, this, d->pa->client(), d->jid);
-    d->xdata_form         = new QWidget(this);
+    d->xdata      = new XDataWidget(d->psi, this, d->pa->client(), d->jid);
+    d->xdata_form = new QWidget(this);
+    d->xdata_form->setFocusProxy(d->xdata);
     QVBoxLayout *vb_xdata = new QVBoxLayout(d->xdata_form);
     d->xdata_instruction  = new QLabel(d->xdata_form);
     vb_xdata->addWidget(d->xdata_instruction);
     vb_xdata->addWidget(d->xdata);
+    vb1->addStretch();
     vb1->addWidget(d->xdata_form);
     d->xdata_form->hide();
 
@@ -911,8 +916,6 @@ void EventDlg::init()
     // ShortcutManager::connect("message.send", this, SLOT(doSend()));
 }
 
-bool EventDlg::messagingEnabled() { return PsiOptions::instance()->getOption("options.ui.message.enabled").toBool(); }
-
 void EventDlg::setAccount(PsiAccount *pa)
 {
     if (d->pa)
@@ -937,7 +940,8 @@ void EventDlg::updateIdentity(PsiAccount *pa)
 
 void EventDlg::updateIdentityVisibility()
 {
-    bool visible = d->psi->contactList()->enabledAccounts().count() > 1;
+    const bool visible = d->psi->contactList()->enabledAccounts().count() > 1
+        || (d->cb_ident && d->cb_ident->currentIndex() < 0 && d->cb_ident->count() > 0);
     if (d->cb_ident)
         d->cb_ident->setVisible(visible);
     if (d->lb_ident)
@@ -1028,12 +1032,12 @@ QString EventDlg::expandAddresses(const QString &in, bool enc) const
     QString     str;
     QStringList list  = stringToList(in, enc);
     bool        first = true;
-    for (QStringList::ConstIterator it = list.begin(); it != list.end(); ++it) {
+    for (const auto &item : std::as_const(list)) {
         if (!first)
             str += ", ";
         first = false;
 
-        Jid                   j(*it);
+        Jid                   j(item);
         QList<UserListItem *> ul = d->pa->findRelevant(j);
         if (ul.isEmpty()) {
             str += j.full();
@@ -1109,8 +1113,7 @@ void EventDlg::to_tryComplete()
     if (s.length() < 1 || x != p2)
         return;
 
-    for (QStringList::ConstIterator it = d->completionList.begin(); it != d->completionList.end(); ++it) {
-        QString name = *it;
+    for (auto name : std::as_const(d->completionList)) {
         if (s.length() > name.length())
             continue;
 
@@ -1138,7 +1141,8 @@ void EventDlg::buildCompletionList()
 
     d->completionList += d->pa->jid().full();
 
-    for (UserListItem *u : *d->pa->userList()) {
+    const auto &list = *d->pa->userList();
+    for (UserListItem *u : list) {
         QString j = u->jid().full();
         if (!u->name().isEmpty())
             d->completionList += u->name() + " <" + j + '>';
@@ -1257,15 +1261,13 @@ void EventDlg::optionsUpdate()
     if (d->nextAmount > 0)
         d->pb_next->forceSetPsiIcon(d->nextAnim());
 
-        // update the widget icon
-#ifndef Q_OS_MAC
+    // update the widget icon
     if (d->composing) {
         setWindowIcon(IconsetFactory::icon("psi/sendMessage").icon());
     } else {
         if (d->anim)
             setWindowIcon(d->anim->icon());
     }
-#endif
 }
 
 void EventDlg::showEvent(QShowEvent *e)
@@ -1297,7 +1299,7 @@ void EventDlg::doSend()
     if (!d->composing)
         return;
 
-    if (!d->pb_send->isEnabled())
+    if (!d->pb_send->isEnabled() || d->cb_ident->currentIndex() < 0)
         return;
 
     if (!d->pa->checkConnected(this))
@@ -1316,27 +1318,27 @@ void EventDlg::doSend()
 
     Message m;
     if (d->cb_type->currentIndex() == 0)
-        m.setType("");
+        m.setType(Message::Type::Normal);
     else
-        m.setType("chat");
+        m.setType(Message::Type::Chat);
 
     m.setBody(d->mle->getPlainText());
     m.setSubject(d->le_subj->text());
     m.setUrlList(d->attachView->urlList());
     m.setTimeStamp(QDateTime::currentDateTime());
-    m.setThread(d->thread);
+    m.setThread(d->thread, true);
     d->m = m;
 
     if (list.count() > 1 && !d->pa->serverInfoManager()->multicastService().isEmpty()
         && PsiOptions::instance()->getOption("options.enable-multicast").toBool()) {
         m.setTo(d->pa->serverInfoManager()->multicastService());
-        for (const QString &recipient : list) {
+        for (const QString &recipient : std::as_const(list)) {
             m.addAddress(Address(XMPP::Address::To, Jid(recipient)));
         }
         d->pa->dj_sendMessage(m, true);
     } else {
-        for (QStringList::ConstIterator it = list.begin(); it != list.end(); ++it) {
-            m.setTo(Jid(*it));
+        for (const auto &item : std::as_const(list)) {
+            m.setTo(Jid(item));
             d->pa->dj_sendMessage(m, true);
         }
     }
@@ -1345,7 +1347,7 @@ void EventDlg::doSend()
 
 void EventDlg::doneSend() { close(); }
 
-void EventDlg::doReadNext() { aReadNext(d->realJid); }
+void EventDlg::doReadNext() { emit aReadNext(d->realJid); }
 
 void EventDlg::doChat()
 {
@@ -1353,8 +1355,8 @@ void EventDlg::doChat()
     if (list.isEmpty())
         return;
 
-    Jid j(list[0]);
-    aChat(j);
+    Jid  j(list[0]);
+    emit aChat(j);
 }
 
 void EventDlg::doReply()
@@ -1362,8 +1364,8 @@ void EventDlg::doReply()
     QStringList list = stringToList(d->le_from->text());
     if (list.isEmpty())
         return;
-    Jid j(list[0]);
-    aReply(j, "", d->le_subj->text(), d->thread);
+    Jid  j(list[0]);
+    emit aReply(j, "", d->le_subj->text(), d->thread);
 }
 
 void EventDlg::doQuote()
@@ -1374,7 +1376,7 @@ void EventDlg::doQuote()
     Jid j(list[0]);
 
     QString body = TextUtil::rich2plain(d->mle->getHtml());
-    aReply(j, body, d->le_subj->text(), d->thread);
+    emit    aReply(j, body, d->le_subj->text(), d->thread);
 }
 
 void EventDlg::doDeny()
@@ -1403,10 +1405,10 @@ void EventDlg::doAuth()
         QStringList list = stringToList(d->le_from->text());
         if (list.isEmpty())
             return;
-        Jid j(list[0]);
-        aAuth(j);
+        Jid  j(list[0]);
+        emit aAuth(j);
     } else {
-        aRosterExchange(d->rosterExchangeItems);
+        emit aRosterExchange(d->rosterExchangeItems);
         d->rosterExchangeItems.clear();
     }
     d->pb_auth->setEnabled(false);
@@ -1432,7 +1434,7 @@ void EventDlg::doHttpConfirm()
         }
     }
 
-    aHttpConfirm(d->httpAuthRequest);
+    emit aHttpConfirm(d->httpAuthRequest);
 
     d->le_http_id->setEnabled(false);
     d->pb_http_confirm->setEnabled(false);
@@ -1453,7 +1455,7 @@ void EventDlg::doHttpDeny()
         return;
     Jid j(list[0]);
 
-    aHttpDeny(d->httpAuthRequest);
+    emit aHttpDeny(d->httpAuthRequest);
 
     d->le_http_id->setEnabled(false);
     d->pb_http_confirm->setEnabled(false);
@@ -1484,7 +1486,7 @@ void EventDlg::doFormSubmit()
     }
 
     data.setType(XData::Data_Submit);
-    aFormSubmit(data, d->thread, j);
+    emit aFormSubmit(data, d->thread, j);
 
     d->pb_form_submit->setEnabled(false);
     d->pb_form_cancel->setEnabled(false);
@@ -1505,7 +1507,7 @@ void EventDlg::doFormCancel()
 
     XData data;
     data.setType(XData::Data_Cancel);
-    aFormCancel(data, d->thread, j);
+    emit aFormCancel(data, d->thread, j);
 
     d->pb_form_submit->setEnabled(false);
     d->pb_form_cancel->setEnabled(false);
@@ -1555,7 +1557,7 @@ void EventDlg::updateContact(const Jid &jid)
     if (d->jid.compare(jid, false)) {
         QString               rname  = d->jid.resource();
         QList<UserListItem *> ul     = d->pa->findRelevant(d->jid);
-        UserListItem *        u      = nullptr;
+        UserListItem         *u      = nullptr;
         int                   status = -1;
         if (!ul.isEmpty()) {
             u = ul.first();
@@ -1568,7 +1570,7 @@ void EventDlg::updateContact(const Jid &jid)
             } else {
                 // use specific
                 UserResourceList::ConstIterator rit = u->userResourceList().find(rname);
-                if (rit != u->userResourceList().end())
+                if (rit != u->userResourceList().constEnd())
                     status = makeSTATUS((*rit).status());
                 else
                     status = STATUS_OFFLINE;
@@ -1595,8 +1597,7 @@ void EventDlg::setTime(const QDateTime &t, bool late)
     QString str;
     // str.sprintf("<nobr>%02d/%02d %02d:%02d:%02d</nobr>", t.date().month(), t.date().day(), t.time().hour(),
     // t.time().minute(), t.time().second());
-    str = QString("<nobr>") + QLocale().toString(t, QLocale::ShortFormat);
-    +"</nobr>";
+    str = QString("<nobr>") + QLocale().toString(t, QLocale::ShortFormat) + "</nobr>";
     if (late)
         str = QString("<font color=\"red\">") + str + "</font>";
 
@@ -1642,8 +1643,7 @@ void EventDlg::updateEvent(const PsiEvent::Ptr &e)
         QString body(tr("Someone (maybe you) has requested access to the following resource:\n"
                         "URL: %1\n"
                         "Method: %2\n")
-                         .arg(confirm.url())
-                         .arg(confirm.method()));
+                         .arg(confirm.url(), confirm.method()));
 
         if (!confirm.hasId()) {
             body += tr("\n"
@@ -1676,7 +1676,7 @@ void EventDlg::updateEvent(const PsiEvent::Ptr &e)
 
     if (e->type() == PsiEvent::Message || e->type() == PsiEvent::HttpAuth) {
         MessageEvent::Ptr me = e.staticCast<MessageEvent>();
-        const Message &   m  = me->message();
+        const Message    &dm = me->message().displayMessage();
 
         // HTTP auth request buttons
         if (e->type() == PsiEvent::HttpAuth) {
@@ -1690,13 +1690,13 @@ void EventDlg::updateEvent(const PsiEvent::Ptr &e)
             d->pb_http_deny->show();
         }
 
-        bool xhtml = m.containsHTML() && PsiOptions::instance()->getOption("options.html.chat.render").toBool()
-            && !m.html().text().isEmpty();
-        QString txt = xhtml ? m.html().toString("div") : TextUtil::plain2rich(m.body());
+        bool xhtml = dm.containsHTML() && PsiOptions::instance()->getOption("options.html.chat.render").toBool()
+            && !dm.html().text().isEmpty();
+        QString txt = xhtml ? dm.html().toString("div") : TextUtil::plain2rich(dm.body());
 
         // show subject line if the incoming message has one
-        if (!m.subject().isEmpty() && !PsiOptions::instance()->getOption("options.ui.message.show-subjects").toBool())
-            txt = "<p><font color=\"red\"><b>" + tr("Subject:") + " " + TextUtil::plain2rich(m.subject())
+        if (!dm.subject().isEmpty() && !PsiOptions::instance()->getOption("options.ui.message.show-subjects").toBool())
+            txt = "<p><font color=\"red\"><b>" + tr("Subject:") + " " + TextUtil::plain2rich(dm.subject())
                 + "</b></font></p>" + (xhtml ? "" : "<br>") + txt;
 
         if (!xhtml) {
@@ -1710,13 +1710,13 @@ void EventDlg::updateEvent(const PsiEvent::Ptr &e)
 
         setHtml("<qt>" + txt + "</qt>");
 
-        d->le_subj->setText(m.subject());
+        d->le_subj->setText(dm.subject());
         d->le_subj->setCursorPosition(0);
 
-        d->thread = m.thread();
+        d->thread = dm.thread();
 
         // Form buttons
-        if (!m.getForm().fields().empty()) {
+        if (!dm.getForm().fields().empty()) {
             d->pb_chat->hide();
             d->pb_reply->hide();
             d->pb_quote->hide();
@@ -1729,12 +1729,18 @@ void EventDlg::updateEvent(const PsiEvent::Ptr &e)
             d->pb_form_submit->setEnabled(true);
             d->pb_form_cancel->setEnabled(true);
             // set title if specified
-            const XData &form = m.getForm();
+            const XData &form = dm.getForm();
             if (!form.title().isEmpty())
                 setWindowTitle(form.title());
 
             // show data form
             d->xdata->setForm(form, false);
+            auto xdfLFW = d->xdata->lastFocusabelWidget();
+            if (xdfLFW) {
+                setTabOrder(d->le_subj, d->xdata_form);
+                setTabOrder(xdfLFW, d->pb_form_submit); // FIXME doesn't work? why?
+            }
+            d->xdata_form->setFocus();
             d->xdata_form->show();
 
             // set instructions
@@ -1743,13 +1749,24 @@ void EventDlg::updateEvent(const PsiEvent::Ptr &e)
         }
 
         d->attachView->clear();
-        d->attachView->addUrlList(m.urlList());
+        auto attachments = dm.urlList();
+        // URL-only data references (some clients, and history saved by Psi
+        // builds that rewrote OOB) are attachments of this window too.
+        for (const auto &ref : dm.references()) {
+            if (ref.isValid() && ref.type() == Reference::Data && !ref.mediaSharing().isValid()) {
+                const QUrl source(ref.uri());
+                if (source.isValid() && !source.host().isEmpty()
+                    && (source.scheme() == QLatin1String("https") || source.scheme() == QLatin1String("http")))
+                    attachments.append(Url(ref.uri()));
+            }
+        }
+        d->attachView->addUrlList(attachments);
 
-        if (!m.mucInvites().isEmpty()) {
-            MUCInvite i = m.mucInvites().first();
-            d->attachView->gcAdd(m.from().full(), i.from().bare(), i.reason(), m.mucPassword());
-        } else if (!m.invite().isEmpty())
-            d->attachView->gcAdd(m.invite());
+        if (!dm.mucInvites().isEmpty()) {
+            MUCInvite i = dm.mucInvites().constFirst();
+            d->attachView->gcAdd(dm.from().full(), i.from().bare(), i.reason(), dm.mucPassword());
+        } else if (!dm.invite().isEmpty())
+            d->attachView->gcAdd(dm.invite());
         showHideAttachView();
     } else if (e->type() == PsiEvent::Auth) {
         AuthEvent::Ptr ae   = e.staticCast<AuthEvent>();
@@ -1802,7 +1819,7 @@ void EventDlg::updateEvent(const PsiEvent::Ptr &e)
     } else if (e->type() == PsiEvent::RosterExchange) {
         RosterExchangeEvent::Ptr re        = e.staticCast<RosterExchangeEvent>();
         int                      additions = 0, deletions = 0, modifications = 0;
-        for (RosterExchangeItem item : re->rosterExchangeItems()) {
+        for (const RosterExchangeItem &item : re->rosterExchangeItems()) {
             switch (item.action()) {
             case RosterExchangeItem::Add:
                 additions++;

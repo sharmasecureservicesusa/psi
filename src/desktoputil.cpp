@@ -19,25 +19,32 @@
 
 #include "desktoputil.h"
 
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QInputDialog>
+#include <QMessageBox>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
-#include <QSysInfo>
+#include <QStandardPaths>
 #include <QUrl>
 #ifdef Q_OS_WIN
+#include <QOperatingSystemVersion>
 #include <qt_windows.h>
 #endif
 
 #ifdef Q_OS_WIN
 QString defaultBrowser()
 {
-    QSettings settings("HKEY_CLASSES_ROOT\\HTTP\\shell\\open\\command", QSettings::NativeFormat);
-    QString   command = settings.value(".").toString();
-    QRegExp   rx("\"(.+)\"");
-    if (rx.indexIn(command) != -1)
-        return rx.capturedTexts()[1];
+    QSettings          settings("HKEY_CLASSES_ROOT\\HTTP\\shell\\open\\command", QSettings::NativeFormat);
+    QString            command = settings.value(".").toString();
+    QRegularExpression rx("\"(.+)\"");
+    auto               match = rx.match(command);
+    if (match.hasMatch())
+        return match.capturedTexts()[1];
     return command;
 }
 #endif
@@ -50,7 +57,7 @@ static bool doOpenUrl(const QUrl &url)
 #define QT_WA(unicode, ansi) unicode
     if (!handlers.contains(url.scheme())) {
         // on Vista it always returns iexplore.exe as default browser
-        bool oldStyleDefaultBrowserInfo = QSysInfo::WindowsVersion < QSysInfo::WV_VISTA;
+        bool oldStyleDefaultBrowserInfo = QOperatingSystemVersion::current().majorVersion() < 6; // 6 - Windows VISTA
 
         QFileInfo browserFileInfo(defaultBrowser());
         if (oldStyleDefaultBrowserInfo && browserFileInfo.fileName() == "iexplore.exe") {
@@ -92,6 +99,44 @@ bool DesktopUtil::openUrl(const QString &url)
 }
 
 bool DesktopUtil::openUrl(const QUrl &url) { return doOpenUrl(url); }
+
+bool DesktopUtil::openMediaUrl(const QUrl &url, QString &player, QWidget *parent)
+{
+    const auto tr = [](const char *text) { return QCoreApplication::translate("DesktopUtil", text); };
+    if (player.isEmpty() || !QFileInfo(player).isExecutable()) {
+        QStringList names, executables;
+        for (const auto &name : { QStringLiteral("mpv"), QStringLiteral("vlc"), QStringLiteral("smplayer") }) {
+            const auto executable = QStandardPaths::findExecutable(name);
+            if (!executable.isEmpty()) {
+                names.append(name);
+                executables.append(executable);
+            }
+        }
+        const auto browse = tr("Choose another player…");
+        names.append(browse);
+        bool       accepted = false;
+        const auto choice
+            = QInputDialog::getItem(parent, tr("External media player"), tr("Player:"), names, 0, false, &accepted);
+        if (!accepted)
+            return false;
+        if (choice == browse) {
+            player = QFileDialog::getOpenFileName(parent, tr("Choose media player executable"));
+            if (player.isEmpty())
+                return false;
+        } else {
+            player = executables.value(names.indexOf(choice));
+        }
+    }
+    const auto argument = url.isLocalFile() ? url.toLocalFile() : QString::fromLatin1(url.toEncoded());
+    if (!QFileInfo(player).isFile() || !QFileInfo(player).isExecutable()
+        || !QProcess::startDetached(player, { argument })) {
+        QMessageBox::warning(parent, tr("External media player"),
+                             tr("Could not start the media player. Choose another player and try again."));
+        player.clear();
+        return false;
+    }
+    return true;
+}
 
 /**
  * \brief Sets the handler for the given \a scheme to be the \a handler method provided by the \a receiver object.

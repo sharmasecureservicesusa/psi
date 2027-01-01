@@ -61,7 +61,7 @@ void ContactListModel::Private::realAddContact(PsiContact *contact)
     ContactListItem *root = static_cast<ContactListItem *>(q->root());
     ;
     if (accountsEnabled) {
-        PsiAccount *     account     = contact->account();
+        PsiAccount      *account     = contact->account();
         ContactListItem *accountItem = root->findAccount(account);
 
         if (!accountItem) {
@@ -106,7 +106,7 @@ void ContactListModel::Private::realAddContact(PsiContact *contact)
 
                 root->appendChild(groupItem);
                 groupItem->setExpanded(!collapsed.contains(groupItem->internalName()));
-                groupItem->setHidden(hidden.contains(groupItem->internalName()));
+                groupItem->setHidden(hidden.contains(groupItem->internalName()), false);
             }
             groupItem->appendChild(item);
 
@@ -119,11 +119,11 @@ void ContactListModel::Private::realAddContact(PsiContact *contact)
         monitoredContacts.insert(contact, q->toModelIndex(item));
     }
 
-    connect(contact, SIGNAL(destroyed(PsiContact *)), SLOT(removeContact(PsiContact *)));
-    connect(contact, SIGNAL(groupsChanged()), SLOT(contactGroupsChanged()));
-    connect(contact, SIGNAL(updated()), SLOT(contactUpdated()));
-    connect(contact, SIGNAL(alert()), SLOT(contactUpdated()));
-    connect(contact, SIGNAL(anim()), SLOT(contactUpdated()));
+    connect(contact, &PsiContact::destroyed, this, &Private::removeContact);
+    connect(contact, &PsiContact::groupsChanged, this, &Private::contactGroupsChanged);
+    connect(contact, &PsiContact::updated, this, &Private::contactUpdated);
+    connect(contact, &PsiContact::alert, this, &Private::contactUpdated);
+    connect(contact, &PsiContact::anim, this, &Private::contactUpdated);
 }
 
 void ContactListModel::Private::addContacts(const QList<PsiContact *> &contacts)
@@ -154,7 +154,7 @@ void ContactListModel::Private::updateContacts(const QList<PsiContact *> &contac
         QModelIndexList indexes2 = q->indexesFor(contact);
         indexes += indexes2;
 
-        for (const QModelIndex &index : indexes2) {
+        for (const QModelIndex &index : std::as_const(indexes2)) {
             QModelIndex parent = index.parent();
             int         row    = index.row();
             if (ranges.contains(parent)) {
@@ -189,6 +189,10 @@ void ContactListModel::Private::addOperation(PsiContact *contact, ContactListMod
         Q_ASSERT(false);
     }
 
+    if (operation == AddContact and !contact->account()) {
+        qFatal("no account");
+    }
+
     if (!operationQueue.contains(contact)) {
         operationQueue[contact] = operation;
     } else {
@@ -213,6 +217,10 @@ int ContactListModel::Private::simplifiedOperationList(int operations) const
 ContactListItem::SpecialGroupType ContactListModel::Private::specialGroupFor(PsiContact *contact)
 {
     ContactListItem::SpecialGroupType type = ContactListItem::SpecialGroupType::NoneSpecialGroupType;
+
+    // This affects only presentation. Never write the temporary group to the roster.
+    if (pendingFirst && groupsEnabled && contact->alerting())
+        return ContactListItem::SpecialGroupType::PendingEvents;
 
     if (contact->isPrivate()) {
         type = ContactListItem::SpecialGroupType::MucPrivateChatsSpecialGroupType;
@@ -278,7 +286,8 @@ void ContactListModel::Private::clear()
     q->beginResetModel();
 
     // disconnect accounts. they have nothing to update here after clear
-    for (const auto &child : q->root()->children()) {
+    const auto &children = q->root()->children();
+    for (const auto &child : children) {
         ContactListItem *item = static_cast<ContactListItem *>(child);
         if (item->isAccount()) {
             cleanUpAccount(item->account());
@@ -289,7 +298,11 @@ void ContactListModel::Private::clear()
 
     operationQueue.clear();
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QHashIterator<PsiContact *, QPersistentModelIndex> it(monitoredContacts);
+#else
+    QMultiHashIterator<PsiContact *, QPersistentModelIndex> it(monitoredContacts);
+#endif
     while (it.hasNext()) {
         it.next();
         disconnect(it.key(), nullptr, this, nullptr);
@@ -315,9 +328,15 @@ void ContactListModel::Private::addContact(PsiContact *contact)
 
 void ContactListModel::Private::removeContact(PsiContact *contact)
 {
-    Q_ASSERT(monitoredContacts.contains(contact));
-    if (!monitoredContacts.contains(contact))
+    // A contact can disappear before the deferred AddContact commit. Cancel
+    // that queued operation even when no model row has been created yet;
+    // otherwise the next commit dereferences an already destroyed contact.
+    const bool wasQueued = operationQueue.remove(contact) != 0;
+    if (!monitoredContacts.contains(contact)) {
+        if (!wasQueued)
+            qWarning("contact %s is not monitored", qUtf8Printable(contact->jid().full()));
         return;
+    }
 
     while (monitoredContacts.contains(contact)) {
         QModelIndex index = monitoredContacts.take(contact);
@@ -355,10 +374,16 @@ void ContactListModel::Private::contactUpdated()
     if (!monitoredContacts.contains(contact))
         return;
 
+    if (!groupsEnabled || contact->isSelf()) {
+        addOperation(contact, UpdateContact);
+        return;
+    }
+
     // Check for groups changing
     // Maybe very difficult and should be simplified?
     QList<ContactListItem *> groupItems;
-    for (const QPersistentModelIndex &index : monitoredContacts.values(contact)) {
+    const auto              &indexes = monitoredContacts.values(contact);
+    for (const QPersistentModelIndex &index : indexes) {
         ContactListItem *item   = q->toItem(index);
         ContactListItem *parent = item->parent();
         if (parent && parent->isGroup()) {
@@ -370,13 +395,16 @@ void ContactListModel::Private::contactUpdated()
     ContactListItem::SpecialGroupType specialGroupType = specialGroupFor(contact);
     if (specialGroupType == ContactListItem::SpecialGroupType::NoneSpecialGroupType) {
         QStringList groups1;
-        for (ContactListItem *item : groupItems) {
+        for (ContactListItem *item : std::as_const(groupItems)) {
             groups1 << item->name();
         }
         groups1.sort();
         QStringList groups2 = contact->groups();
         groups2.sort();
-        if (groups1 != groups2) {
+        // A real group may have the same translated name as a virtual one.
+        const bool wasSpecial = !groupItems.isEmpty()
+            && groupItems.first()->specialGroupType() != ContactListItem::SpecialGroupType::NoneSpecialGroupType;
+        if (wasSpecial || groups1 != groups2) {
             operation = Operation::ContactGroupsChanged;
         }
     } else if (groupItems.size() > 1
@@ -451,6 +479,7 @@ ContactListModel::ContactListModel(PsiContactList *contactList, QObject *parent)
     connect(d->contactList, SIGNAL(showAgentsChanged(bool)), SIGNAL(showTransportsChanged()));
     connect(d->contactList, SIGNAL(rosterRequestFinished()), SLOT(rosterRequestFinished()));
     connect(d->contactList, SIGNAL(contactSortStyleChanged(QString)), SIGNAL(contactSortStyleChanged()));
+    connect(contactList, &PsiContactList::accountOrderChanged, this, &ContactListModel::contactSortStyleChanged);
 }
 
 ContactListModel::~ContactListModel() { delete d; }
@@ -463,7 +492,7 @@ void ContactListModel::destroyingContactList()
     d->collapsed.clear();
     QList<ContactListItem *> list = static_cast<ContactListItem *>(root())->allChildren();
 
-    for (const auto *item : list) {
+    for (const auto *item : std::as_const(list)) {
         if (!item->expanded())
             d->collapsed << item->internalName();
 
@@ -477,6 +506,16 @@ void ContactListModel::destroyingContactList()
     d->clear();
 
     d->contactList = nullptr;
+    invalidateLayout();
+}
+
+bool ContactListModel::pendingFirst() const { return d->pendingFirst; }
+
+void ContactListModel::setPendingFirst(bool enabled)
+{
+    if (d->pendingFirst == enabled)
+        return;
+    d->pendingFirst = enabled;
     invalidateLayout();
 }
 
@@ -543,7 +582,8 @@ QModelIndexList ContactListModel::indexesFor(const PsiContact *contact) const
 {
     Q_ASSERT(contact);
     QModelIndexList result;
-    for (const auto &index : d->monitoredContacts.values(const_cast<PsiContact *>(contact))) {
+    const auto     &indexes = d->monitoredContacts.values(const_cast<PsiContact *>(contact));
+    for (const auto &index : indexes) {
         result << index;
     }
     return result;
@@ -602,6 +642,8 @@ bool ContactListModel::setData(const QModelIndex &index, const QVariant &data, i
         contact->activate();
         return true;
     } else if (role == Qt::EditRole) {
+        if (item->specialGroupType() == ContactListItem::SpecialGroupType::PendingEvents)
+            return false;
         QString name = data.toString();
         if (contact) {
             item->setName(name);
@@ -614,7 +656,7 @@ bool ContactListModel::setData(const QModelIndex &index, const QVariant &data, i
                     contacts << item->child(i)->contact();
             }
 
-            for (PsiContact *contact : contacts) {
+            for (PsiContact *contact : std::as_const(contacts)) {
                 QStringList groups = contact->groups();
                 groups.removeOne(oldName);
                 groups << name;
@@ -679,12 +721,13 @@ PsiContactList *ContactListModel::contactList() const { return d->contactList; }
 
 void ContactListModel::renameSelectedItem() { emit inPlaceRename(); }
 
-void ContactListModel::updateItem(ContactListItem *item)
+void ContactListModel::updateItem(ContactListItem *item, bool notifyModel)
 {
     Q_ASSERT(item);
 
     QModelIndex index = toModelIndex(item);
-    emit        dataChanged(index, index);
+    if (notifyModel)
+        emit dataChanged(index, index);
 }
 
 bool ContactListModel::showOffline() const

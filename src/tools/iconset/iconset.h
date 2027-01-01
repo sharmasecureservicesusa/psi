@@ -25,7 +25,7 @@
 #include <QList>
 #include <QObject>
 #include <QPixmap>
-#include <QRegExp>
+#include <QRegularExpression>
 #include <QSharedData>
 #include <QString>
 #include <QStringList>
@@ -44,12 +44,12 @@ public:
     bool isNull() const;
 
     const QPixmap &pixmap() const;
-    const QImage & image() const;
+    const QImage  &image() const;
     void           setPixmap(const QPixmap &);
     void           setImage(const QImage &);
 
-           operator const QPixmap &() const { return pixmap(); }
-           operator const QImage &() const { return image(); }
+    operator const QPixmap &() const { return pixmap(); }
+    operator const QImage &() const { return image(); }
     Impix &operator=(const QPixmap &from)
     {
         setPixmap(from);
@@ -121,7 +121,8 @@ public:
     const QByteArray &raw() const;
     QSize             size(const QSize &desiredSize = QSize()) const;
     bool              isScalable() const;
-    const QString &   mimeType() const;
+    bool              isVector() const;
+    const QString    &mimeType() const;
 
     virtual const Impix &impix() const;
     virtual const Impix &frameImpix() const;
@@ -136,8 +137,8 @@ public:
     virtual const QString &name() const;
     void                   setName(const QString &);
 
-    const QRegExp &regExp() const;
-    void           setRegExp(const QRegExp &);
+    const QRegularExpression &regExp() const;
+    void                      setRegExp(const QRegularExpression &);
 
     struct IconText {
         IconText(QString _lang, QString _text) : lang(_lang), text(_text) { }
@@ -181,17 +182,21 @@ private:
 
 class Iconset {
 public:
+    using value_type = PsiIcon *;
+
     enum class Format { Psi, KdeEmoticons };
 
     Iconset();
     Iconset(const Iconset &);
     ~Iconset();
 
-    Iconset &operator=(const Iconset &);
-    Iconset &operator+=(const Iconset &);
+    Iconset    &operator=(const Iconset &);
+    Iconset    &operator+=(const Iconset &);
+    inline bool operator==(const Iconset &other) const { return d == other.d; }
 
     void clear();
     int  count() const;
+    bool isEmpty() const;
 
     bool load(const QString &dir, Format format = Format::Psi);
 
@@ -199,14 +204,17 @@ public:
     void           setIcon(const QString &, const PsiIcon &);
     void           removeIcon(const QString &);
 
-    const QString &    id() const;
-    const QString &    name() const;
-    const QString &    version() const;
-    const QString &    description() const;
+    const QString &id() const;
+
+    const QString &name() const;
+    void           setName(const QString &name);
+
+    const QString     &version() const;
+    const QString     &description() const;
     const QStringList &authors() const;
-    const QString &    creation() const;
-    const QString &    homeUrl() const;
-    const int &        iconSize() const;
+    const QString     &creation() const;
+    const QString     &homeUrl() const;
+    const int         &iconSize() const;
 
     const QString &fileName() const;
     void           setFileName(const QString &);
@@ -226,12 +234,12 @@ public:
     static bool isSourceAllowed(const QFileInfo &fi);
     static void setSoundPrefs(QString unpackPath, QObject *receiver, const char *slot);
 
-    Iconset copy() const;
-    void    detach();
+    // Iconset copy() const;
+    // void detach();
 
 private:
     class Private;
-    QSharedDataPointer<Private> d;
+    QExplicitlySharedDataPointer<Private> d;
 };
 
 class IconsetFactory {
@@ -246,7 +254,7 @@ public:
         return iconPixmap(name, QSize(desiredSize, desiredSize));
     }
 
-    static const PsiIcon *   iconPtr(const QString &name);
+    static const PsiIcon    *iconPtr(const QString &name);
     static const QStringList icons();
 
     static const QByteArray raw(const QString &name);

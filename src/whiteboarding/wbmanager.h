@@ -24,73 +24,103 @@
 #ifndef WBMANAGER_H
 #define WBMANAGER_H
 
-#include "../sxe/sxemanager.h"
-#include "wbdlg.h"
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
 
-#include <QInputDialog>
-
-#define WBNS "http://www.w3.org/2000/svg"
-
-class WbRequest;
+#include <iris/xmpp-im/xmpp_jinglemessage.h>
+#include <iris/xmpp.h>
 
 namespace XMPP {
 class Client;
-class Jid;
 class Message;
+namespace Jingle {
+    class Session;
+    namespace SXE {
+        class Application;
+    }
 }
-using namespace XMPP;
+}
+class PsiAccount;
 
-/*! \brief The manager for whiteboard dialogs.
- *  The manager listen to SxeManager to pick up any new sessions negotiated by
- *  it and creates a dialog for each session.
+/*! \brief Incoming whiteboard sessions and proposals, and whiteboard support of contacts.
+ *  Whiteboards are Jingle sessions with the SVG whiteboard application type,
+ *  synchronized with Shared XML Editing (XEP-0284). They are shown in the call
+ *  window (CallDlg); the manager keeps incoming sessions and proposals until the
+ *  user opens their event.
  *
- *  The manager also provides a possibillity for the local client to start
- *  a new session negotiation with the desired contact.
+ *  Proposals (XEP-0353) ring all resources of the contact: the one that answers
+ *  with <proceed/> gets the session, whose sid is the proposal id.
  *
- *  \sa WbDlg
+ *  One instance per PsiAccount should be created.
  */
 class WbManager : public QObject {
     Q_OBJECT
 
 public:
-    /*! \brief Constructor.
-     *  Creates a new manager for the specified Client and PsiAccount
-     */
-    WbManager(XMPP::Client *client, PsiAccount *pa, SxeManager *sxemanager);
-    ~WbManager();
-    /*! \brief Returns true if features contains WBNS and the user wishes to accept the invitation. */
-    // static bool checkInvitation(const Jid &peer, const QList<QString> &features);
-    void requestActivated(int id);
+    /*! \brief An incoming invitation: a session, or a proposal that has no session yet.*/
+    struct Request {
+        int                                       id = 0;
+        XMPP::Jid                                 peer;
+        QPointer<XMPP::Jingle::SXE::Application> application;
+        QString                                   proposalId;
+    };
 
-public slots:
-    /*! \brief Opens the existing dialog to the specified contact or starts a new session negotiation if necessary.*/
-    void openWhiteboard(const Jid &target, const Jid &ownJid, bool groupChat, bool promptInitialDoc = true);
+    WbManager(XMPP::Client *client, PsiAccount *pa);
+    ~WbManager() override;
 
-private:
-    /*! \brief Return a pointer to a dialog to the specified contact.
-     *  If such dialog doesn't exits, returns 0.
-     */
-    WbDlg *findWbDlg(const Jid &target);
+    /*! \brief Takes an incoming Jingle session if it is a whiteboard. Returns false otherwise.*/
+    bool incomingSession(XMPP::Jingle::Session *session);
+    /*! \brief Takes the incoming request with \a id. Returns a request without peer if it is gone.*/
+    Request takeRequest(int id);
+    /*! \brief Returns true if \a jid advertises whiteboarding over Jingle SXE.*/
+    bool checkSupport(const XMPP::Jid &jid) const;
 
-    /*! \brief A pointer to the PsiAccount to pass to new dialogs.*/
-    PsiAccount *pa_;
-    /*! \brief A list of dialogs of established sessions.*/
-    QList<WbDlg *> dialogs_;
-    /*! \brief A pointer to the SxeManager used for negotiating sessions.*/
-    SxeManager *sxemanager_;
-
-    QList<WbRequest *> requests_;
+    /*! \brief Proposes a whiteboard to all resources of \a jid. Returns the proposal id or an empty string.*/
+    QString propose(const XMPP::Jid &jid);
+    /*! \brief Withdraws an outgoing proposal that was not answered yet.*/
+    void retract(const QString &id);
+    /*! \brief Accepts an incoming proposal; the session follows with proposalSession().*/
+    bool proceed(const QString &id);
+    /*! \brief Declines an incoming proposal.*/
+    void reject(const QString &id);
+    /*! \brief Ends the proposal of a session that was started with it.*/
+    void finish(const QString &id, bool success);
 
 signals:
-    void wbRequest(const Jid &peer, int id);
+    void wbRequest(const XMPP::Jid &peer, int id);
+    /*! \brief The incoming request \a id disappeared before it was opened.*/
+    void requestCancelled(int id);
+    /*! \brief An outgoing proposal is ringing at the contact's devices.*/
+    void proposalRinging(const QString &id);
+    /*! \brief A resource accepted the outgoing proposal: start the session to \a peer with the proposal id.*/
+    void proposalAccepted(const QString &id, const XMPP::Jid &peer);
+    /*! \brief The outgoing proposal was declined, or an accepted incoming one was withdrawn or ended.*/
+    void proposalClosed(const QString &id, const QString &message);
+    /*! \brief The session of an accepted incoming proposal arrived.*/
+    void proposalSession(const QString &id, XMPP::Jingle::SXE::Application *whiteboard);
 
-private slots:
-    /*! \brief Removes and deletes the dialog for the given session.*/
-    void removeDialog(WbDlg *dialog);
-    /*! \brief Returns a pointer to a new dialog to with given contact and session set.*/
-    void createWbDlg(SxeSession *session);
+private:
+    struct Proposal {
+        QString   id;
+        XMPP::Jid peer; // bare JID before the answer, then the answering resource
+        bool      incoming  = false;
+        bool      accepted  = false;
+        bool      finished  = false;
+    };
 
-    void checkInvitation(const Jid &peer, const QList<QString> &features, bool *result);
+    void       incomingMessageInitiation(const XMPP::Message                   &message,
+                                         const XMPP::Jingle::MessageInitiation &initiation);
+    Proposal  *proposal(const QString &id);
+    void       cancelRequest(const QString &proposalId);
+    bool       send(const Proposal &proposal, XMPP::Jingle::MessageInitiation::Action action,
+                    const QString &condition = {}, const QString &text = {});
+
+    XMPP::Client   *client_;
+    QList<Request>  requests_;
+    QList<Proposal> proposals_;
+    int             nextRequestId_ = 0;
 };
 
 #endif // WBMANAGER_H

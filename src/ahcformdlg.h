@@ -20,9 +20,9 @@
 #ifndef AHCFORMDLG_H
 #define AHCFORMDLG_H
 
+#include "iris/xmpp_jid.h"
+#include "iris/xmpp_xdata.h"
 #include "ui_ahcformdlg.h"
-#include "xmpp_jid.h"
-#include "xmpp_xdata.h"
 
 #include <QDialog>
 #include <QObject>
@@ -56,13 +56,16 @@ protected slots:
     void commandExecuted();
 
 private:
+    void updateFromCommand(const AHCommand &r);
+
+private:
     Ui::AHCFormDlg _ui;
-    PsiCon *       _psi;
-    QPushButton *  _pb_prev;
-    QPushButton *  _pb_next;
-    QPushButton *  _pb_complete;
-    QPushButton *  _pb_cancel;
-    XDataWidget *  _xdata;
+    PsiCon        *_psi;
+    QPushButton   *_pb_prev;
+    QPushButton   *_pb_next;
+    QPushButton   *_pb_complete;
+    QPushButton   *_pb_cancel;
+    XDataWidget   *_xdata;
 
     XMPP::Jid     _receiver;
     QString       node_;

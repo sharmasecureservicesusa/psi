@@ -17,14 +17,16 @@
  *
  */
 
+#include "contactsettings.h"
 #include "psicontactlist.h"
 
 #include "accountadddlg.h"
+#include "iris/xmpp_serverinfomanager.h"
 #include "psiaccount.h"
 #include "psicon.h"
+#include "psicontact.h"
 #include "psievent.h"
 #include "psioptions.h"
-#include "xmpp_serverinfomanager.h"
 
 #include <QTimer>
 
@@ -60,7 +62,7 @@ void PsiContactList::gracefulDeinit()
     deinitAccCounter_ = 0;
     decltype(accounts_) loggedAccs;
 
-    for (auto account : enabledAccounts_) {
+    for (auto account : std::as_const(enabledAccounts_)) {
         if (account->isAvailable()) {
             deinitAccCounter_++;
             loggedAccs.append(account);
@@ -156,9 +158,8 @@ PsiAccount *PsiContactList::defaultAccount() const
  * Creates new PsiAccount based on some initial settings. This is used by AccountAddDlg.
  */
 PsiAccount *PsiContactList::createAccount(const QString &name, const Jid &j, const QString &pass, bool opt_host,
-                                          const QString &host, int port, bool legacy_ssl_probe,
-                                          UserAccount::SSLFlag ssl, QString proxyID, const QString &tlsOverrideDomain,
-                                          const QByteArray &tlsOverrideCert)
+                                          const QString &host, int port, UserAccount::SSLFlag ssl, QString proxyID,
+                                          const QString &tlsOverrideDomain, const QByteArray &tlsOverrideCert)
 {
     UserAccount acc;
     acc.name = name;
@@ -169,12 +170,11 @@ PsiAccount *PsiContactList::createAccount(const QString &name, const Jid &j, con
         acc.pass     = pass;
     }
 
-    acc.opt_host         = opt_host;
-    acc.host             = host;
-    acc.port             = quint16(port);
-    acc.ssl              = ssl;
-    acc.proxyID          = proxyID;
-    acc.legacy_ssl_probe = legacy_ssl_probe;
+    acc.opt_host = opt_host;
+    acc.host     = host;
+    acc.port     = quint16(port);
+    acc.ssl      = ssl;
+    acc.proxyID  = proxyID;
 
     acc.tog_offline = showOffline();
     acc.tog_agents  = showAgents();
@@ -206,6 +206,7 @@ void PsiContactList::createAccount(const UserAccount &acc)
 void PsiContactList::removeAccount(PsiAccount *account)
 {
     emit accountRemoved(account);
+    account->contactSettings()->discardAccount();
     account->deleteQueueFile();
     delete account;
     emit saveAccounts();
@@ -273,7 +274,7 @@ void PsiContactList::loadAccounts(const UserAccountList &_list)
 {
     UserAccountList list = _list;
     emit            beginBulkContactUpdate();
-    for (UserAccount account : list)
+    for (const UserAccount &account : list)
         loadAccount(account);
     emit endBulkContactUpdate();
 
@@ -312,6 +313,7 @@ void PsiContactList::setAccountsOrder(QList<PsiAccount *> accounts)
         }
     }
     if (needSave) {
+        emit accountOrderChanged();
         emit saveAccounts();
     }
 }
@@ -425,7 +427,7 @@ PsiAccount *PsiContactList::tryQueueLowestEventId(bool includeDND)
     int         low_id    = 0;
     int         low_prior = EventPriorityDontCare;
 
-    for (PsiAccount *account : enabledAccounts_) {
+    for (PsiAccount *account : std::as_const(enabledAccounts_)) {
         int n = account->eventQueue()->nextId();
         if (n == -1)
             continue;
@@ -479,8 +481,8 @@ void PsiContactList::addEnabledAccount(PsiAccount *account)
         return;
 
     enabledAccounts_.append(account);
-    connect(account, SIGNAL(addedContact(PsiContact *)), SLOT(accountAddedContact(PsiContact *)));
-    connect(account, SIGNAL(removedContact(PsiContact *)), SLOT(accountRemovedContact(PsiContact *)));
+    connect(account, &PsiAccount::addedContact, this, &PsiContactList::accountAddedContact);
+    connect(account, &PsiAccount::removedContact, this, &PsiContactList::accountRemovedContact);
 
     emit beginBulkContactUpdate();
     accountAddedContact(account->selfContact());
@@ -499,8 +501,8 @@ void PsiContactList::removeEnabledAccount(PsiAccount *account)
     for (PsiContact *contact : account->contactList())
         accountRemovedContact(contact);
     emit endBulkContactUpdate();
-    disconnect(account, SIGNAL(addedContact(PsiContact *)), this, SLOT(accountAddedContact(PsiContact *)));
-    disconnect(account, SIGNAL(removedContact(PsiContact *)), this, SLOT(accountRemovedContact(PsiContact *)));
+    disconnect(account, &PsiAccount::addedContact, this, &PsiContactList::accountAddedContact);
+    disconnect(account, &PsiAccount::removedContact, this, &PsiContactList::accountRemovedContact);
     enabledAccounts_.removeAll(account);
 }
 

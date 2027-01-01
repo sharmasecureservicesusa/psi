@@ -19,11 +19,11 @@
 
 #include "popupmanager.h"
 
+#include "iris/xmpp_jid.h"
 #include "psiaccount.h"
 #include "psicon.h"
 #include "psioptions.h"
 #include "psipopupinterface.h"
-#include "xmpp_jid.h"
 
 #include <QPluginLoader>
 #include <QtPlugin>
@@ -42,7 +42,7 @@ struct OptionValue {
     int     optionValue; // value in secconds
     int     id;
 
-    bool operator==(const OptionValue &other) { return optionName == other.optionName; }
+    bool operator==(const OptionValue &other) const { return optionName == other.optionName; }
 };
 
 class PopupManager::Private {
@@ -52,9 +52,9 @@ public:
 
     PsiPopupInterface *popup(const QString &name)
     {
-        PsiPopupInterface *      ppi    = nullptr;
+        PsiPopupInterface       *ppi    = nullptr;
         PsiPopupPluginInterface *plugin = nullptr;
-        if (popups_.keys().contains(name)) {
+        if (popups_.contains(name)) {
             plugin = popups_.value(name);
         }
         if (plugin) {
@@ -99,7 +99,7 @@ public:
         return defaultTimeout * 1000;
     }
 
-    PsiCon *                                 psi_;
+    PsiCon                                  *psi_;
     int                                      lastCustomType_;
     QList<OptionValue>                       options_;
     QMap<QString, PsiPopupPluginInterface *> popups_;
@@ -138,7 +138,8 @@ PopupManager::PopupManager(PsiCon *psi)
 
     d->options_ += initList;
 
-    for (QObject *plugin : QPluginLoader::staticInstances()) {
+    const auto &stPlugins = QPluginLoader::staticInstances();
+    for (QObject *plugin : stPlugins) {
         PsiPopupPluginInterface *ppi = qobject_cast<PsiPopupPluginInterface *>(plugin);
         if (ppi && ppi->isAvailable()) {
             d->popups_.insert(ppi->name(), ppi);
@@ -150,7 +151,7 @@ PopupManager::~PopupManager() { delete d; }
 
 int PopupManager::registerOption(const QString &name, int initValue, const QString &path)
 {
-    for (const OptionValue &v : d->options_) {
+    for (const OptionValue &v : std::as_const(d->options_)) {
         if (v.optionName == name)
             return v.id;
     }
@@ -179,7 +180,7 @@ void PopupManager::setValue(const QString &name, int value)
 
 int PopupManager::value(const QString &name) const
 {
-    for (const OptionValue &v : d->options_) {
+    for (const OptionValue &v : std::as_const(d->options_)) {
         if (v.optionName == name)
             return v.optionValue;
     }
@@ -189,7 +190,7 @@ int PopupManager::value(const QString &name) const
 
 const QString PopupManager::optionPath(const QString &name) const
 {
-    for (const OptionValue &v : d->options_) {
+    for (const OptionValue &v : std::as_const(d->options_)) {
         if (v.optionName == name)
             return v.optionPath;
     }
@@ -200,7 +201,7 @@ const QString PopupManager::optionPath(const QString &name) const
 const QStringList PopupManager::optionsNamesList() const
 {
     QStringList ret;
-    for (const OptionValue &v : d->options_)
+    for (const OptionValue &v : std::as_const(d->options_))
         ret.append(v.optionName);
 
     return ret;
@@ -252,7 +253,7 @@ QString PopupManager::currentType() const
 
 Q_IMPORT_PLUGIN(PsiPopupPlugin)
 
-#if defined(Q_OS_MAC) && defined(HAVE_GROWL)
+#if defined(Q_OS_MACOS) && defined(HAVE_GROWL)
 Q_IMPORT_PLUGIN(PsiGrowlNotifierPlugin)
 #endif
 

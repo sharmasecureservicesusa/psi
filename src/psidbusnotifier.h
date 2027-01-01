@@ -29,8 +29,10 @@
 #define QT_STATICPLUGIN
 #endif
 
+#include "iris/xmpp_jid.h"
 #include "psipopupinterface.h"
-#include "xmpp_jid.h"
+
+#include <QPointer>
 
 class QDBusPendingCallWatcher;
 class QTimer;
@@ -50,20 +52,26 @@ public:
 
 private slots:
     void popupClosed(uint id, uint reason);
+    void actionInvoked(uint id, const QString &actionKey);
     void asyncCallFinished(QDBusPendingCallWatcher *);
     void readyToDie();
 
 private:
     static bool        checkServer();
     static QStringList capabilities();
+    // An incoming call or whiteboard invitation: the notification has Accept and Decline and stays
+    // until the invitation leaves the event queue.
+    bool isInvitation() const;
+    void closeNotification();
 
 private:
-    Jid                jid_;
-    uint               id_;
-    PsiAccount *       account_;
-    PsiEvent::Ptr      event_;
-    QTimer *           lifeTimer_;
-    static QStringList caps_;
+    Jid                  jid_;
+    uint                 id_;
+    QPointer<PsiAccount> account_;
+    PsiEvent::Ptr        event_;
+    QTimer              *lifeTimer_;
+    bool                 closeWhenShown_ = false;
+    static QStringList   caps_;
 };
 
 class PsiDBusNotifierPlugin : public QObject, public PsiPopupPluginInterface {
@@ -72,9 +80,9 @@ class PsiDBusNotifierPlugin : public QObject, public PsiPopupPluginInterface {
     Q_INTERFACES(PsiPopupPluginInterface)
 
 public:
-    virtual QString            name() const { return "DBus"; }
-    virtual PsiPopupInterface *popup(QObject *p) { return new PsiDBusNotifier(p); }
-    virtual bool               isAvailable() { return PsiDBusNotifier::isAvailable(); }
+    QString            name() const override { return "DBus"; }
+    PsiPopupInterface *popup(QObject *p) override { return new PsiDBusNotifier(p); }
+    bool               isAvailable() const override { return PsiDBusNotifier::isAvailable(); }
 };
 
 #endif // PSIDBUSNOTIFIER_H

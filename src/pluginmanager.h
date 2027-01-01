@@ -6,6 +6,7 @@
 #ifndef PLUGINMANAGER_H
 #define PLUGINMANAGER_H
 
+#include "contactcapabilitiesaccessor.h"
 #include "psiplugin.h"
 
 #include <QDomElement>
@@ -15,8 +16,10 @@
 #include <QMenu>
 #include <QtCore>
 
-//#define PLUGINS_NO_DEBUG
+// #define PLUGINS_NO_DEBUG
 
+struct AccountIncomingMessage;
+class EncryptionMethodProvider;
 class MessageView;
 class PluginHost;
 class PsiAccount;
@@ -67,6 +70,7 @@ public:
 
     bool    isAvailable(const QString &plugin) const;
     bool    isEnabled(const QString &plugin) const;
+    QString enableError(const QString &plugin) const;
     QString pathToPlugin(const QString &plugin) const;
     // QString  shortName(const QString &plugin) const;
     QString  pluginName(const QString &shortName) const;
@@ -79,6 +83,8 @@ public:
 
     bool processEvent(PsiAccount *account, QDomElement &eventXml);
     bool processMessage(PsiAccount *account, const QString &jidFrom, const QString &body, const QString &subject);
+    void notifyDirectMessage(PsiAccount *account, const AccountIncomingMessage &incoming);
+    QString sendDirectMessage(int account, const QString &jid, const QString &body, bool requireEncryption);
     bool processOutgoingMessage(PsiAccount *account, const QString &jidTo, QString &body, const QString &type,
                                 QString &subject);
     void processOutgoingStanza(PsiAccount *account, QDomElement &stanza);
@@ -98,6 +104,7 @@ public:
     bool hasGCToolBarButton(const QString &plugin) const;
     void addAccountMenu(QMenu *menu, PsiAccount *account);
     void addContactMenu(QMenu *menu, PsiAccount *account, QString jid);
+    void addMucOccupantMenu(QMenu *menu, PsiAccount *account, const QString &jid);
 
     void setupChatTab(QWidget *tab, PsiAccount *account, const QString &contact);
     void setupGCTab(QWidget *tab, PsiAccount *account, const QString &contact);
@@ -109,18 +116,12 @@ public:
     QIcon       icon(const QString &plugin) const;
     QStringList pluginFeatures() const;
 
-    bool decryptMessageElement(PsiAccount *account, QDomElement &message) const;
-    bool encryptMessageElement(PsiAccount *account, QDomElement &message) const;
-
-    QStringList messageViewJSFilters() const;
-
     QList<QAction *> globalAboutMenuActions() const;
 
     static const QString loadOptionPrefix;
     static const QString pluginOptionPrefix;
 
 signals:
-    void jsFiltersUpdated();
     void accountBeforeLogin(int account_id);
     void accountLoggedOut(int account_id);
     void pluginEnabled(const QString &shortName);
@@ -128,11 +129,15 @@ signals:
 
 private:
     PluginManager();
-    PsiCon *            psi_;
+    PsiCon             *psi_;
     void                loadAllPlugins();
     bool                verifyStanza(const QString &stanza);
     QList<PluginHost *> updatePluginsList();
     void                loadPluginIfEnabled(PluginHost *plugin);
+    bool registerEncryptionMethod(PluginHost *plugin, EncryptionMethodProvider *method, QObject *pluginLifetime);
+    void unregisterEncryptionMethod(PluginHost *plugin, EncryptionMethodProvider *method);
+    void unregisterEncryptionMethods(PluginHost *plugin);
+    void encryptionMethodStateChanged(PluginHost *plugin, EncryptionMethodProvider *method);
 
     static PluginManager *instance_;
 
@@ -149,14 +154,19 @@ private:
     // sorted by priority
     QList<PluginHost *> pluginsByPriority_;
 
+    struct EncryptionMethodRegistration {
+        PluginHost               *plugin = nullptr;
+        EncryptionMethodProvider *method = nullptr;
+        QString                   methodId;
+        QPointer<QObject>         lifetime;
+    };
+    QHash<EncryptionMethodProvider *, EncryptionMethodRegistration> encryptionMethods_;
+
     QList<QCA::DirWatch *> dirWatchers_;
 
     // Options widget provides by plugin on opt_plugins
     QPointer<QWidget>             optionsWidget_;
     QList<OAH_PluginOptionsTab *> settingsTabs_; // to be inserted into global list
-
-    QMultiMap<PsiPlugin::Priority, std::pair<QString, QString>> _messageViewJSFilters; // priority -> <js, uuid>
-    QTimer *                                                    _messageViewJSFiltersTimer = nullptr;
 
     class StreamWatcher;
     bool    incomingXml(int account, const QDomElement &eventXml);
@@ -187,8 +197,12 @@ private:
     QString     statusMessage(int account, const QString &jid) const;
     QStringList resources(int account, const QString &jid) const;
     QString     realJid(int account, const QString &jid) const;
+    QString     mucNick(int account, const QString &mucJid) const;
     QStringList mucNicks(int account, const QString &mucJid) const;
     bool        hasCaps(int account, const QString &jid, const QStringList &caps);
+    bool        contactCapabilities(int account, const QString &jid, QStringList &features) const;
+    QMetaObject::Connection requestContactCapabilities(int account, const QString &jid, QObject *context,
+                                                       ContactCapabilitiesAccessingHost::Completion completion);
 
     bool setActivity(int account, const QString &Jid, QDomElement xml);
     bool setMood(int account, const QString &Jid, QDomElement xml);
@@ -214,9 +228,6 @@ private:
     void createNewMessageEvent(int account, QDomElement const &element);
 
     void updateFeatures();
-
-    QString installChatLogJSDataFilter(const QString &js, PsiPlugin::Priority priority = PsiPlugin::PriorityNormal);
-    void    uninstallChatLogJSDataFilter(const QString &id);
 
     friend class PluginHost;
 

@@ -1,286 +1,266 @@
 /*
- * bookmarkmanager.cpp
- * Copyright (C) 2006-2008  Remko Troncon, Michail Pishchagin
- *
- * This program is free software; you can redistribute it and/or
- * modify it under the terms of the GNU General Public License
- * as published by the Free Software Foundation; either version 2
- * of the License, or (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- *
+ * bookmarkmanager.cpp - Psi bookmark presentation and local MUC preferences
+ * Copyright (C) 2006-2008 Remko Troncon, Michail Pishchagin
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
-
 #include "bookmarkmanager.h"
 
+#include "contactsettings.h"
+#include "iris/xmpp_bookmarkmanager.h"
 #include "psiaccount.h"
-#include "psioptions.h"
-#include "xmpp_client.h"
-#include "xmpp_task.h"
-#include "xmpp_xmlcommon.h"
 
-// -----------------------------------------------------------------------------
+#include <QHash>
+#include <QSet>
+#include <QStringList>
 
-class BookmarkTask : public Task {
-public:
-    BookmarkTask(Task *parent) : Task(parent) { }
+#include <algorithm>
 
-    void set(const QList<URLBookmark> &urls, const QList<ConferenceBookmark> &conferences)
-    {
-        // Store it here to take back if necessary
-        urls_        = urls;
-        conferences_ = conferences;
+namespace {
+XMPP::NativeBookmark asNative(const ConferenceBookmark &room)
+{
+    return XMPP::NativeBookmark::create(room.jid(), room.name(),
+        room.autoJoin() == ConferenceBookmark::Always
+            || room.autoJoin() == ConferenceBookmark::ExceptThisComputer,
+        room.nick(), room.password());
+}
 
-        iq_ = createIQ(doc(), "set", "", id());
+QList<XMPP::NativeBookmark> asNative(const QList<ConferenceBookmark> &rooms)
+{
+    QList<XMPP::NativeBookmark> result;
+    result.reserve(rooms.size());
+    for (const auto &room : rooms)
+        result.append(asNative(room));
+    return result;
+}
 
-        QDomElement prvt = doc()->createElementNS("jabber:iq:private", "query");
-        iq_.appendChild(prvt);
+QList<XMPP::BookmarkUrl> asIrisUrls(const QList<URLBookmark> &urls)
+{
+    QList<XMPP::BookmarkUrl> result;
+    result.reserve(urls.size());
+    for (const auto &url : urls)
+        result.append({ url.name(), url.url() });
+    return result;
+}
 
-        QDomElement storage = doc()->createElementNS("storage:bookmarks", "storage");
-        prvt.appendChild(storage);
-
-        for (URLBookmark u : urls)
-            storage.appendChild(u.toXml(*doc()));
-        for (ConferenceBookmark c : conferences)
-            storage.appendChild(c.toXml(*doc()));
-    }
-
-    void get()
-    {
-        iq_ = createIQ(doc(), "get", "", id());
-
-        QDomElement prvt = doc()->createElementNS("jabber:iq:private", "query");
-        iq_.appendChild(prvt);
-
-        QDomElement bookmarks = doc()->createElementNS("storage:bookmarks", "storage");
-        prvt.appendChild(bookmarks);
-    }
-
-    void onGo() { send(iq_); }
-
-    bool take(const QDomElement &x)
-    {
-        if (!iqVerify(x, "", id()))
+bool validConferences(const QList<ConferenceBookmark> &rooms)
+{
+    QSet<QString> ids;
+    for (const auto &room : rooms) {
+        if (!room.jid().isValid() || room.jid().isEmpty() || !room.jid().resource().isEmpty()
+            || ids.contains(room.jid().bare()))
             return false;
-
-        if (x.attribute("type") == "result") {
-            QDomElement q = queryTag(x);
-            for (QDomNode n = q.firstChild(); !n.isNull(); n = n.nextSibling()) {
-                QDomElement e = n.toElement();
-                if (!e.isNull() && e.tagName() == "storage" && e.namespaceURI() == "storage:bookmarks") {
-                    for (QDomNode m = e.firstChild(); !m.isNull(); m = m.nextSibling()) {
-                        QDomElement f = m.toElement();
-                        if (f.isNull())
-                            continue;
-
-                        if (f.tagName() == "url") {
-                            URLBookmark u(f);
-                            if (!u.isNull())
-                                urls_ += u;
-                        } else if (f.tagName() == "conference") {
-                            ConferenceBookmark c(f);
-                            if (!c.isNull()) {
-                                conferences_ += c;
-                            }
-                        }
-                    }
-                }
-            }
-            setSuccess();
-        } else {
-            setError(x);
-        }
-        return true;
+        ids.insert(room.jid().bare());
     }
+    return true;
+}
+} // namespace
 
-    const QList<URLBookmark> &urls() const { return urls_; }
-
-    const QList<ConferenceBookmark> &conferences() const { return conferences_; }
-
-private:
-    QDomElement               iq_;
-    QList<URLBookmark>        urls_;
-    QList<ConferenceBookmark> conferences_;
+class BookmarkManager::Private {
+public:
+    PsiAccount *account = nullptr;
+    XMPP::BookmarksManager *protocol = nullptr;
+    QList<URLBookmark> urls;
+    QList<ConferenceBookmark> conferences;
 };
 
-// -----------------------------------------------------------------------------
-
-BookmarkManager::BookmarkManager(PsiAccount *account) : account_(account), accountAvailable_(false), isAvailable_(false)
+BookmarkManager::BookmarkManager(PsiAccount *account) : QObject(account), d(std::make_unique<Private>())
 {
-    connect(account_, SIGNAL(updatedActivity()), SLOT(accountStateChanged()));
+    d->account = account;
+    d->protocol = new XMPP::BookmarksManager(account->client(), this);
+
+    connect(account, &PsiAccount::updatedActivity, this, [this] {
+        d->protocol->setOnline(d->account->isAvailable());
+    });
+    connect(d->protocol, &XMPP::BookmarksManager::availabilityChanged, this,
+            [this](bool) { emit availabilityChanged(); });
+    connect(d->protocol, &XMPP::BookmarksManager::conferencesChanged,
+            this, &BookmarkManager::syncConferences);
+    connect(d->protocol, &XMPP::BookmarksManager::urlsChanged,
+            this, &BookmarkManager::syncUrls);
+    connect(d->protocol, &XMPP::BookmarksManager::bookmarksSaved,
+            this, &BookmarkManager::bookmarksSaved);
+    connect(d->protocol, &XMPP::BookmarksManager::syncError,
+            this, &BookmarkManager::syncError);
+    connect(d->protocol, &XMPP::BookmarksManager::conferenceUpdated, this,
+            [this](const XMPP::NativeBookmark &room, XMPP::BookmarksManager::ChangeSource source) {
+        if (source == XMPP::BookmarksManager::ChangeSource::Push)
+            emit remoteConferenceChanged(room.room(), room.autoJoin(), false);
+    });
+    connect(d->protocol, &XMPP::BookmarksManager::conferenceRemoved, this,
+            [this](const XMPP::Jid &room, XMPP::BookmarksManager::ChangeSource source) {
+        if (source == XMPP::BookmarksManager::ChangeSource::Push)
+            emit remoteConferenceChanged(room, false, true);
+    });
+    d->protocol->setOnline(account->isAvailable());
 }
 
-bool BookmarkManager::isAvailable() const { return isAvailable_; }
+BookmarkManager::~BookmarkManager() = default;
+bool BookmarkManager::isAvailable() const { return d->protocol->isAvailable(); }
+bool BookmarkManager::isBookmarked(const XMPP::Jid &jid) { return indexOfConference(jid) >= 0; }
 
-void BookmarkManager::setIsAvailable(bool available)
+const QList<URLBookmark> &BookmarkManager::urls() const { return d->urls; }
+const QList<ConferenceBookmark> &BookmarkManager::conferences() const { return d->conferences; }
+
+int BookmarkManager::indexOfConference(const XMPP::Jid &jid) const
 {
-    if (available != isAvailable_) {
-        isAvailable_ = available;
-        emit availabilityChanged();
-    }
-}
-
-bool BookmarkManager::isBookmarked(const XMPP::Jid &j) { return indexOfConference(j) >= 0; }
-
-void BookmarkManager::addConference(const ConferenceBookmark &newb)
-{
-    if (!isAvailable_ && !newb.isNull())
-        return;
-    auto it = std::find_if(conferences_.begin(), conferences_.end(),
-                           [newb](auto const &c) { return newb.jid().compare(c.jid(), false); });
-    if (it == conferences_.end()) {
-        auto copy = conferences_;
-        copy.append(newb);
-        setBookmarks(copy);
-    }
-}
-
-void BookmarkManager::removeConference(const XMPP::Jid &j)
-{
-    if (isAvailable_) {
-        QList<ConferenceBookmark> confs;
-        for (ConferenceBookmark c : conferences_) {
-            if (!c.jid().compare(j, false)) {
-                confs.push_back(c);
-            }
-        }
-        setBookmarks(confs);
-    }
-}
-
-const QList<URLBookmark> &BookmarkManager::urls() const { return urls_; }
-
-const QList<ConferenceBookmark> &BookmarkManager::conferences() const { return conferences_; }
-
-int BookmarkManager::indexOfConference(const XMPP::Jid &j) const
-{
-    if (isAvailable_) {
-        int i = 0;
-        for (ConferenceBookmark c : conferences_) {
-            if (c.jid().compare(j, false)) {
+    if (isAvailable()) {
+        for (int i = 0; i < d->conferences.size(); ++i)
+            if (d->conferences.at(i).jid().compare(jid, false))
                 return i;
-            }
-            i++;
-        }
     }
     return -1;
 }
 
-QString BookmarkManager::conferenceName(const Jid &j) const
+QString BookmarkManager::conferenceName(const XMPP::Jid &jid) const
 {
-    int index = indexOfConference(j);
-    if (index >= 0) {
-        return conferences_[index].name();
+    const int index = indexOfConference(jid);
+    return index < 0 ? QString() : d->conferences.at(index).name();
+}
+
+void BookmarkManager::syncUrls()
+{
+    QList<URLBookmark> result;
+    for (const auto &url : d->protocol->urls())
+        result.append(URLBookmark(url.name, url.url));
+    if (result == d->urls)
+        return;
+    d->urls = result;
+    emit urlsChanged(d->urls);
+}
+
+void BookmarkManager::syncConferences()
+{
+    const auto *settings = d->account->contactSettings();
+    QList<ConferenceBookmark> rooms;
+    for (const auto &native : d->protocol->conferences()) {
+        ConferenceBookmark bookmark(native.name(), native.room(),
+            native.autoJoin() ? ConferenceBookmark::Always : ConferenceBookmark::Never,
+            native.nick(), native.password());
+        const auto policy = settings->bookmark(native.room().bare()).policy;
+        if (policy == ContactSettings::AutoJoin::OnlyHere)
+            bookmark.setAutoJoin(ConferenceBookmark::OnlyThisComputer);
+        else if (policy == ContactSettings::AutoJoin::ExceptHere)
+            bookmark.setAutoJoin(ConferenceBookmark::ExceptThisComputer);
+        bookmark.setStoreHistory(d->account->mucHistoryEnabled(native.room()));
+        rooms.append(bookmark);
     }
-    return QString();
+    if (d->conferences == rooms)
+        return;
+    d->conferences = rooms;
+    emit conferencesChanged(d->conferences);
 }
 
-void BookmarkManager::accountStateChanged()
+void BookmarkManager::updateLocalPreferences(const QList<ConferenceBookmark> &baseline,
+                                             const QList<ConferenceBookmark> &edited)
 {
-    if (!account_->isAvailable()) {
-        setIsAvailable(false);
-    }
+    QHash<QString, ConferenceBookmark> old;
+    for (const auto &room : baseline)
+        old.insert(room.jid().bare(), room);
 
-    if (account_->isAvailable() && !accountAvailable_) {
-        getBookmarks();
-    }
-
-    accountAvailable_ = account_->isAvailable();
-}
-
-void BookmarkManager::getBookmarks()
-{
-    BookmarkTask *t = new BookmarkTask(account_->client()->rootTask());
-    connect(t, SIGNAL(finished()), SLOT(getBookmarks_finished()));
-    t->get();
-    t->go(true);
-}
-
-void BookmarkManager::setBookmarks(const QList<URLBookmark> &urls, const QList<ConferenceBookmark> &conferences)
-{
-    BookmarkTask *t = new BookmarkTask(account_->client()->rootTask());
-    connect(t, SIGNAL(finished()), SLOT(setBookmarks_finished()));
-    t->set(urls, conferences);
-    t->go(true);
-}
-
-void BookmarkManager::setBookmarks(const QList<URLBookmark> &urls) { setBookmarks(urls, conferences()); }
-
-void BookmarkManager::setBookmarks(const QList<ConferenceBookmark> &conferences) { setBookmarks(urls(), conferences); }
-
-void BookmarkManager::getBookmarks_finished()
-{
-    BookmarkTask *t = static_cast<BookmarkTask *>(sender());
-    if (t->success()) {
-        bool urlsWereChanged        = urls_ != t->urls();
-        bool conferencesWereChanged = conferences_ != t->conferences();
-        urls_                       = t->urls();
-        QStringList   localMucs     = account_->localMucBookmarks();
-        QStringList   mucIgnore     = account_->ignoreMucBookmarks();
-        QSet<QString> strippedMucs;
-        for (const QString &m : localMucs) {
-            Jid j(m);
-            if (j.isValid()) {
-                strippedMucs.insert(j.bare());
-            }
+    using Join = ContactSettings::AutoJoin;
+    auto *settings = d->account->contactSettings();
+    bool changed = false;
+    QSet<QString> requested;
+    for (const auto &room : edited) {
+        const QString id = room.jid().bare();
+        requested.insert(id);
+        const auto prev = old.constFind(id);
+        // A stale dialog editing a title or history must not overwrite
+        // a concurrent change to the local autojoin policy or saved nick.
+        if (prev == old.cend() || prev->autoJoin() != room.autoJoin()
+            || (room.autoJoin() == ConferenceBookmark::OnlyThisComputer && prev->nick() != room.nick())) {
+            auto policy = Join::Server;
+            if (room.autoJoin() == ConferenceBookmark::OnlyThisComputer)
+                policy = Join::OnlyHere;
+            else if (room.autoJoin() == ConferenceBookmark::ExceptThisComputer)
+                policy = Join::ExceptHere;
+            changed |= settings->setBookmark(id, policy, room.nick());
         }
-
-        conferences_ = t->conferences();
-        for (auto &muc : conferences_) {
-            if (strippedMucs.contains(muc.jid().bare())) {
-                muc.setAutoJoin(ConferenceBookmark::OnlyThisComputer);
-            }
-            if (mucIgnore.contains(muc.jid().bare())) {
-                muc.setAutoJoin(ConferenceBookmark::ExceptThisComputer);
-            }
+        if (prev == old.cend() || prev->storeHistory() != room.storeHistory()) {
+            changed |= settings->historyEnabled(id) != room.storeHistory();
+            settings->setHistoryEnabled(id, room.storeHistory());
         }
+    }
+    for (const auto &room : baseline) {
+        const auto id = room.jid().bare();
+        if (!requested.contains(id)) {
+            changed |= settings->setBookmark(id, Join::Server);
+            changed |= settings->historyEnabled(id);
+            settings->setHistoryEnabled(id, false);
+        }
+    }
+    if (changed)
+        syncConferences();
+}
 
-        if (urlsWereChanged)
-            emit urlsChanged(urls_);
-        if (conferencesWereChanged)
-            emit conferencesChanged(conferences_);
+bool BookmarkManager::setBookmarks(const QList<URLBookmark> &urls,
+                                    const QList<ConferenceBookmark> &conferences)
+{
+    if (!validConferences(conferences)) {
+        emit syncError(QStringLiteral("Invalid conference bookmark list"));
+        return false;
+    }
+    // Never treat URL save success as implicit consent to a destructive
+    // Private XML write when the server uses XEP-0402.
+    const auto old = d->conferences;
+    if (!d->protocol->setBookmarks(asIrisUrls(urls), asNative(conferences)))
+        return false;
+    updateLocalPreferences(old, conferences);
+    return true;
+}
 
-        setIsAvailable(true);
-    } else {
-        setIsAvailable(false);
+bool BookmarkManager::setBookmarks(const QList<URLBookmark> &urls)
+{
+    return d->protocol->setUrls(asIrisUrls(urls));
+}
+
+bool BookmarkManager::setBookmarks(const QList<ConferenceBookmark> &conferences)
+{
+    if (!validConferences(conferences)) {
+        emit syncError(QStringLiteral("Invalid conference bookmark list"));
+        return false;
+    }
+    const auto old = d->conferences;
+    if (!d->protocol->setConferences(asNative(conferences)))
+        return false;
+    updateLocalPreferences(old, conferences);
+    return true;
+}
+
+bool BookmarkManager::applyConferenceEdits(const QList<ConferenceBookmark> &baseline,
+                                           const QList<ConferenceBookmark> &edited)
+{
+    if (!validConferences(edited)) {
+        emit syncError(QStringLiteral("Invalid conference bookmark list"));
+        return false;
+    }
+    if (!d->protocol->applyConferenceEdits(asNative(baseline), asNative(edited)))
+        return false;
+    updateLocalPreferences(baseline, edited);
+    return true;
+}
+
+void BookmarkManager::addConference(const ConferenceBookmark &room)
+{
+    if (!isAvailable() || room.isNull() || indexOfConference(room.jid()) >= 0)
+        return;
+    const auto before = d->conferences;
+    if (d->protocol->upsertConference(asNative(room))) {
+        auto after = before;
+        after.append(room);
+        updateLocalPreferences(before, after);
     }
 }
 
-void BookmarkManager::setBookmarks_finished()
+void BookmarkManager::removeConference(const XMPP::Jid &jid)
 {
-    BookmarkTask *t = static_cast<BookmarkTask *>(sender());
-    if (t->success()) {
-        bool conferencesWereChanged = conferences_ != t->conferences();
-        bool urlsWereChanged        = urls_ != t->urls();
-        conferences_                = t->conferences();
-        urls_                       = t->urls();
-
-        QStringList localMucs;
-        QStringList ignoreMucs;
-
-        for (const ConferenceBookmark &cb : conferences_) {
-            if (cb.autoJoin() == ConferenceBookmark::OnlyThisComputer) {
-                localMucs.append(cb.jid().withResource(cb.nick()).full());
-            }
-            if (cb.autoJoin() == ConferenceBookmark::ExceptThisComputer) {
-                ignoreMucs.append(cb.jid().bare());
-            }
-        }
-
-        account_->setLocalMucBookmarks(localMucs);
-        account_->setIgnoreMucBookmarks(ignoreMucs);
-
-        if (urlsWereChanged)
-            emit urlsChanged(urls_);
-        if (conferencesWereChanged)
-            emit conferencesChanged(conferences_);
-
-        emit bookmarksSaved();
+    if (!isAvailable())
+        return;
+    const auto before = d->conferences;
+    if (d->protocol->removeConference(jid)) {
+        auto after = before;
+        after.erase(std::remove_if(after.begin(), after.end(),
+            [&jid](const ConferenceBookmark &room) { return room.jid().compare(jid, false); }), after.end());
+        updateLocalPreferences(before, after);
     }
 }

@@ -20,18 +20,30 @@
 #ifndef FILESHARINGMANAGER_H
 #define FILESHARINGMANAGER_H
 
+#include "chatmedia.h"
+#include "filereader.h"
 #include "filesharingitem.h"
+#include "filesharingresponder.h"
+#include "mediachunktypes.h"
+#include "mediadownloadpolicy.h"
 #include "qite.h"
 
 #include <QNetworkReply>
 #include <QObject>
+#include <functional>
+#include <optional>
 
+class EDBSqLite;
 class FileCache;
 class FileCacheItem;
 class FileSharingDownloader;
+class FileSharingMediaSave;
+class FileDownload;
 class FileSharingManager;
 class MessageView;
 class PsiAccount;
+class MediaChunkCache;
+class FileSharingJingleSession;
 class QFileInfo;
 class QImage;
 class QMimeData;
@@ -68,52 +80,104 @@ public:
     explicit FileSharingManager(QObject *parent = nullptr);
     ~FileSharingManager();
 
-    static QString cacheDir();
+    static QString   cacheDir();
+    MediaChunkCache *mediaChunkCache();
+    MediaDownloadPolicy::DownloadBudget::Lease reserveDownload(FileSharingItem *item, const QString &outputDirectory = {});
+    FileDownload    *download(FileSharingItem *item);
+    // Inspect an existing demand controller without creating or pinning one.
+    FileDownload    *currentDownload(FileSharingItem *item) const;
+    ChatMedia       *chatMedia(PsiAccount *account, const HistoryArchive::Key &chat, QObject *parent);
+    // Lazily resolve through the same item registry used by message views.
+    FileSharingItem *chatMediaItem(const ChatMedia::Entry &, PsiAccount *account);
+    FileReader *reader(FileSharingItem *item, QObject *parent, quint64 offset = 0, std::optional<quint64> length = {});
+    using OpenDone = std::function<void(FileReader *, MediaChunkError)>;
+    // Queued completion; the returned function cancels only this consumer.
+    // Whole authenticated/unknown-length sources are shared and verified first.
+    MediaChunkAbort           open(FileSharingItem *, QObject *owner, OpenDone, quint64 maximumBytes = 0);
+    void        removeIncomplete(const std::function<void(quint64, const QString &)> &completed);
+    FileSharingJingleSession *jingleMediaSessions(PsiAccount *account);
     FileCacheItem *cacheItem(const QList<XMPP::Hash> &hashes, bool reborn = false, QString *fileName = nullptr);
+    FileCacheItem *trackExternal(const QList<XMPP::Hash> &sums, const QFileInfo &file, const QVariantMap &metadata,
+                                 unsigned int maxAge);
     FileCacheItem *cacheItem(const XMPP::Hash &id, bool reborn = false, QString *fileName = nullptr);
-    // id - usually hex(sha1(image data))
-    FileCacheItem *saveToCache(const QList<XMPP::Hash> &sums, const QByteArray &data, const QVariantMap &metadata,
-                               unsigned int maxAge);
     FileCacheItem *moveToCache(const QList<XMPP::Hash> &sums, const QFileInfo &data, const QVariantMap &metadata,
                                unsigned int maxAge);
+    std::optional<XMPP::Hash> contentForUrl(const QString &account, const XMPP::Hash &urlIdentity) const;
+    bool rememberUrlContent(const QString &account, const XMPP::Hash &urlIdentity, const XMPP::Hash &contentHash);
+    void forgetUrlContent(const QString &account, const XMPP::Hash &urlIdentity);
 
-    FileSharingItem *item(const XMPP::Hash &id);
+    FileSharingItem *item(const XMPP::Hash &id, PsiAccount *account = nullptr);
     // FileSharingItem* fromReference(const XMPP::Reference &ref, PsiAccount *acc);
-    QList<FileSharingItem *> fromMimeData(const QMimeData *data, PsiAccount *acc);
+    QList<FileSharingItem *> createFromMimeData(const QMimeData *data, PsiAccount *acc);
     QList<FileSharingItem *> fromFilesList(const QStringList &fileList, PsiAccount *acc);
 
-    // registers source for file and returns share id for future access to the source
+    // Show what the message attaches (SIMS references, HTTP(S) OOB URLs as share
+    // objects, other OOB URLs as links) in its view. The message is not changed.
     void fillMessageView(MessageView &mv, const XMPP::Message &m, PsiAccount *acc);
 
-    // returns false if unable to accept automatically
-    bool jingleAutoAcceptIncomingDownloadRequest(XMPP::Jingle::Session *session);
+    // The largest attachment of the message the view may download by itself, 0 for none.
+    quint64 autoDownloadLimit(const XMPP::Message &m, PsiAccount *acc) const;
 
-#ifdef HAVE_WEBSERVER
-    bool downloadHttpRequest(PsiAccount *acc, const QString &sourceIdHex, qhttp::server::QHttpRequest *req,
-                             qhttp::server::QHttpResponse *res);
-#endif
+    // Answers a remote request for a file on behalf of the account. Returns false when
+    // the session is not a request, such as a file offer for the user to accept.
+    bool answerFileRequest(XMPP::Jingle::Session *session, PsiAccount *account);
+    // The same account-bound lookup is used by JinglePub and direct requests.
+    FileSharingResponder::Lookup servedFileLookup(PsiAccount *account, const QByteArray &id = {});
+    bool serveOmemo(PsiAccount *account, const XMPP::MediaSharing &media, const QString &path,
+                    const QByteArray &id, const XMPP::Jid &recipient, bool room);
+    void authorizeRoomFiles(PsiAccount *account, const XMPP::Message &message, const QStringList &recipients);
+    // The account answers remote requests for the file from now on, or no longer does.
+    bool serve(PsiAccount *account, const XMPP::MediaSharing &media, const QString &localPath);
+    void stopServing(PsiAccount *account, const QList<XMPP::Hash> &hashes);
+    // Every source the account was told of for the file.
+    QStringList knownSources(PsiAccount *account, const QList<XMPP::Hash> &hashes) const;
+
+    // What the catalog from before publications alone knows, once all accounts are loaded.
+    void importLegacyCatalog(const QList<PsiAccount *> &accounts);
+    // Publications of stored messages follow the history from now on.
+    void followHistory(EDBSqLite *history);
+
 signals:
+    void incomingFileOffer(PsiAccount *account, XMPP::Jingle::Session *session, bool *claimed);
+    void chatMediaChanged();
+    void downloadCreated(FileSharingItem *item);
 
 public slots:
 
 private:
+    FileSharingItem *rangeItem(const XMPP::MediaSharing &, PsiAccount *);
+    FileSharingItem *fromShare(const MessageFileShares::FileShare &, const XMPP::Jid &, PsiAccount *);
     class Private;
-    QScopedPointer<Private> d;
+    std::unique_ptr<Private> d;
 };
 
 class FileSharingDeviceOpener : public ITEMediaOpener {
     PsiAccount *acc;
+    FileReaderGroup readers_;
 
 public:
     inline FileSharingDeviceOpener(PsiAccount *acc) : acc(acc) { }
-    virtual ~FileSharingDeviceOpener() { }
 
     static XMPP::Hash urlToSourceId(const QUrl &url);
-    QIODevice *       open(QUrl &url) override;
+    QIODevice        *open(QUrl &url) override;
+    CancelOpen        openAsync(QUrl, QObject *, OpenDone) override;
     void              close(QIODevice *dev) override;
+    void              abort(QIODevice *dev) override;
     QVariant          metadata(const QUrl &url) override;
+    ITEMediaState    *mediaState(const QUrl &url) override;
+    void              populatePlayerActions(const QUrl &url, QWidget *player) override;
+    void              retry(const QUrl &url) override;
+    bool              reopenOnResume(const QUrl &url, QIODevice *device, qint64 pausedMs) override;
+    using SaveCallback     = std::function<void(const QString &path, const QString &error)>;
+    using ProgressCallback = std::function<void(qreal)>;
+    bool saveAs(const QUrl &url, QWidget *parent, const SaveCallback &completed = {},
+                const ProgressCallback &progress = {});
+    bool saveTo(const QUrl &url, const QString &path, const SaveCallback &completed = {},
+                const ProgressCallback &progress = {}, const std::function<void()> &requestDestination = {});
+    void cancelSave(const QUrl &url);
 
-    FileSharingItem *sharedItem(const QString &id);
+    FileSharingItem         *sharedItem(const QString &id);
+    FileSharingDeviceOpener *forAccount(const QString &id) const;
 };
 
 #endif // FILESHARINGMANAGER_H

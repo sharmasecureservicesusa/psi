@@ -18,8 +18,11 @@
 #define MEDIADEVICEWATCHER_H
 
 #include "../psimedia/psimedia.h"
+#include "mediacryptocapabilities.h"
+#include "mediaruntime.h"
 
 #include <QObject>
+#include <optional>
 
 class MediaConfiguration {
 public:
@@ -38,27 +41,42 @@ class MediaDeviceWatcher : public QObject {
     Q_OBJECT
 
     explicit MediaDeviceWatcher(QObject *parent = nullptr);
-    QString defaultDeviceId(const QList<PsiMedia::Device> &devs, const QString &userPref);
+    void logCapabilities();
 
 public:
     static MediaDeviceWatcher *instance();
-    void                       setup();
+    void setup();
+    void registerBackend(std::function<bool()> start, std::function<void()> stop);
+    void unregisterBackend();
+    bool backendEnabled() const;
+    MediaRuntime::Lease acquire();
     void selectDevices(const QString &audioInput, const QString &audioOutput, const QString &videoInput);
-    inline const MediaConfiguration &configuration() const { return _configuration; }
+    // User selection from a call updates defaults for future calls, not other calls' capture.
+    void selectInputDevices(const std::optional<QString> &audioInput, const std::optional<QString> &videoInput);
+    MediaConfiguration configuration() const;
 
     inline QList<PsiMedia::Device>      audioInputDevices() { return _features.audioInputDevices(); }
     inline QList<PsiMedia::Device>      audioOutputDevices() { return _features.audioOutputDevices(); }
     inline QList<PsiMedia::Device>      videoInputDevices() { return _features.videoInputDevices(); }
     inline QList<PsiMedia::AudioParams> supportedAudioModes() { return _features.supportedAudioModes(); }
     inline QList<PsiMedia::VideoParams> supportedVideoModes() { return _features.supportedVideoModes(); }
+    inline bool                         featuresReady() const { return _featuresReady; }
+    bool                                cryptoReady() const { return _crypto.complete(); }
+    QStringList                         dtlsSrtpProfiles() const { return _crypto.profiles(); }
 
 signals:
     void updated();
+    void inputDevicePreferencesChanged(const QString &audioInput, const QString &videoInput);
     void availibityChanged();
+    void capabilitiesChanged();
 
 private:
+    MediaRuntime _runtime;
     MediaConfiguration         _configuration;
     PsiMedia::Features         _features;
+    MediaCryptoCapabilities    _crypto;
+    bool                       _featuresReady = false;
+    QString                    _lastCapabilityDiagnostic;
     static MediaDeviceWatcher *_instance;
 };
 

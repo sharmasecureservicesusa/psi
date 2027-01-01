@@ -1,3 +1,12 @@
+See [Client icons in the roster](../../../docs/client-icons.md) for the complete
+lookup and testing guide.
+
+To add the icon edit the following files:
+client_icons.txt
+iconsets.qrc
+iconsets/clients/default/icondef.xml
+
+
 Next command was used to generate png from svg
 
 ```

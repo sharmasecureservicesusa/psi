@@ -21,22 +21,16 @@
 #define TYPEAHEADFIND_H
 
 #include <QToolBar>
-#ifdef WEBKIT
-#include <webview.h>
-#endif
 
 class QString;
 class QTextEdit;
+class MamChatWidget;
 
 class TypeAheadFindBar : public QToolBar {
     Q_OBJECT
 public:
-    enum class Type : char { TextEdit, WebView };
-
     TypeAheadFindBar(QTextEdit *textedit, const QString &title, QWidget *parent = nullptr);
-#ifdef WEBKIT
-    TypeAheadFindBar(WebView *webView, const QString &title, QWidget *parent = nullptr);
-#endif
+    TypeAheadFindBar(MamChatWidget *timeline, const QString &title, QWidget *parent = nullptr);
     ~TypeAheadFindBar();
     void init();
 
@@ -53,7 +47,6 @@ private slots:
     void textChanged(const QString &);
     void findNext();
     void findPrevious();
-    void caseToggled(int);
 
 private:
     class Private;

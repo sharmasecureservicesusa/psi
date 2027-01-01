@@ -44,6 +44,16 @@
     </widget>
    </item>
    <item>
+    <widget class="QCheckBox" name="ck_pendingFirst">
+     <property name="text">
+      <string>Show contacts with pending events first</string>
+     </property>
+     <property name="toolTip">
+      <string>Temporarily group these contacts at the top of each account until their events are read or cleared.</string>
+     </property>
+    </widget>
+   </item>
+   <item>
     <widget class="QCheckBox" name="ck_useleft">
      <property name="enabled">
       <bool>true</bool>
@@ -57,16 +67,6 @@
     <widget class="QCheckBox" name="ck_showMenubar">
      <property name="text">
       <string>Show menubar</string>
-     </property>
-    </widget>
-   </item>
-   <item>
-    <widget class="QCheckBox" name="ck_disableScrollbar">
-     <property name="toolTip">
-      <string>Disables scrollbar in the application window.</string>
-     </property>
-     <property name="text">
-      <string>Disable scrollbar</string>
      </property>
     </widget>
    </item>

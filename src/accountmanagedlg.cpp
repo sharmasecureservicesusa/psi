@@ -22,15 +22,15 @@
 #include "accountadddlg.h"
 #include "common.h"
 #include "iconaction.h"
+#include "iris/xmpp_client.h"
+#include "iris/xmpp_tasks.h"
 #include "miniclient.h"
-#include "proxy.h"
 #include "psiaccount.h"
 #include "psicon.h"
 #include "psicontactlist.h"
 #include "psiiconset.h"
 #include "shortcutmanager.h"
 #include "ui_accountremove.h"
-#include "xmpp_tasks.h"
 
 #include <QButtonGroup>
 #include <QDropEvent>
@@ -65,7 +65,7 @@ public slots:
 
 private slots:
     void remove();
-    void bg_clicked(int);
+    void bg_clicked(QAbstractButton *btn);
 
     void client_handshaken();
     void client_error();
@@ -76,7 +76,7 @@ private:
     class Private;
     Private *d;
 
-    MiniClient * client;
+    MiniClient  *client;
     QPushButton *pb_close_;
     QPushButton *pb_remove_;
 };
@@ -95,7 +95,7 @@ AccountRemoveDlg::AccountRemoveDlg(const UserAccount &acc, QWidget *parent) : QD
     setModal(false);
     setWindowFlags(Qt::Dialog | Qt::WindowTitleHint | Qt::WindowMinimizeButtonHint | Qt::WindowCloseButtonHint
                    | Qt::CustomizeWindowHint);
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     setWindowIcon(IconsetFactory::icon("psi/account").icon());
 #endif
     d      = new Private;
@@ -113,9 +113,9 @@ AccountRemoveDlg::AccountRemoveDlg(const UserAccount &acc, QWidget *parent) : QD
     d->bg = new QButtonGroup(this);
     d->bg->addButton(rb_remove, 0);
     d->bg->addButton(rb_removeAndUnreg, 1);
-    connect(d->bg, SIGNAL(buttonClicked(int)), SLOT(bg_clicked(int)));
+    connect(d->bg, qOverload<QAbstractButton *>(&QButtonGroup::buttonClicked), this, &AccountRemoveDlg::bg_clicked);
     rb_remove->setChecked(true);
-    bg_clicked(0);
+    bg_clicked(rb_remove);
 
     client = new MiniClient(this);
     connect(client, SIGNAL(handshaken()), SLOT(client_handshaken()));
@@ -136,7 +136,7 @@ void AccountRemoveDlg::done(int r)
 {
     if (busy->isActive()) {
         QMessageBox  messageBox(QMessageBox::Information, CAP(tr("Warning")),
-                               tr("Are you sure you want to cancel the unregistration?"));
+                                tr("Are you sure you want to cancel the unregistration?"));
         QPushButton *cancel = messageBox.addButton(tr("&No"), QMessageBox::RejectRole);
         QPushButton *accept = messageBox.addButton(tr("&Yes"), QMessageBox::AcceptRole);
         messageBox.setDefaultButton(accept);
@@ -147,8 +147,9 @@ void AccountRemoveDlg::done(int r)
     QDialog::done(r);
 }
 
-void AccountRemoveDlg::bg_clicked(int x)
+void AccountRemoveDlg::bg_clicked(QAbstractButton *btn)
 {
+    auto x = d->bg->id(btn);
     if (x == 0) {
         lb_pass->setEnabled(false);
         le_pass->setEnabled(false);
@@ -172,7 +173,7 @@ void AccountRemoveDlg::remove()
     }
 
     QMessageBox  messageBox(QMessageBox::Information, CAP(tr("Warning")),
-                           tr("Are you sure you want to remove <b>%1</b> ?").arg(d->acc.name));
+                            tr("Are you sure you want to remove <b>%1</b> ?").arg(d->acc.name));
     QPushButton *cancel = messageBox.addButton(QMessageBox::Cancel);
     QPushButton *remove = messageBox.addButton(tr("&Remove"), QMessageBox::AcceptRole);
     messageBox.setDefaultButton(remove);
@@ -191,9 +192,9 @@ void AccountRemoveDlg::remove()
 
     QString pass = le_pass->text();
     Jid     j(Jid(d->acc.jid).withResource(d->acc.resource));
-    client->connectToServer(j, d->acc.legacy_ssl_probe, d->acc.ssl == UserAccount::SSL_Legacy,
-                            d->acc.ssl == UserAccount::SSL_Yes, d->acc.opt_host ? d->acc.host : QString(), d->acc.port,
-                            d->acc.proxyID, &pass);
+    client->connectToServer(j, d->acc.ssl == UserAccount::Direct_TLS, d->acc.ssl == UserAccount::TLS_Yes,
+                            d->acc.opt_host ? d->acc.host : QString(), d->acc.port, d->acc.proxyID, &pass,
+                            d->acc.opt_remoteSrvLookup);
 }
 
 void AccountRemoveDlg::client_handshaken()
@@ -295,7 +296,8 @@ void AccountManageTree::dropEvent(QDropEvent *event)
 
     if (tree) {
         QList<PsiAccount *> accountsList;
-        for (QTreeWidgetItem *ami : tree->findItems("*", Qt::MatchWildcard)) {
+        const auto         &items = tree->findItems("*", Qt::MatchWildcard);
+        for (QTreeWidgetItem *ami : items) {
             accountsList.append(static_cast<AccountManageItem *>(ami)->pa.data());
         }
         emit orderChanged(accountsList);
@@ -337,7 +339,7 @@ AccountManageDlg::AccountManageDlg(PsiCon *_psi) : QWidget(nullptr)
     lv_accs->sortByColumn(-1, Qt::AscendingOrder);
 
     for (PsiAccount *pa : psi->contactList()->accounts())
-        new AccountManageItem(lv_accs, pa);
+        accountAdded(pa);
 
     if (lv_accs->topLevelItemCount())
         lv_accs->setCurrentItem(lv_accs->topLevelItem(0));
@@ -387,7 +389,7 @@ void AccountManageDlg::remove()
 
     if (i->pa->isActive()) {
         QMessageBox  messageBox(QMessageBox::Information, CAP(tr("Error")),
-                               tr("Please disconnect before removing the account."));
+                                tr("Please disconnect before removing the account."));
         QPushButton *cancel     = messageBox.addButton(QMessageBox::Cancel);
         QPushButton *disconnect = messageBox.addButton(tr("&Disconnect"), QMessageBox::AcceptRole);
         messageBox.setDefaultButton(disconnect);
@@ -411,7 +413,11 @@ void AccountManageDlg::remove()
     lv_accs->setFocus();
 }
 
-void AccountManageDlg::accountAdded(PsiAccount *pa) { new AccountManageItem(lv_accs, pa); }
+void AccountManageDlg::accountAdded(PsiAccount *pa)
+{
+    if (!pa->isServerless())
+        new AccountManageItem(lv_accs, pa);
+}
 
 void AccountManageDlg::accountRemoved(PsiAccount *pa)
 {

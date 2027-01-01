@@ -14,7 +14,7 @@
 #include <QEvent>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QRegExp>
+#include <QRegularExpression>
 
 #define CHAT_TOOLBAR 0
 #define GROUPCHAT_TOOLBAR 1
@@ -58,7 +58,7 @@ public:
     PsiActionList::ActionsType currentType()
     {
         PsiActionList::ActionsType type;
-        LookFeelToolbarsUI *       d = static_cast<LookFeelToolbarsUI *>(q->w);
+        LookFeelToolbarsUI        *d = static_cast<LookFeelToolbarsUI *>(q->w);
 
         if (d->cb_toolbars->currentIndex() == CHAT_TOOLBAR) {
             type = class2idChat();
@@ -91,12 +91,7 @@ public:
             }
         });
 
-        QString n = q->actionName(static_cast<QAction *>(action));
-        if (!action->toolTip().isEmpty() && action->toolTip() != n) {
-            n += " - " + action->toolTip();
-        }
-        n.replace(" Plugin", "");
-        item->setText(0, n);
+        item->setText(0, q->actionName(action));
         item->setIcon(0, action->icon());
         item->setData(0, Qt::UserRole, action->objectName());
         return item;
@@ -226,7 +221,7 @@ void OptionsTabToolbars::applyOptions()
 
     PsiOptions *o = PsiOptions::instance();
     o->removeOption("options.ui.contactlist.toolbars", true);
-    for (const ToolbarPrefs &toolbar : p->toolbars) {
+    for (const ToolbarPrefs &toolbar : std::as_const(p->toolbars)) {
         PsiToolBar::structToOptions(o, toolbar);
     }
 }
@@ -246,7 +241,7 @@ void OptionsTabToolbars::restoreOptions()
     // toolbarBases is chaotic. Need to sort before do anything.
     QStringList sortedToolbarBases;
     for (int i = 0; !toolbarBases.isEmpty(); ++i) {
-        int index = toolbarBases.indexOf(QRegExp(QString(".*m%1$").arg(i)));
+        int index = toolbarBases.indexOf(QRegularExpression(QString(".*m%1$").arg(i)));
         if (index >= 0) {
             sortedToolbarBases << toolbarBases.takeAt(index);
         }
@@ -255,7 +250,7 @@ void OptionsTabToolbars::restoreOptions()
     QString chatToolbarName      = tr("Chat");
     QString groupchatToolbarName = tr("Groupchat");
 
-    for (const QString &base : sortedToolbarBases) {
+    for (const QString &base : std::as_const(sortedToolbarBases)) {
         ToolbarPrefs tb;
 
         tb.id = o->getOption(base + ".key").toString();
@@ -299,7 +294,7 @@ void OptionsTabToolbars::toolbarAdd()
     do {
         ok      = true;
         tb.name = QObject::tr("<unnamed%1>").arg(j++);
-        for (ToolbarPrefs other : p->toolbars) {
+        for (const ToolbarPrefs &other : std::as_const(p->toolbars)) {
             if (other.name == tb.name) {
                 ok = false;
                 break;
@@ -358,12 +353,7 @@ void OptionsTabToolbars::addToolbarAction(QListWidget *parent, const QAction *ac
 {
     QListWidgetItem *item = new QListWidgetItem();
 
-    QString n = actionName(action);
-    if (!action->toolTip().isEmpty() && action->toolTip() != n) {
-        n += " - " + action->toolTip();
-    }
-    n.replace(" Plugin", "");
-    item->setText(n);
+    item->setText(actionName(action));
     item->setData(Qt::UserRole, name);
     item->setIcon(action->icon());
     item->setHidden(!action->isVisible());
@@ -428,12 +418,12 @@ void OptionsTabToolbars::toolbarSelectionChanged(int item)
 
     {
         // Fill the TreeWidget with toolbar-specific actions
-        QTreeWidget *    tw       = d->tw_availActions;
+        QTreeWidget     *tw       = d->tw_availActions;
         QTreeWidgetItem *lastRoot = nullptr;
 
         QList<ActionList *> lists = psi->actionList()->actionLists(p->currentType());
 
-        for (ActionList *actionList : lists) {
+        for (ActionList *actionList : std::as_const(lists)) {
             QTreeWidgetItem *root = new QTreeWidgetItem(tw, lastRoot);
             lastRoot              = root;
             root->setText(0, actionList->name());
@@ -459,7 +449,7 @@ void OptionsTabToolbars::toolbarSelectionChanged(int item)
         tw->resizeColumnToContents(0);
     }
 
-    for (auto const &name : tb.keys) {
+    for (auto const &name : std::as_const(tb.keys)) {
         addToolbarAction(d->lw_selectedActions, name, p->currentType());
     }
     updateArrows();
@@ -572,7 +562,7 @@ void OptionsTabToolbars::toolbarNameChanged()
 void OptionsTabToolbars::toolbarActionUp()
 {
     LookFeelToolbarsUI *d    = static_cast<LookFeelToolbarsUI *>(w);
-    QListWidgetItem *   item = d->lw_selectedActions->currentItem();
+    QListWidgetItem    *item = d->lw_selectedActions->currentItem();
     if (!item)
         return;
 
@@ -594,7 +584,7 @@ void OptionsTabToolbars::toolbarActionUp()
 void OptionsTabToolbars::toolbarActionDown()
 {
     LookFeelToolbarsUI *d    = static_cast<LookFeelToolbarsUI *>(w);
-    QListWidgetItem *   item = d->lw_selectedActions->currentItem();
+    QListWidgetItem    *item = d->lw_selectedActions->currentItem();
     if (!item)
         return;
 
@@ -616,7 +606,7 @@ void OptionsTabToolbars::toolbarActionDown()
 void OptionsTabToolbars::toolbarAddAction()
 {
     LookFeelToolbarsUI *d    = static_cast<LookFeelToolbarsUI *>(w);
-    QTreeWidgetItem *   item = d->tw_availActions->currentItem();
+    QTreeWidgetItem    *item = d->tw_availActions->currentItem();
     if (!item || item->data(0, Qt::UserRole).toString().isEmpty())
         return;
 
@@ -628,7 +618,7 @@ void OptionsTabToolbars::toolbarAddAction()
 void OptionsTabToolbars::toolbarRemoveAction()
 {
     LookFeelToolbarsUI *d    = static_cast<LookFeelToolbarsUI *>(w);
-    QListWidgetItem *   item = d->lw_selectedActions->currentItem();
+    QListWidgetItem    *item = d->lw_selectedActions->currentItem();
     if (!item)
         return;
 
@@ -665,17 +655,24 @@ void OptionsTabToolbars::toolbarDataChanged()
 
 QString OptionsTabToolbars::actionName(const QAction *a)
 {
-    QString n = a->text(), n2;
-    for (int i = 0; i < int(n.length()); i++) {
-        if (n[i] == '&' && n[i + 1] != '&')
+    QString name = a->text();
+    for (int i = 0; i < name.size(); ++i) {
+        if (name.at(i) != QLatin1Char('&'))
             continue;
-        else if (n[i] == '&' && n[i + 1] == '&')
-            n2 += '&';
-        else
-            n2 += n[i];
+        name.remove(i, 1);
     }
 
-    return n2;
+    const auto shortLabel = [](QString text) {
+        const auto suffix = QStringLiteral(" Plugin");
+        if (text.endsWith(suffix))
+            text.chop(suffix.size());
+        return text;
+    };
+    name              = shortLabel(name);
+    const QString tip = shortLabel(a->toolTip());
+    if (!tip.isEmpty() && tip != name)
+        name += QStringLiteral(" - ") + tip;
+    return name;
 }
 
 void OptionsTabToolbars::toolbarPosition()

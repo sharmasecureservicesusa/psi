@@ -21,7 +21,12 @@
 
 #include <QIODevice>
 
+#include "iris/jingle-ft.h"
+#include <memory>
+#include <optional>
+
 class PsiAccount;
+class FileSharingJingleSession;
 
 namespace XMPP {
 class Jid;
@@ -38,17 +43,26 @@ namespace Jingle {
 class FileShareDownloader : public QIODevice {
     Q_OBJECT
 public:
+    struct Range {
+        quint64 start;
+        quint64 size; // 0 - all the remaining
+    };
+
     FileShareDownloader(PsiAccount *acc, const QList<XMPP::Hash> &sums, const XMPP::Jingle::FileTransfer::File &file,
                         const QList<XMPP::Jid> &jids, const QStringList &uris, QObject *manager);
     ~FileShareDownloader();
 
-    bool                       isSuccess() const;
-    bool                       isConnected() const;
-    bool                       open(QIODevice::OpenMode mode = QIODevice::ReadOnly) override;
-    void                       abort();
-    void                       setRange(qint64 start, qint64 size);
-    bool                       isRanged() const;
-    std::tuple<qint64, qint64> range() const;
+    std::optional<quint64>      responseSize() const; // Actual upstream metadata, not advertised size.
+    bool                        isSuccess() const;
+    bool                        isConnected() const;
+    bool                        hasIntegrityError() const;
+    bool                        exceededSizeLimit() const;
+    bool                        open(QIODevice::OpenMode mode = QIODevice::ReadOnly) override;
+    void                        abort();
+    void                        setRequestRange(const std::optional<Range> &range);
+    void                        setJingleSessionPool(FileSharingJingleSession *pool);
+    const std::optional<Range> &requestRange() const;
+    const std::optional<Range> &responseRange() const;
 
     QString                                 takeFile() const;
     const XMPP::Jingle::FileTransfer::File &jingleFile() const;
@@ -57,12 +71,22 @@ public:
     qint64 bytesAvailable() const override;
 
     void setSelfDelete(bool enable);
+    // Fails the transfer once the file turns out to be larger, by its declared
+    // size or by the bytes received. For downloads the user did not ask for.
+    void setMaximumSize(std::optional<quint64> bytes);
+    void preferSource(const QString &uri);
 
 protected:
     qint64 readData(char *data, qint64 maxSize) override;
     qint64 writeData(const char *data, qint64 maxSize) override;
 
 signals:
+    void activity();
+    void verificationStarted();
+    // Validated payload. Pooled media requests may release their receipt later,
+    // after the successor content has been accepted.
+    void transferCompleted();
+    void fileMetadataReceived(const XMPP::Jingle::FileTransfer::File &file);
     void metaDataChanged();
     void disconnected();
     void failed(); // when last piece of data saved to file or on error
@@ -71,5 +95,5 @@ signals:
 
 private:
     class Private;
-    QScopedPointer<Private> d;
+    std::unique_ptr<Private> d;
 };

@@ -44,7 +44,8 @@ public:
         MucPrivateChatsSpecialGroupType = 2,
         ConferenceSpecialGroupType      = 3,
         NotInListSpecialGroupType       = 4,
-        TransportsSpecialGroupType      = 5
+        TransportsSpecialGroupType      = 5,
+        PendingEvents                   = 6
     };
 
     ContactListItem(ContactListModel *model, Type type = Type::InvalidType,
@@ -90,7 +91,8 @@ public:
 
     bool shouldBeVisible() const;
 
-    void setHidden(bool hidden);
+    // if we notify dataChanged during incomplete layout change the app will crash (Qt bug?)
+    void setHidden(bool hidden, bool notifyModel = true);
     bool isHidden() const;
 
     QList<PsiContact *> contacts();
@@ -121,7 +123,7 @@ private:
     bool              _editing;
     bool _selfValid; // hack hack! just to find one crash in roster. remove this and QPointer wrapper below when fixed
     QPointer<PsiContact> _contact;
-    PsiAccount *         _account;
+    PsiAccount          *_account;
     bool                 _expanded;
     QString              _internalName;
     QString              _displayName;

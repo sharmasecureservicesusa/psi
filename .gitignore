@@ -1,3 +1,4 @@
+/build
 /Makefile
 /conf.log
 /conf.pri
@@ -83,3 +84,11 @@ src/plugins/unix/
 
 .idea
 cmake-build-*
+compile_commands.json
+
+# Nix build artifacts
+result*
+
+
+# Optional generated version metadata for shallow checkouts
+/.version

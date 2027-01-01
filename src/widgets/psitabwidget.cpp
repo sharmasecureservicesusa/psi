@@ -22,6 +22,7 @@
 #include "common.h"
 #include "psioptions.h"
 #include "psitabbar.h"
+#include "rostertablist.h"
 
 #include <QApplication>
 #include <QHBoxLayout>
@@ -42,21 +43,34 @@ PsiTabWidget::PsiTabWidget(QWidget *parent) : QWidget(parent)
     bool multiRow = PsiOptions::instance()->getOption("options.ui.tabs.multi-rows", true).toBool();
     bool currentIndexAlwaysAtBottom
         = PsiOptions::instance()->getOption("options.ui.tabs.current-index-at-bottom", true).toBool();
+    if (multiRow) {
+        auto *options = PsiOptions::instance();
+        const auto applyWidths = [this, options] {
+            tabBar_->setMultiRowWidths(options->getOption("options.ui.tabs.pinned-width", 16).toInt(),
+                                       options->getOption("options.ui.tabs.max-label-length", 40).toInt());
+        };
+        applyWidths();
+        connect(options, &PsiOptions::optionChanged, this, [applyWidths](const QString &key) {
+            if (key == QLatin1String("options.ui.tabs.pinned-width")
+                || key == QLatin1String("options.ui.tabs.max-label-length"))
+                applyWidths();
+        });
+    }
     tabBar_->setMultiRow(multiRow);
     tabBar_->setUsesScrollButtons(!multiRow);
     tabBar_->setCurrentIndexAlwaysAtBottom(currentIndexAlwaysAtBottom);
+    tabBar_->setExpanding(false);
     layout_ = new QVBoxLayout(this);
-    layout_->setMargin(0);
+    layout_->setContentsMargins(0, 0, 0, 0);
     layout_->setSpacing(0);
     barLayout_ = new QHBoxLayout;
     layout_->addLayout(barLayout_);
-    barLayout_->setMargin(0);
+    barLayout_->setContentsMargins(0, 0, 0, 0);
     barLayout_->setSpacing(0);
     barLayout_->addWidget(tabBar_, 2);
     barLayout_->setAlignment(Qt::AlignLeft);
 
-    int buttonwidth = qMax(tabBar_->style()->pixelMetric(QStyle::PM_TabBarScrollButtonWidth, nullptr, tabBar_),
-                           QApplication::globalStrut().width());
+    int buttonwidth = qMax(tabBar_->style()->pixelMetric(QStyle::PM_TabBarScrollButtonWidth, nullptr, tabBar_), 16);
 
     downButton_ = new QToolButton(this);
     downButton_->setMinimumSize(3, 3);
@@ -85,8 +99,7 @@ PsiTabWidget::PsiTabWidget(QWidget *parent) : QWidget(parent)
     setLooks();
 
     if (!PsiOptions::instance()->getOption("options.ui.tabs.show-tab-buttons").toBool()) {
-        closeButton_->hide();
-        downButton_->hide();
+        setTabButtonsShown(false);
     }
     if (!PsiOptions::instance()->getOption("options.ui.tabs.show-tab-close-buttons").toBool()) {
         tabBar_->setTabsClosable(false);
@@ -123,6 +136,8 @@ void PsiTabWidget::setTabTextColor(QWidget *tab, const QColor &color)
     auto i = widgets_.indexOf(tab);
     if (i != -1) {
         tabBar_->setTabTextColor(i, color);
+        if (rosterListEnabled_ && rosterList_)
+            rosterList_->syncTab(i);
     }
 }
 
@@ -131,7 +146,7 @@ void PsiTabWidget::setTabTextColor(QWidget *tab, const QColor &color)
  * \param index Widget to return.
  * \return Specified widget.
  */
-QWidget *PsiTabWidget::widget(int index) { return widgets_[index]; }
+QWidget *PsiTabWidget::widget(int index) { return page(index); }
 
 void PsiTabWidget::mouseDoubleClickTab(int tab) { emit mouseDoubleClickTab(widget(tab)); }
 
@@ -147,9 +162,7 @@ int PsiTabWidget::count() { return tabBar_->count(); }
  */
 QWidget *PsiTabWidget::currentPage()
 {
-    if (currentPageIndex() == -1)
-        return nullptr;
-    return widgets_[currentPageIndex()];
+    return page(currentPageIndex());
 }
 
 void PsiTabWidget::tab_currentChanged(int tab)
@@ -184,6 +197,8 @@ void PsiTabWidget::addTab(QWidget *widget, QString name, const QIcon &icon)
     setLooks();
     showPage(currentPage());
     tabBar_->layoutTabs();
+    if (rosterListEnabled_ && rosterList_)
+        rosterList_->syncTabs();
 }
 
 void PsiTabWidget::setLooks()
@@ -255,6 +270,8 @@ void PsiTabWidget::removePage(QWidget *widget)
         stacked_->removeWidget(widget);
         widgets_.remove(i);
         tabBar_->removeTab(i);
+        if (rosterListEnabled_ && rosterList_)
+            rosterList_->syncTabs();
         // tabBar_ emits current changed if needed
     }
 }
@@ -266,7 +283,34 @@ void PsiTabWidget::setTabText(QWidget *widget, const QString &label)
 {
     int index = widgets_.indexOf(widget);
     if (index != -1) {
-        tabBar_->setTabText(index, label);
+        const auto labelSize = label.size();
+        if (labelSize > 40 || tabBar_->multiRow()) {
+            int maxLength = 80;
+            // If label is longer than 80 symbols make this label multiline
+            if (labelSize > maxLength) {
+                QStringList sentences;
+                for (int i = 0; i < labelSize;) {
+                    if (i + maxLength < labelSize) {
+                        auto lastSpace = QStringView { label }.mid(i, maxLength).lastIndexOf(QString(" ")) + 1;
+                        if (!lastSpace)
+                            lastSpace = maxLength;
+                        sentences << label.mid(i, lastSpace);
+                        i += lastSpace;
+                    } else {
+                        sentences << label.mid(i, labelSize - i);
+                        break;
+                    }
+                }
+                tabBar_->setTabToolTip(index, sentences.join("\n"));
+            } else {
+                tabBar_->setTabToolTip(index, label);
+            }
+        }
+        tabBar_->setTabData(index, label);
+        // Multi-row tabs apply their own limit when laying out each row, including after pinning.
+        tabBar_->setTabText(index, !tabBar_->multiRow() && labelSize > 40 ? label.left(37) + "..." : label);
+        if (rosterListEnabled_ && rosterList_)
+            rosterList_->syncTab(index);
     }
 }
 
@@ -280,6 +324,8 @@ void PsiTabWidget::setTabIcon(QWidget *widget, const QIcon &icon)
         return;
     }
     tabBar_->setTabIcon(index, icon);
+    if (rosterListEnabled_ && rosterList_)
+        rosterList_->syncTab(index);
 }
 
 void PsiTabWidget::setCurrentPage(int index) { showPage(widgets_.value(index)); }
@@ -344,34 +390,55 @@ void PsiTabWidget::tab_contextMenu(QContextMenuEvent *event, int tab)
 
 QWidget *PsiTabWidget::page(int index)
 {
-    Q_ASSERT(index >= 0 && index < count());
-    return widgets_[index];
+    // Close signals may outlive a tab index while a close button is awaiting
+    // deferred deletion. An assertion alone is not a release-build guard.
+    return index >= 0 && index < tabBar_->count() ? widgets_.value(index, nullptr) : nullptr;
 }
 
-/**
- * Show/hide the tab bar of this widget
- */
+QWidget *PsiTabWidget::createRosterList(QWidget *parent)
+{
+    Q_ASSERT(!rosterList_);
+    auto *list = new RosterTabList(tabBar_, parent);
+    rosterList_ = list;
+    connect(list, &RosterTabList::moveRequested, this, [this](int from, int to) {
+        if (tabBar_->isTabPinned(from) == tabBar_->isTabPinned(to))
+            tabBar_->moveTab(from, to);
+    });
+    connect(list, &RosterTabList::middleClicked, this, qOverload<int>(&PsiTabWidget::mouseMiddleClickTab));
+    connect(list, &QListWidget::itemDoubleClicked, this, [this, list](QListWidgetItem *item) {
+        mouseDoubleClickTab(list->row(item));
+    });
+    connect(list, &QWidget::customContextMenuRequested, this, [this, list](const QPoint &pos) {
+        const int row = list->indexAt(pos).row();
+        if (row >= 0)
+            emit tabContextMenu(row, list->viewport()->mapToGlobal(pos), nullptr);
+    });
+    return list;
+}
+
+void PsiTabWidget::setRosterListEnabled(bool enabled)
+{
+    if (!rosterList_ || enabled == rosterListEnabled_)
+        return;
+    rosterListEnabled_ = enabled;
+    // A hidden multi-row bar must not move the selected chat to another row.
+    tabBar_->setUpdateEnabled(!enabled);
+    setTabBarShown(barShown_);
+    setTabButtonsShown(buttonsShown_);
+    rosterList_->setActive(enabled);
+}
+
 void PsiTabWidget::setTabBarShown(bool shown)
 {
-    if (shown && tabBar_->isHidden()) {
-        tabBar_->show();
-    } else if (!shown && !tabBar_->isHidden()) {
-        tabBar_->hide();
-    }
+    barShown_ = shown;
+    tabBar_->setVisible(shown && !rosterListEnabled_);
 }
 
-/**
- * Show/hide the menu and close buttons that appear next to the tab bar
- */
 void PsiTabWidget::setTabButtonsShown(bool shown)
 {
-    if (shown && downButton_->isHidden()) {
-        downButton_->show();
-        closeButton_->show();
-    } else if (!shown && !downButton_->isHidden()) {
-        downButton_->hide();
-        closeButton_->hide();
-    }
+    buttonsShown_ = shown;
+    downButton_->setVisible(shown && !rosterListEnabled_);
+    closeButton_->setVisible(shown && !rosterListEnabled_);
 }
 
 /**

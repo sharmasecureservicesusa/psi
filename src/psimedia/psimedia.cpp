@@ -371,14 +371,14 @@ QList<VideoParams> Features::supportedVideoModes() { return d->supportedVideoMod
 class RtpPacket::Private : public QSharedData {
 public:
     QByteArray rawValue;
-    int        portOffset;
+    Type       type;
 
-    Private(const QByteArray &_rawValue, int _portOffset) : rawValue(_rawValue), portOffset(_portOffset) { }
+    Private(const QByteArray &_rawValue, Type _type) : rawValue(_rawValue), type(_type) { }
 };
 
 RtpPacket::RtpPacket() : d(nullptr) { }
 
-RtpPacket::RtpPacket(const QByteArray &rawValue, int portOffset) : d(new Private(rawValue, portOffset)) { }
+RtpPacket::RtpPacket(const QByteArray &rawValue, Type type) : d(new Private(rawValue, type)) { }
 
 RtpPacket::RtpPacket(const RtpPacket &other) = default;
 
@@ -390,7 +390,7 @@ bool RtpPacket::isNull() const { return (d ? false : true); }
 
 QByteArray RtpPacket::rawValue() const { return d->rawValue; }
 
-int RtpPacket::portOffset() const { return d->portOffset; }
+RtpPacket::Type RtpPacket::type() const { return d->type; }
 
 //----------------------------------------------------------------------------
 // RtpChannel
@@ -411,7 +411,7 @@ RtpPacket RtpChannel::read()
 {
     if (d->c) {
         PRtpPacket pp = d->c->read();
-        return RtpPacket(pp.rawValue, pp.portOffset);
+        return RtpPacket(pp.rawValue, pp.type == PRtpPacket::Type::Rtp ? RtpPacket::Type::Rtp : RtpPacket::Type::Rtcp);
     } else
         return RtpPacket();
 }
@@ -425,8 +425,8 @@ void RtpChannel::write(const RtpPacket &rtp)
         }
 
         PRtpPacket pp;
-        pp.rawValue   = rtp.rawValue();
-        pp.portOffset = rtp.portOffset();
+        pp.rawValue = rtp.rawValue();
+        pp.type     = rtp.type() == RtpPacket::Type::Rtp ? PRtpPacket::Type::Rtp : PRtpPacket::Type::Rtcp;
         d->c->write(pp);
     }
 }
@@ -552,14 +552,46 @@ bool PayloadInfo::operator==(const PayloadInfo &other) const { return (*d == *ot
 // RtpSession
 //----------------------------------------------------------------------------
 
-RtpSession::RtpSession(QObject *parent) : QObject(parent) { d = new RtpSessionPrivate(this); }
+RtpSession::RtpSession(QObject *parent) : RtpSession(Mode::Plain, parent) { }
+
+RtpSession::RtpSession(Mode mode, QObject *parent) : QObject(parent)
+{
+    d = new RtpSessionPrivate(this, mode == Mode::Secure);
+}
 
 RtpSession::~RtpSession() { delete d; }
 
+bool RtpSession::isValid() const { return d && d->c; }
+
+bool RtpSession::isSecure() const { return d && d->secureC; }
+
+bool RtpSession::supportsGroupedCapture() const
+{
+    return d && d->secureC && qobject_cast<GroupedSecureRtpSessionContext *>(d->secureC->qobject());
+}
+
+bool RtpSession::shareSecureGroupsWith(RtpSession *owner)
+{
+    if (!d || !d->secureC || !owner || owner == this || !owner->d || !owner->d->secureC)
+        return false;
+    auto context = qobject_cast<GroupedSecureRtpSessionContext *>(d->secureC->qobject());
+    return context && context->shareSecureGroupsWith(owner->d->secureC->qobject());
+}
+
+QStringList RtpSession::supportedSecureRtpProfiles()
+{
+    auto p = provider();
+    if (!p)
+        return {};
+    auto secureProvider = qobject_cast<SecureRtpProvider *>(p->qobject());
+    return secureProvider ? secureProvider->supportedSecureRtpProfiles() : QStringList {};
+}
+
 void RtpSession::reset()
 {
+    const bool secure = d && d->secureMode;
     delete d;
-    d = new RtpSessionPrivate(this);
+    d = new RtpSessionPrivate(this, secure);
 }
 
 void RtpSession::setAudioOutputDevice(const QString &deviceId) { d->c->setAudioOutputDevice(deviceId); }
@@ -640,7 +672,8 @@ void RtpSession::stop() { d->c->stop(); }
 QList<PayloadInfo> RtpSession::localAudioPayloadInfo() const
 {
     QList<PayloadInfo> out;
-    for (const PPayloadInfo &pp : d->c->localAudioPayloadInfo())
+    const auto        &lAPInfo = d->c->localAudioPayloadInfo();
+    for (const PPayloadInfo &pp : lAPInfo)
         out += importPayloadInfo(pp);
     return out;
 }
@@ -648,7 +681,8 @@ QList<PayloadInfo> RtpSession::localAudioPayloadInfo() const
 QList<PayloadInfo> RtpSession::localVideoPayloadInfo() const
 {
     QList<PayloadInfo> out;
-    for (const PPayloadInfo &pp : d->c->localVideoPayloadInfo())
+    const auto        &lVPInfo = d->c->localVideoPayloadInfo();
+    for (const PPayloadInfo &pp : lVPInfo)
         out += importPayloadInfo(pp);
     return out;
 }
@@ -656,7 +690,8 @@ QList<PayloadInfo> RtpSession::localVideoPayloadInfo() const
 QList<PayloadInfo> RtpSession::remoteAudioPayloadInfo() const
 {
     QList<PayloadInfo> out;
-    for (const PPayloadInfo &pp : d->c->remoteAudioPayloadInfo())
+    const auto        &rAPInfo = d->c->remoteAudioPayloadInfo();
+    for (const PPayloadInfo &pp : rAPInfo)
         out += importPayloadInfo(pp);
     return out;
 }
@@ -664,7 +699,8 @@ QList<PayloadInfo> RtpSession::remoteAudioPayloadInfo() const
 QList<PayloadInfo> RtpSession::remoteVideoPayloadInfo() const
 {
     QList<PayloadInfo> out;
-    for (const PPayloadInfo &pp : d->c->remoteVideoPayloadInfo())
+    const auto        &rVPInfo = d->c->remoteVideoPayloadInfo();
+    for (const PPayloadInfo &pp : rVPInfo)
         out += importPayloadInfo(pp);
     return out;
 }
@@ -672,7 +708,8 @@ QList<PayloadInfo> RtpSession::remoteVideoPayloadInfo() const
 QList<AudioParams> RtpSession::audioParams() const
 {
     QList<AudioParams> out;
-    for (const PAudioParams &pp : d->c->audioParams())
+    const auto        &audioParams = d->c->audioParams();
+    for (const PAudioParams &pp : audioParams)
         out += importAudioParams(pp);
     return out;
 }
@@ -680,7 +717,8 @@ QList<AudioParams> RtpSession::audioParams() const
 QList<VideoParams> RtpSession::videoParams() const
 {
     QList<VideoParams> out;
-    for (const PVideoParams &pp : d->c->videoParams())
+    const auto        &videoParams = d->c->videoParams();
+    for (const PVideoParams &pp : videoParams)
         out += importVideoParams(pp);
     return out;
 }
@@ -702,5 +740,101 @@ RtpSession::Error RtpSession::errorCode() const { return static_cast<RtpSession:
 RtpChannel *RtpSession::audioRtpChannel() { return &d->audioRtpChannel; }
 
 RtpChannel *RtpSession::videoRtpChannel() { return &d->videoRtpChannel; }
+
+bool RtpSession::configureSecureEndpoints(const QList<SecureRtpEndpoint> &endpoints)
+{
+    if (!d || !d->secureC)
+        return false;
+    QList<PSecureRtpEndpoint> out;
+    out.reserve(endpoints.size());
+    for (const auto &endpoint : endpoints) {
+        PSecureRtpEndpoint item;
+        item.endpointId           = endpoint.endpointId;
+        item.associationId        = endpoint.associationId;
+        item.media                = endpoint.media;
+        item.mid                  = endpoint.mid;
+        item.midExtensionId       = endpoint.midExtensionId;
+        item.incomingPayloadTypes = endpoint.incomingPayloadTypes;
+        item.incomingSsrcs        = endpoint.incomingSsrcs;
+        item.localSsrcs           = endpoint.localSsrcs;
+        out.append(std::move(item));
+    }
+    return d->secureC->configureEndpoints(out);
+}
+
+bool RtpSession::configureSecureAssociation(const QByteArray &associationId, quint64 epoch, const QString &profile,
+                                            const QByteArray &localMasterKey, const QByteArray &localMasterSalt,
+                                            const QByteArray &remoteMasterKey, const QByteArray &remoteMasterSalt)
+{
+    return d && d->secureC
+        && d->secureC->configureAssociation(associationId, epoch, profile, localMasterKey, localMasterSalt,
+                                            remoteMasterKey, remoteMasterSalt);
+}
+
+void RtpSession::invalidateSecureAssociation(const QByteArray &associationId, quint64 epoch)
+{
+    if (d && d->secureC)
+        d->secureC->invalidateAssociation(associationId, epoch);
+}
+
+bool RtpSession::secureAssociationReady(const QByteArray &associationId) const
+{
+    return d && d->secureC && d->secureC->associationReady(associationId);
+}
+
+quint64 RtpSession::secureAssociationEpoch(const QByteArray &associationId) const
+{
+    return d && d->secureC ? d->secureC->associationEpoch(associationId) : 0;
+}
+
+SecureRtpError RtpSession::secureLastError(const QByteArray &associationId) const
+{
+    return d && d->secureC ? static_cast<SecureRtpError>(d->secureC->lastError(associationId))
+                           : SecureRtpError::NotReady;
+}
+
+void RtpSession::setProtectedPacketHandler(ProtectedPacketHandler handler)
+{
+    if (!d || !d->secureC)
+        return;
+    if (!handler) {
+        d->secureC->setProtectedPacketHandler({});
+        return;
+    }
+    d->secureC->setProtectedPacketHandler([handler = std::move(handler)](const PSecureRtpPacket &packet) {
+        SecureRtpPacket out;
+        out.associationId = packet.associationId;
+        out.epoch         = packet.epoch;
+        out.rawValue      = packet.rawValue;
+        out.type          = packet.type == PRtpPacket::Type::Rtp ? RtpPacket::Type::Rtp : RtpPacket::Type::Rtcp;
+        handler(out);
+    });
+}
+
+void RtpSession::setSecureRuntimeErrorHandler(SecureRuntimeErrorHandler handler)
+{
+    if (!d || !d->secureC)
+        return;
+    if (!handler) {
+        d->secureC->setRuntimeErrorHandler({});
+        return;
+    }
+    d->secureC->setRuntimeErrorHandler([handler = std::move(handler)](const QByteArray &associationId, quint64 epoch,
+                                                                      SecureRtpSessionContext::Error error) {
+        handler(associationId, epoch, static_cast<SecureRtpError>(error));
+    });
+}
+
+bool RtpSession::receiveProtectedPacket(const SecureRtpPacket &packet)
+{
+    if (!d || !d->secureC)
+        return false;
+    PSecureRtpPacket in;
+    in.associationId = packet.associationId;
+    in.epoch         = packet.epoch;
+    in.rawValue      = packet.rawValue;
+    in.type          = packet.type == RtpPacket::Type::Rtp ? PRtpPacket::Type::Rtp : PRtpPacket::Type::Rtcp;
+    return d->secureC->receiveProtectedPacket(in);
+}
 
 }; // namespace PsiMedia
